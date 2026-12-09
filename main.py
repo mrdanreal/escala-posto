@@ -89,7 +89,7 @@ def _record_failure(key: str):
 
 
 def _sign_token(payload: dict) -> str:
-    raw = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8")
+    raw = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8").rstrip("=")
     sig = hmac.new(get_app_secret(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{raw}.{sig}"
 
@@ -100,7 +100,8 @@ def _verify_token(token: str) -> Optional[dict]:
         expected = hmac.new(get_app_secret(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected):
             return None
-        data = json.loads(base64.urlsafe_b64decode(raw.encode("utf-8")).decode("utf-8"))
+        padded = raw + "=" * (-len(raw) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8"))
         if data.get("exp", 0) < time.time():
             return None
         return data

@@ -182,11 +182,25 @@ def init_db():
                 default_emps,
             )
 
+        env_pw = (os.environ.get("ADMIN_INITIAL_PASSWORD") or "").strip()
         u_row = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
         if u_row["c"] == 0:
-            initial_pw = os.environ.get("ADMIN_INITIAL_PASSWORD", "admin123")
+            initial_pw = env_pw or "admin123"
             must_change = 1 if initial_pw == "admin123" else 0
             conn.execute(
                 "INSERT INTO users (username, password_hash, role, station_id, must_change_password, created_at) VALUES (?, ?, 'admin', NULL, ?, ?)",
                 ("admin", hash_password(initial_pw), must_change, now),
             )
+        elif env_pw and env_pw != "admin123":
+            admin_row = conn.execute(
+                "SELECT id, password_hash, must_change_password FROM users WHERE username = 'admin' AND role = 'admin'"
+            ).fetchone()
+            if (
+                admin_row
+                and admin_row["must_change_password"] == 1
+                and verify_password("admin123", admin_row["password_hash"])
+            ):
+                conn.execute(
+                    "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
+                    (hash_password(env_pw), admin_row["id"]),
+                )
