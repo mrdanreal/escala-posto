@@ -4,7 +4,7 @@ import json
 import os
 import secrets
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 DATA_DIR = os.environ.get("DATA_DIR", ".")
@@ -146,7 +146,7 @@ def init_db():
             if norm != st["holidays_json"]:
                 conn.execute("UPDATE stations SET holidays_json = ? WHERE id = ?", (norm, st["id"]))
 
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         row = conn.execute("SELECT COUNT(*) AS c FROM stations").fetchone()
         if row["c"] == 0:
             initial_holidays = json.dumps([
