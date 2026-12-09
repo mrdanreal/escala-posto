@@ -146,3 +146,51 @@ def test_proxy_headers_e_rate_limit_por_ip_real(tmp_path):
     )
     assert r_other_user.status_code == 200
     assert "Secure" in r_other_user.headers.get("set-cookie", "")
+
+
+def test_admin_initial_password_promove_senha_padrao_e_nao_sobrescreve_troca(tmp_path, monkeypatch):
+    # Boot 1 sem ADMIN_INITIAL_PASSWORD: cria admin/admin123 com must_change_password=1
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ADMIN_INITIAL_PASSWORD", raising=False)
+    for mod in ("main", "database"):
+        sys.modules.pop(mod, None)
+    import database
+    import main
+    importlib.reload(database)
+    importlib.reload(main)
+    client1 = TestClient(main.app)
+    r1 = client1.post("/api/login", json={"username": "admin", "password": "admin123"})
+    assert r1.status_code == 200
+    assert r1.json()["must_change_password"] is True
+    assert 'escala_session="' not in r1.headers.get("set-cookie", "")
+
+    # Boot 2 com ADMIN_INITIAL_PASSWORD definida depois: promove a senha padrão automaticamente
+    monkeypatch.setenv("ADMIN_INITIAL_PASSWORD", "NovaSenhaEnv123")
+    for mod in ("main", "database"):
+        sys.modules.pop(mod, None)
+    import database
+    import main
+    importlib.reload(database)
+    importlib.reload(main)
+    client2 = TestClient(main.app)
+    assert client2.post("/api/login", json={"username": "admin", "password": "admin123"}).status_code == 401
+    r2 = client2.post("/api/login", json={"username": "admin", "password": "NovaSenhaEnv123"})
+    assert r2.status_code == 200
+    assert r2.json()["must_change_password"] is False
+    assert client2.get("/api/me").status_code == 200
+
+    # Admin troca a senha pela UI -> próximo boot com ADMIN_INITIAL_PASSWORD não sobrescreve
+    assert client2.post(
+        "/api/change-password",
+        json={"current_password": "NovaSenhaEnv123", "new_password": "SenhaEscolhidaUI456"},
+    ).status_code == 200
+
+    for mod in ("main", "database"):
+        sys.modules.pop(mod, None)
+    import database
+    import main
+    importlib.reload(database)
+    importlib.reload(main)
+    client3 = TestClient(main.app)
+    assert client3.post("/api/login", json={"username": "admin", "password": "NovaSenhaEnv123"}).status_code == 401
+    assert client3.post("/api/login", json={"username": "admin", "password": "SenhaEscolhidaUI456"}).status_code == 200

@@ -562,6 +562,7 @@
     async function fazerLogin() {
       const err = document.getElementById("loginError");
       err.classList.add("hidden");
+      currentUser = null;
       const res = await fetch("/api/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -571,11 +572,16 @@
         }),
       });
       if (!res.ok) {
-        err.textContent = (await res.json()).detail || "Falha no login.";
+        const body = await res.json().catch(() => ({}));
+        err.textContent = body.detail || `Falha no login (HTTP ${res.status}).`;
         err.classList.remove("hidden");
         return;
       }
       await init();
+      if (!currentUser) {
+        err.textContent = "Login aceito, mas a sessão não foi mantida pelo navegador. Verifique cookies/HTTPS.";
+        err.classList.remove("hidden");
+      }
     }
 
     async function fazerLogout() {
