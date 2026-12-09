@@ -92,3 +92,57 @@ def test_rbac_e_rate_limit_login(tmp_path):
         assert r.status_code == 401
     r_blocked = client.post("/api/login", json={"username": "admin", "password": "errada"})
     assert r_blocked.status_code == 429
+
+
+def test_proxy_headers_e_rate_limit_por_ip_real(tmp_path):
+    from starlette.requests import Request
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    _, main, _ = _load_app_with_tmp_db(tmp_path)
+
+    def _make_req(client_host: str, xff: str | None = None) -> Request:
+        headers = [(b"x-forwarded-for", xff.encode("latin1"))] if xff else []
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/login",
+            "headers": headers,
+            "client": (client_host, 12345),
+        }
+        return Request(scope)
+
+    # Proxy confiável (CGNAT Railway): pega IP público mais à direita, ignorando IP forjado à esquerda
+    assert main._get_client_ip(_make_req("100.64.0.10", "1.2.3.4, 203.0.113.50")) == "203.0.113.50"
+    assert main._get_client_ip(_make_req("10.0.0.5", "198.51.100.7, 100.64.0.10")) == "198.51.100.7"
+    # Cliente público direto tentando forjar X-Forwarded-For é ignorado
+    assert main._get_client_ip(_make_req("203.0.113.99", "198.51.100.1")) == "203.0.113.99"
+
+    # Fluxo completo com ProxyHeadersMiddleware (mesma configuração do railway.json)
+    trusted = "127.0.0.1,::1,10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10"
+    proxied_app = ProxyHeadersMiddleware(main.app, trusted_hosts=trusted)
+    client = TestClient(proxied_app, client=("100.64.0.10", 50000))
+
+    for i in range(5):
+        # Tentativa de bypass alternando o IP forjado à esquerda não funciona
+        r = client.post(
+            "/api/login",
+            json={"username": "admin", "password": "errada"},
+            headers={"X-Forwarded-For": f"1.1.1.{i}, 198.51.100.10", "X-Forwarded-Proto": "https"},
+        )
+        assert r.status_code == 401
+
+    r_blocked = client.post(
+        "/api/login",
+        json={"username": "admin", "password": "errada"},
+        headers={"X-Forwarded-For": "9.9.9.9, 198.51.100.10", "X-Forwarded-Proto": "https"},
+    )
+    assert r_blocked.status_code == 429
+
+    # Outro usuário real (outro IP público) atrás do mesmo proxy não é bloqueado
+    r_other_user = client.post(
+        "/api/login",
+        json={"username": "admin", "password": "SenhaForte123"},
+        headers={"X-Forwarded-For": "198.51.100.20", "X-Forwarded-Proto": "https"},
+    )
+    assert r_other_user.status_code == 200
+    assert "Secure" in r_other_user.headers.get("set-cookie", "")

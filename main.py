@@ -1,9 +1,10 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Union
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -25,6 +26,37 @@ _login_failures: dict[str, list[float]] = {}
 MAX_LOGIN_ATTEMPTS = 5
 MAX_IP_ATTEMPTS = 15
 LOGIN_WINDOW_SEC = 300
+_TRUSTED_PROXY_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_trusted_proxy_ip(host: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
+
+
+def _get_client_ip(request: Request) -> str:
+    direct_ip = request.client.host if request.client else "unknown"
+    xff = request.headers.get("x-forwarded-for")
+    if xff and _is_trusted_proxy_ip(direct_ip):
+        hops = [part.strip() for part in xff.split(",") if part.strip()]
+        for hop in reversed(hops):
+            if not _is_trusted_proxy_ip(hop):
+                return hop
+        if hops:
+            return hops[0]
+    return direct_ip
 
 
 @app.middleware("http")
@@ -292,7 +324,7 @@ def index():
 
 @app.post("/api/login")
 def login(payload: LoginPayload, request: Request, response: Response):
-    ip = request.client.host if request.client else "unknown"
+    ip = _get_client_ip(request)
     uname = payload.username.strip()
     ip_key = f"ip:{ip}"
     user_key = f"u:{ip}:{uname}"
@@ -365,7 +397,7 @@ def create_station(payload: StationPayload, user: dict = Depends(require_admin))
         try:
             cur = conn.execute(
                 "INSERT INTO stations (name, code, holidays_json, default_start_date, default_num_days, created_at) VALUES (?, ?, '[]', '2026-12-21', 35, ?)",
-                (payload.name.strip(), payload.code.strip(), datetime.utcnow().isoformat()),
+                (payload.name.strip(), payload.code.strip(), datetime.now(timezone.utc).isoformat()),
             )
             st_id = cur.lastrowid
             conn.executemany(
@@ -560,7 +592,7 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
                     json.dumps(normalized_hols),
                     json.dumps(result),
                     user["username"],
-                    datetime.utcnow().isoformat(),
+                    datetime.now(timezone.utc).isoformat(),
                 ),
             )
     return result
@@ -607,7 +639,7 @@ def create_user(payload: UserCreatePayload, user: dict = Depends(require_admin))
                     hash_password(payload.password),
                     payload.role,
                     None if payload.role == "admin" else payload.station_id,
-                    datetime.utcnow().isoformat(),
+                    datetime.now(timezone.utc).isoformat(),
                 ),
             )
         except Exception:
