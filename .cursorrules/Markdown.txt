@@ -1,0 +1,44 @@
+# Contexto do Projeto: Escala Legal 5x2 — Posto de Combustíveis (Multi-Posto)
+
+## Visão Geral
+Sistema web para geração otimizada de escalas de trabalho (>= 30 dias) para frentistas de postos de combustíveis no Brasil, com controle por posto, autenticação por perfis (`admin`, `gerente`, `usuario`), histórico em SQLite, calendário interativo de feriados por posto, gestão de ausências (férias/atestados/folgas), virada automática de mês, impressão limpa para mural e exportação CSV.
+
+## Stack Tecnológica
+- **Linguagem:** Python 3.12 (64-bit no Windows)
+- **Backend:** FastAPI + Uvicorn + Pydantic v2
+- **Motor de Otimização:** Google OR-Tools (`cp_model` / CP-SAT)
+- **Banco de Dados:** SQLite3 nativo (`escala.db`), armazenado em `DATA_DIR` (padrão `.`, em nuvem `/data`)
+- **Autenticação e Segurança:** Cookie `HttpOnly` (`Secure` automático em HTTPS) assinado via HMAC-SHA256 (`APP_SECRET` ou `.secret_key`), senhas PBKDF2-HMAC-SHA256, cabeçalhos HTTP de segurança (`DENY`, `nosniff`, `no-store` em `/api/*`), rate limiting no `/api/login` (5 falhas em 5 min -> HTTP 429) e alerta de senha padrão (`must_change_password`).
+- **Frontend:** SPA em `static/index.html` usando Tailwind CSS (CDN) + Vanilla JS (sem build step).
+- **Testes:** `pytest` + `httpx` (`tests/test_solver.py` e `tests/test_api.py`).
+
+## Estrutura de Arquivos
+- `solver.py`: Regras trabalhistas, cálculo de hora noturna reduzida (aritmética inteira 7/8), ausências (`FÉRIAS`, `ATESTADO`, `FOLGA SOLIC.`) e modelo CP-SAT (`generate_schedule`).
+- `database.py`: Inicialização e migrações automáticas do SQLite (`init_db`), hash de senhas e seed inicial.
+- `main.py`: Servidor FastAPI, middleware de segurança, rate limit, RBAC (`admin`, `gerente`, `usuario`), CRUD de postos/usuários, `/carryover`, `/holidays`, `/config`, `/generate` e `/schedules`.
+- `static/index.html`: Interface web completa (login, painel admin com CRUD de postos/usuários + reset de senha, calendário de feriados por posto com nomeação, modal de ausências por frentista, virada automática, histórico com exclusão, impressão para mural via `@media print`, exportação CSV).
+- `tests/test_solver.py` e `tests/test_api.py`: Suíte de testes automatizados (9 testes).
+- `popular_teste.py`: Script auxiliar para popular 4 postos, 36 frentistas, gerentes, feriados aleatórios em jan/2027 e escalas de teste (não usar em produção).
+- `railway.json`: Configuração de deploy (Railpack + Uvicorn).
+- `requirements.txt`, `pytest.ini`, `.gitignore`, `iniciar.bat`.
+
+## Regras de Negócio e Legislação Trabalhista Brasileira (Obrigatórias)
+1. **Escala 5x2 (EC nº 141/2026 + Portaria MTE nº 2.041/2026):**
+   - 5 dias de trabalho e 2 dias de RSR (24h cada) por semana (não precisam ser consecutivos).
+   - Teto semanal automático por data: `44h` (< 16/12/2026), `42h` (16/12/2026 a 15/12/2027, até `8h24min/dia`), `40h` (>= 16/12/2027).
+2. **Máximo de Dias Consecutivos (OJ 410 / Tema 265 TST):** máximo 6 dias seguidos sem folga (considera `prev_consecutive_days`).
+3. **Domingos:** Homens `2x1` (Lei 10.101/2000); Mulheres `1x1` (Art. 386 CLT / Portaria 2.041/2026), considerando `prev_sundays_streak`.
+4. **Troca de Turno e Intervalos:**
+   - Intrajornada (Art. 71 CLT): >= 60 min (>6h) ou 30 min com CCT; >= 15 min (4h–6h).
+   - Interjornada (Art. 66 CLT): >= 11h.
+   - Súmula 110 TST / Portaria 2.041 Art. 4º: >= 35h com 1 folga; >= 59h com 2 folgas.
+   - Janela móvel de 24h (`prevent_24h_window_overtime=True`) na opção `ignore_fixed_shift=True`.
+5. **Hora Noturna Reduzida e Revezamento (Art. 73 §1º CLT, OJ 360 TST):** 22h–05h = 52m30s; rodízio com turno noturno limita jornada diária a 6h salvo CCT.
+6. **Ausências (`absences_json`):** `ferias` e `atestado` reduzem os dias devidos na semana (`5 - u_total` mínimo até `min(avail, 5)` máximo); `folga` (solicitada) consome descanso semanal normalmente.
+7. **Feriados por Posto (`stations.holidays_json`):** isolados por posto, com nomeação personalizada (`[{date, name}]`). Trabalho em feriado apurado para pagamento em dobro ou folga compensatória (Portaria MTE 1.316/2026 + Súmula 146 TST).
+8. **Cobertura Simultânea e Almoço:** `>= min_staff` por turno; `prefer_lunch_backup=True` usa `sum(work) + 3 * u3 >= 3` para não inviabilizar turnos com `min_staff=1`.
+
+## Comandos Importantes
+- Testes: `.venv\Scripts\python.exe -m pytest -v` (ou `pytest -v` com `pytest.ini`).
+- Servidor local: `iniciar.bat` ou `.venv\Scripts\python.exe -m uvicorn main:app --reload`.
+- **Regra de datas no Frontend:** Nunca usar `new Date("YYYY-MM-DD")`; usar sempre `parseISODateLocal` / `toISODateLocal`.

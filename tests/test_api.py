@@ -1,0 +1,94 @@
+import importlib
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+
+def _load_app_with_tmp_db(tmp_path: Path):
+    os.environ["DATA_DIR"] = str(tmp_path)
+    os.environ["ADMIN_INITIAL_PASSWORD"] = "SenhaForte123"
+    for mod in ("main", "database"):
+        if mod in sys.modules:
+            del sys.modules[mod]
+    import database
+    import main
+    importlib.reload(database)
+    importlib.reload(main)
+    return database, main, TestClient(main.app)
+
+
+def test_migracao_banco_antigo(tmp_path):
+    db_file = tmp_path / "escala.db"
+    conn = sqlite3.connect(db_file)
+    conn.executescript(
+        """
+        CREATE TABLE stations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, code TEXT DEFAULT '', created_at TEXT NOT NULL);
+        CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL, station_id INTEGER, created_at TEXT NOT NULL);
+        CREATE TABLE shifts (id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL, name TEXT NOT NULL, start_hhmm TEXT NOT NULL, end_hhmm TEXT NOT NULL, break_minutes INTEGER NOT NULL, min_staff INTEGER NOT NULL);
+        CREATE TABLE employees (id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL, ext_id TEXT NOT NULL, name TEXT NOT NULL, gender TEXT NOT NULL, fixed_shift TEXT, prev_sundays_streak INTEGER NOT NULL, prev_consecutive_days INTEGER NOT NULL);
+        CREATE TABLE schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL, start_date TEXT NOT NULL, num_days INTEGER NOT NULL, holidays_json TEXT NOT NULL, result_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL);
+        INSERT INTO stations (name, code, created_at) VALUES ('Posto Legado', 'PL', '2026-01-01');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    database, _, client = _load_app_with_tmp_db(tmp_path)
+    st_cols = [r["name"] for r in database.get_conn().execute("PRAGMA table_info(stations)").fetchall()]
+    assert "holidays_json" in st_cols
+    assert "default_start_date" in st_cols
+    emp_cols = [r["name"] for r in database.get_conn().execute("PRAGMA table_info(employees)").fetchall()]
+    assert "absences_json" in emp_cols
+
+    res = client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"})
+    assert res.status_code == 200
+
+
+def test_fluxo_postos_feriados_isolados_e_virada_automatica(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    r_st = client.post("/api/stations", json={"name": "Posto B", "code": "PB"})
+    assert r_st.status_code == 200
+    st2_id = r_st.json()["id"]
+    assert client.put(f"/api/stations/{st2_id}", json={"name": "Posto B Editado", "code": "PBE"}).status_code == 200
+
+    client.put("/api/stations/1/holidays", json={"holidays": [{"date": "2027-01-25", "name": "Aniversário SP"}]})
+    cfg1 = client.get("/api/stations/1/config").json()
+    cfg2 = client.get(f"/api/stations/{st2_id}/config").json()
+    assert any(h["date"] == "2027-01-25" and h["name"] == "Aniversário SP" for h in cfg1["holidays"])
+    assert cfg2["holidays"] == []
+
+    gen = client.post("/api/stations/1/generate", json={
+        "start_date": "2026-12-21",
+        "num_days": 35,
+        "holidays": cfg1["holidays"],
+        "shifts": cfg1["shifts"],
+        "employees": cfg1["employees"],
+    })
+    assert gen.status_code == 200
+    carry = client.get("/api/stations/1/carryover?start_date=2027-01-25").json()
+    assert carry["found"] is True
+    assert carry["source_end_date"] == "2027-01-24"
+    assert len(carry["carryover"]) == 9
+
+
+def test_rbac_e_rate_limit_login(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    assert client.post("/api/users", json={"username": "leitor", "password": "User1234", "role": "usuario", "station_id": 1}).status_code == 200
+    client.post("/api/logout")
+
+    assert client.post("/api/login", json={"username": "leitor", "password": "User1234"}).status_code == 200
+    assert client.post("/api/stations", json={"name": "Invasor", "code": "X"}).status_code == 403
+    assert client.put("/api/stations/1/holidays", json={"holidays": []}).status_code == 403
+    client.post("/api/logout")
+
+    for _ in range(5):
+        r = client.post("/api/login", json={"username": "admin", "password": "errada"})
+        assert r.status_code == 401
+    r_blocked = client.post("/api/login", json={"username": "admin", "password": "errada"})
+    assert r_blocked.status_code == 429
