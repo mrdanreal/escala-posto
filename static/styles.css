@@ -1,0 +1,258 @@
+:root {
+  --brand-navy: #0B192C;
+  --brand-navy-2: #132640;
+  --brand-teal: #0F766E;
+  --brand-teal-hover: #0D5E58;
+  --brand-amber: #D97706;
+  --brand-emerald: #059669;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: #F8FAFC;
+  color: #0F172A;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* Sidebar */
+.sidebar-bg {
+  background: linear-gradient(180deg, #0B192C 0%, #0F233D 100%);
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.625rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: #CBD5E1;
+  transition: all 0.15s ease;
+  cursor: pointer;
+  text-align: left;
+}
+
+.nav-item:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+}
+
+.nav-item.active {
+  background: linear-gradient(90deg, rgba(15, 118, 110, 0.95) 0%, rgba(13, 148, 136, 0.88) 100%);
+  color: #FFFFFF;
+  font-weight: 600;
+  box-shadow: 0 4px 12px -2px rgba(15, 118, 110, 0.35);
+}
+
+.nav-item.nav-cta {
+  background: linear-gradient(90deg, #D97706 0%, #F59E0B 100%);
+  color: #FFFFFF;
+  font-weight: 600;
+  box-shadow: 0 4px 12px -2px rgba(217, 119, 6, 0.35);
+}
+
+.nav-item.nav-cta:hover {
+  filter: brightness(1.06);
+}
+
+/* Login Hero */
+.login-hero {
+  background:
+    radial-gradient(circle at 18% 18%, rgba(20, 184, 166, 0.24) 0%, transparent 45%),
+    radial-gradient(circle at 85% 82%, rgba(245, 158, 11, 0.22) 0%, transparent 45%),
+    linear-gradient(145deg, #071221 0%, #0E223B 55%, #0C2E39 100%);
+}
+
+/* Wizard Stepper */
+.step-pill {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.75rem;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  transition: all 0.15s ease;
+  cursor: pointer;
+  text-align: left;
+}
+
+.step-pill:hover {
+  border-color: #CBD5E1;
+  background: #F8FAFC;
+}
+
+.step-pill.active {
+  border-color: #0F766E;
+  background: #F0FDFA;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.12);
+}
+
+.step-pill.completed {
+  border-color: #A7F3D0;
+  background: #ECFDF5;
+}
+
+.step-num {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: #F1F5F9;
+  color: #475569;
+}
+
+.step-pill.active .step-num {
+  background: #0F766E;
+  color: #FFFFFF;
+}
+
+.step-pill.completed .step-num {
+  background: #059669;
+  color: #FFFFFF;
+}
+
+/* Rule toggle cards */
+.rule-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.875rem;
+  padding: 1rem;
+  border-radius: 0.875rem;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.rule-card:hover {
+  border-color: #94A3B8;
+  background: #F8FAFC;
+}
+
+.rule-card.selected {
+  border-color: #0F766E;
+  background: #F0FDFA;
+}
+
+/* Custom subtle scrollbars */
+.thin-scroll::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: #F1F5F9;
+  border-radius: 4px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 4px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* Schedule matrix sticky column */
+#scheduleTable th.sticky-col,
+#scheduleTable td.sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+}
+
+/* Toast animation */
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.toast-item {
+  animation: toastSlideIn 0.2s ease-out forwards;
+}
+
+/* Spinner */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.spinner {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #FFFFFF;
+  border-radius: 9999px;
+  animation: spin 0.7s linear infinite;
+}
+
+/* Print Mural */
+@media print {
+  @page {
+    size: landscape;
+    margin: 10mm;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  #appShell,
+  #mainColumn,
+  #mainContent,
+  #view-schedule,
+  .print-full {
+    display: block !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+  }
+
+  #scheduleTable {
+    font-size: 10px !important;
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  #scheduleTable th,
+  #scheduleTable td {
+    border: 1px solid #94A3B8 !important;
+    padding: 3px 5px !important;
+    position: static !important;
+  }
+}

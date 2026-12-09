@@ -194,3 +194,13 @@ def test_admin_initial_password_promove_senha_padrao_e_nao_sobrescreve_troca(tmp
     client3 = TestClient(main.app)
     assert client3.post("/api/login", json={"username": "admin", "password": "NovaSenhaEnv123"}).status_code == 401
     assert client3.post("/api/login", json={"username": "admin", "password": "SenhaEscolhidaUI456"}).status_code == 200
+
+
+def test_ativos_frontend_servidos(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    r_index = client.get("/")
+    assert r_index.status_code == 200
+    assert "/static/app.js" in r_index.text
+    assert "/static/styles.css" in r_index.text
+    assert client.get("/static/styles.css").status_code == 200
+    assert client.get("/static/app.js").status_code == 200

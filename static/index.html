@@ -3,1045 +3,829 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Escala Legal 5x2 — Multi-Posto</title>
+  <title>Escala Legal 5x2 — Gestão de Escalas para Postos</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    @media print {
-      body { background: #fff !important; }
-      .no-print { display: none !important; }
-      .print-only { display: block !important; }
-      .print-full { max-width: 100% !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; border: none !important; }
-      #scheduleTable { font-size: 11px !important; }
-      #scheduleTable th, #scheduleTable td { border: 1px solid #cbd5e1 !important; padding: 4px 6px !important; }
-    }
-  </style>
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
-<body class="bg-slate-50 text-slate-800 min-h-screen">
+<body class="bg-slate-50 text-slate-900 min-h-screen">
 
-  <!-- Tela de Login -->
-  <div id="loginView" class="min-h-screen flex items-center justify-center p-4 no-print">
-    <div class="bg-white rounded-2xl shadow-md border border-slate-200 p-8 w-full max-w-md space-y-5">
-      <div>
-        <h1 class="text-2xl font-bold text-slate-900">Escala Legal 5x2</h1>
-        <p class="text-sm text-slate-500">Acesso restrito — Gestão de Postos de Combustíveis</p>
+  <!-- Toast Container -->
+  <div id="toastContainer" class="fixed top-4 right-4 z-[70] flex flex-col gap-2 max-w-sm w-full pointer-events-none no-print"></div>
+
+  <!-- ================= TELA DE LOGIN (SPLIT-SCREEN) ================= -->
+  <div id="loginView" class="hidden min-h-screen grid grid-cols-1 lg:grid-cols-12 no-print">
+    <!-- Lado Institucional -->
+    <div class="login-hero hidden lg:flex lg:col-span-7 flex-col justify-between p-12 text-white relative overflow-hidden">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center backdrop-blur-xs">
+          <svg class="w-7 h-7" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
+            <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
+            <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
+          </svg>
+        </div>
+        <div>
+          <span class="font-display font-bold text-xl tracking-tight">Escala Legal</span>
+          <span class="ml-2 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">5x2 Multi-Posto</span>
+        </div>
       </div>
-      <div id="loginError" class="hidden bg-red-50 text-red-700 border border-red-200 rounded-lg p-3 text-sm"></div>
-      <div class="space-y-3">
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Usuário</label>
-          <input id="loginUser" type="text" class="w-full border rounded-lg px-3 py-2 text-sm" placeholder="admin" />
+
+      <div class="max-w-xl space-y-6 my-auto">
+        <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/25 text-emerald-200 text-xs font-medium">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          Conformidade CLT • EC nº 141/2026 • Portaria MTE nº 2.041/2026
         </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Senha</label>
-          <input id="loginPass" type="password" class="w-full border rounded-lg px-3 py-2 text-sm" placeholder="••••••" onkeydown="if(event.key==='Enter') fazerLogin()" />
+        <h1 class="font-display text-4xl font-extrabold leading-tight tracking-tight text-white">
+          Escalas de frentistas sem risco trabalhista — em poucos segundos.
+        </h1>
+        <p class="text-slate-300 text-base leading-relaxed">
+          Organize turnos, rodízios de domingos, feriados municipais, férias e viradas de mês de toda a sua rede de postos em um fluxo simples e auditável.
+        </p>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
+          <div class="bg-white/5 border border-white/10 rounded-xl p-4">
+            <div class="text-amber-400 font-display font-bold text-lg">5x2 Legal</div>
+            <p class="text-xs text-slate-300 mt-1">Teto semanal automático (44h/42h/40h), interjornada 11h e Súmula 110.</p>
+          </div>
+          <div class="bg-white/5 border border-white/10 rounded-xl p-4">
+            <div class="text-teal-300 font-display font-bold text-lg">Domingos 1x1 / 2x1</div>
+            <p class="text-xs text-slate-300 mt-1">Respeito automático por gênero com distribuição equitativa na equipe.</p>
+          </div>
+          <div class="bg-white/5 border border-white/10 rounded-xl p-4">
+            <div class="text-emerald-300 font-display font-bold text-lg">Virada Automática</div>
+            <p class="text-xs text-slate-300 mt-1">Continuidade de domingos e dias seguidos entre meses sem planilha manual.</p>
+          </div>
         </div>
-        <button onclick="fazerLogin()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg cursor-pointer">
-          Entrar
-        </button>
+      </div>
+
+      <div class="flex items-center justify-between text-xs text-slate-400 border-t border-white/10 pt-5">
+        <span>Motor de Otimização CP-SAT (Google OR-Tools)</span>
+        <span>Gestão Multi-Posto • Impressão para Mural &amp; CSV</span>
+      </div>
+    </div>
+
+    <!-- Lado Formulário -->
+    <div class="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 bg-white">
+      <div class="w-full max-w-md space-y-7">
+        <div class="flex items-center gap-3 lg:hidden">
+          <div class="w-10 h-10 rounded-xl bg-slate-900 flex items-center justify-center">
+            <svg class="w-6 h-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
+              <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
+              <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
+            </svg>
+          </div>
+          <div>
+            <div class="font-display font-bold text-lg text-slate-900">Escala Legal 5x2</div>
+            <div class="text-xs text-slate-500">Gestão de Postos de Combustíveis</div>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <h2 class="font-display text-2xl font-bold text-slate-900">Acesse sua conta</h2>
+          <p class="text-sm text-slate-500">Entre com seu usuário e senha para gerenciar as escalas do posto.</p>
+        </div>
+
+        <div id="loginError" class="hidden bg-red-50 text-red-700 border border-red-200 rounded-xl p-3.5 text-sm font-medium"></div>
+
+        <form onsubmit="event.preventDefault(); fazerLogin();" class="space-y-4">
+          <div>
+            <label for="loginUser" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">Usuário</label>
+            <input id="loginUser" type="text" autocomplete="username" required
+              class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 outline-none rounded-xl px-3.5 py-2.5 text-sm transition"
+              placeholder="Digite seu usuário (ex: admin)" />
+          </div>
+          <div>
+            <label for="loginPass" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">Senha</label>
+            <input id="loginPass" type="password" autocomplete="current-password" required
+              class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 outline-none rounded-xl px-3.5 py-2.5 text-sm transition"
+              placeholder="••••••••" />
+          </div>
+          <button id="btnLoginSubmit" type="submit"
+            class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-3 rounded-xl text-sm shadow-sm transition flex items-center justify-center gap-2 cursor-pointer">
+            <span>Entrar no Sistema</span>
+          </button>
+        </form>
+
+        <div class="pt-4 border-t border-slate-100 text-xs text-slate-400 flex items-center justify-between">
+          <span>Acesso protegido por sessão criptografada</span>
+          <span class="font-medium text-slate-500">v2.0</span>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Sistema Principal -->
-  <div id="appView" class="hidden max-w-7xl mx-auto p-4 md:p-6 space-y-5 print-full">
-    <div id="defaultPwBanner" class="hidden bg-red-600 text-white rounded-xl p-3.5 flex items-center justify-between gap-3 text-sm no-print">
-      <span><strong>Alerta de Segurança:</strong> Você está usando a senha padrão inicial. Troque antes de publicar online!</span>
-      <button onclick="trocarMinhaSenha()" class="bg-white text-red-700 font-bold px-3 py-1 rounded-lg text-xs cursor-pointer shrink-0">Trocar Senha Agora</button>
-    </div>
+  <!-- ================= APLICAÇÃO PRINCIPAL ================= -->
+  <div id="appShell" class="hidden min-h-screen flex bg-slate-50">
 
-    <header class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 no-print">
-      <div>
-        <h1 class="text-xl font-bold text-slate-900">Escala Legal 5x2 — Controle por Posto</h1>
-        <p class="text-xs text-slate-500">
-          Logado como <strong id="lblUser"></strong> (<span id="lblRole" class="uppercase"></span>)
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <select id="stationSelect" onchange="trocarPosto()" class="border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium bg-slate-50"></select>
-        <button id="btnAdminTab" onclick="toggleAdminPanel()" class="hidden bg-slate-800 hover:bg-slate-900 text-white text-sm px-3.5 py-2 rounded-lg cursor-pointer">
-          Postos &amp; Usuários
-        </button>
-        <button onclick="trocarMinhaSenha()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm px-3 py-2 rounded-lg cursor-pointer">
-          Alterar Senha
-        </button>
-        <button onclick="fazerLogout()" class="bg-red-50 hover:bg-red-100 text-red-700 text-sm px-3 py-2 rounded-lg cursor-pointer">
-          Sair
-        </button>
-      </div>
-    </header>
+    <!-- Backdrop Mobile Sidebar -->
+    <div id="mobileMenuBackdrop" onclick="toggleMobileSidebar(false)" class="hidden fixed inset-0 bg-slate-950/60 z-40 lg:hidden no-print"></div>
 
-    <!-- Painel Admin -->
-    <section id="adminPanel" class="hidden bg-white rounded-xl shadow-sm border border-slate-200 p-5 grid grid-cols-1 md:grid-cols-2 gap-6 no-print">
-      <div class="space-y-3">
-        <h2 class="text-base font-bold">Gestão de Postos</h2>
-        <div class="flex gap-2">
-          <input id="newStationName" placeholder="Nome do Posto (ex: Posto Rodovia)" class="flex-1 border rounded-lg px-3 py-1.5 text-sm" />
-          <input id="newStationCode" placeholder="Sigla" class="w-24 border rounded-lg px-3 py-1.5 text-sm" />
-          <button onclick="criarPosto()" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-sm cursor-pointer">+ Criar</button>
-        </div>
-        <div id="adminStationsList" class="text-xs space-y-1.5 max-h-56 overflow-y-auto"></div>
-      </div>
-
-      <div class="space-y-3">
-        <h2 class="text-base font-bold">Gestão de Usuários</h2>
-        <div class="grid grid-cols-2 gap-2 text-xs">
-          <input id="newUsername" placeholder="Usuário" class="border rounded px-2 py-1.5" />
-          <input id="newUserPass" type="password" placeholder="Senha (mín 6)" class="border rounded px-2 py-1.5" />
-          <select id="newUserRole" class="border rounded px-2 py-1.5">
-            <option value="gerente">Gerente (edita posto)</option>
-            <option value="usuario">Usuário (somente vê)</option>
-            <option value="admin">Admin (total)</option>
-          </select>
-          <select id="newUserStation" class="border rounded px-2 py-1.5"></select>
-        </div>
-        <button onclick="criarUsuario()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer">+ Criar Usuário</button>
-        <div id="adminUsersList" class="text-xs space-y-1.5 max-h-48 overflow-y-auto"></div>
-      </div>
-    </section>
-
-    <!-- Parâmetros da Escala -->
-    <section id="editorSection" class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4 no-print">
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div class="lg:col-span-5 space-y-4">
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Data Inicial</label>
-              <input id="startDate" type="date" value="2026-12-21" onchange="onPeriodChange(true)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Qtd. Dias (&ge; 30)</label>
-              <input id="numDays" type="number" min="30" max="90" value="35" onchange="onPeriodChange(true)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
-            </div>
+    <!-- Sidebar Navegação -->
+    <aside id="sidebar" class="sidebar-bg fixed lg:sticky top-0 left-0 z-50 h-screen w-64 shrink-0 flex flex-col text-white transform -translate-x-full lg:translate-x-0 transition-transform duration-200 no-print">
+      <!-- Brand -->
+      <div class="p-5 flex items-center justify-between border-b border-white/10">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center">
+            <svg class="w-6 h-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.35" stroke="#2DD4BF" stroke-width="2"/>
+              <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
+              <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
+            </svg>
           </div>
+          <div>
+            <div class="font-display font-bold text-base leading-tight tracking-tight">Escala Legal</div>
+            <div class="text-[11px] text-teal-300/90 font-medium">CLT 5x2 • Multi-Posto</div>
+          </div>
+        </div>
+        <button onclick="toggleMobileSidebar(false)" class="lg:hidden text-slate-400 hover:text-white p-1 cursor-pointer" aria-label="Fechar menu">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
 
-          <div id="carryoverBanner" class="hidden bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg p-2.5 text-xs"></div>
+      <!-- Seletor de Posto na Sidebar -->
+      <div class="px-4 pt-4 pb-2">
+        <label for="stationSelect" class="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5 px-1">Posto Selecionado</label>
+        <select id="stationSelect" onchange="trocarPosto()"
+          class="w-full bg-white/10 hover:bg-white/15 border border-white/15 text-white text-sm font-medium rounded-lg px-3 py-2 outline-none focus:border-teal-400 cursor-pointer">
+        </select>
+      </div>
 
-          <label class="flex items-center gap-2 cursor-pointer font-medium text-sm text-blue-900 bg-blue-50 border border-blue-100 rounded-lg p-3">
-            <input id="ignoreFixedShift" type="checkbox" class="rounded" />
-            <span>Processar sem turno fixo (permitir troca de turno)</span>
-          </label>
+      <!-- Navegação Principal -->
+      <nav class="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
+        <button id="nav-wizard" onclick="abrirWizardNovaEscala('auto')" class="nav-item nav-cta mb-3 hidden">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+          <span>Nova Escala</span>
+        </button>
 
-          <details class="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-2">
-            <summary class="cursor-pointer font-semibold text-slate-700 select-none">Opções legais avançadas</summary>
-            <div class="pt-2 space-y-2 text-sm">
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="prevent24hOvertime" type="checkbox" checked class="rounded" />
-                <span>Bloquear excesso &gt;8h em janela de 24h na troca de turno</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="preferLunchBackup" type="checkbox" checked class="rounded" />
-                <span>Priorizar &ge; 3 no turno (cobertura de almoço)</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="compensateHolidays" type="checkbox" class="rounded" />
-                <span>Folga compensatória automática na semana do feriado</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="allow30Break" type="checkbox" class="rounded" />
-                <span>Intervalo 30 min (somente se houver CCT/ACT)</span>
-              </label>
-            </div>
-          </details>
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-3 pt-1 pb-1">Operação do Posto</div>
 
-          <button id="btnGenerate" onclick="gerarEscala()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold px-5 py-2.5 rounded-lg text-sm cursor-pointer shadow-sm">
-            Gerar &amp; Salvar Escala
+        <button id="nav-overview" onclick="navigateTo('overview')" class="nav-item">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+          <span>Início &amp; Fluxo</span>
+        </button>
+
+        <button id="nav-schedule" onclick="navigateTo('schedule')" class="nav-item">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+          <span>Escala &amp; Mural</span>
+        </button>
+
+        <button id="nav-team" onclick="navigateTo('team')" class="nav-item hidden">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+          <span>Equipe &amp; Turnos</span>
+        </button>
+
+        <button id="nav-history" onclick="navigateTo('history')" class="nav-item">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <span>Histórico</span>
+          <span id="navHistoryCount" class="ml-auto text-[11px] bg-white/10 text-slate-200 px-2 py-0.5 rounded-full">0</span>
+        </button>
+
+        <div id="navAdminSection" class="hidden pt-4">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-3 pb-1">Gestão da Rede</div>
+          <button id="nav-admin" onclick="navigateTo('admin')" class="nav-item">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"/></svg>
+            <span>Postos &amp; Usuários</span>
           </button>
         </div>
+      </nav>
 
-        <!-- Calendário de Feriados -->
-        <div class="lg:col-span-7 border border-slate-200 rounded-xl p-4 bg-slate-50/60 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 class="text-sm font-bold text-slate-800">
-                Calendário de Feriados — <span id="calStationName" class="text-blue-700"></span>
-                <span id="calHolidayCount" class="ml-1 text-xs font-normal text-slate-500"></span>
-              </h3>
-              <p class="text-[11px] text-slate-500">Independente por posto. Clique no dia para marcar/nomear feriados locais.</p>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button type="button" onclick="sugerirFeriadosPeriodo(true)" class="text-xs bg-purple-100 hover:bg-purple-200 text-purple-900 px-2.5 py-1 rounded font-medium cursor-pointer">
-                Sugerir Nacionais
-              </button>
-              <button type="button" onclick="limparFeriados()" class="text-xs bg-white hover:bg-slate-100 border px-2.5 py-1 rounded cursor-pointer">
-                Limpar
-              </button>
-            </div>
+      <!-- Rodapé Usuário -->
+      <div class="p-4 border-t border-white/10 space-y-2.5">
+        <div class="flex items-center gap-2.5">
+          <div id="userAvatar" class="w-9 h-9 rounded-full bg-teal-600/30 border border-teal-400/40 text-teal-200 font-display font-bold text-sm flex items-center justify-center uppercase">A</div>
+          <div class="min-w-0 flex-1">
+            <div id="lblUser" class="text-sm font-semibold text-white truncate"></div>
+            <div id="lblRole" class="text-[11px] text-slate-400 uppercase tracking-wide"></div>
           </div>
-
-          <div class="bg-white border border-slate-200 rounded-lg p-3">
-            <div class="flex items-center justify-between mb-2">
-              <button type="button" onclick="mudarMesCalendario(-1)" class="px-2.5 py-1 rounded hover:bg-slate-100 text-xs font-semibold cursor-pointer">&lsaquo; Anterior</button>
-              <span id="calMonthTitle" class="text-sm font-bold text-slate-800 capitalize"></span>
-              <button type="button" onclick="mudarMesCalendario(1)" class="px-2.5 py-1 rounded hover:bg-slate-100 text-xs font-semibold cursor-pointer">Próximo &rsaquo;</button>
-            </div>
-            <div class="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-slate-500 mb-1">
-              <div>Seg</div><div>Ter</div><div>Qua</div><div>Qui</div><div>Sex</div><div>Sáb</div><div class="text-amber-700">Dom</div>
-            </div>
-            <div id="calDaysGrid" class="grid grid-cols-7 gap-1 text-xs"></div>
-          </div>
-
-          <div id="selectedHolidaysTags" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5">
+          <button onclick="abrirModalTrocarSenha()" class="text-xs bg-white/10 hover:bg-white/15 text-slate-200 py-1.5 px-2 rounded-lg transition cursor-pointer">
+            Alterar Senha
+          </button>
+          <button onclick="fazerLogout()" class="text-xs bg-red-500/15 hover:bg-red-500/25 text-red-200 py-1.5 px-2 rounded-lg transition cursor-pointer">
+            Sair
+          </button>
         </div>
       </div>
-    </section>
+    </aside>
 
-    <!-- Turnos e Frentistas -->
-    <div id="configGrid" class="grid grid-cols-1 lg:grid-cols-12 gap-6 no-print">
-      <section class="lg:col-span-5 bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-3">
-        <div class="flex items-center justify-between">
-          <h2 class="text-base font-semibold">Turnos do Posto</h2>
-          <button onclick="addShift()" class="text-xs bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-md cursor-pointer">+ Turno</button>
+    <!-- Coluna Principal -->
+    <div id="mainColumn" class="flex-1 flex flex-col min-w-0">
+
+      <!-- Banner Alerta Senha Padrão -->
+      <div id="defaultPwBanner" class="hidden bg-amber-600 text-white px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm no-print">
+        <div class="flex items-center gap-2">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+          <span><strong>Alerta de Segurança:</strong> Você está usando a senha padrão inicial. Troque agora para proteger o sistema.</span>
         </div>
-        <div id="shiftsContainer" class="space-y-2"></div>
-      </section>
+        <button onclick="abrirModalTrocarSenha()" class="bg-white text-amber-800 hover:bg-amber-50 font-bold px-3 py-1 rounded-lg text-xs cursor-pointer shrink-0">Trocar Senha</button>
+      </div>
 
-      <section class="lg:col-span-7 bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-base font-semibold">Frentistas (<span id="empCount">0</span>)</h2>
-          <div class="flex flex-wrap gap-1.5">
-            <button onclick="aplicarViradaAutomatica(true)" class="text-xs bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 px-2.5 py-1.5 rounded-md font-medium cursor-pointer">Puxar da Última Escala</button>
-            <button onclick="salvarCadastroPosto()" class="text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-1.5 rounded-md font-medium cursor-pointer">Salvar Equipe</button>
-            <button onclick="addEmployee()" class="text-xs bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-md cursor-pointer">+ Frentista</button>
+      <!-- Topbar Contextual -->
+      <header class="bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
+        <div class="flex items-center gap-3 min-w-0">
+          <button onclick="toggleMobileSidebar(true)" class="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer" aria-label="Abrir menu">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <div class="min-w-0">
+            <h1 id="pageTitle" class="font-display text-lg sm:text-xl font-bold text-slate-900 truncate">Início &amp; Fluxo</h1>
+            <p id="pageSubtitle" class="text-xs text-slate-500 truncate"></p>
           </div>
         </div>
-        <div class="overflow-x-auto">
-          <table class="w-full text-xs">
-            <thead>
-              <tr class="text-left text-slate-500 border-b">
-                <th class="py-2 pr-2">Nome</th>
-                <th class="py-2 pr-2">Gênero</th>
-                <th class="py-2 pr-2">Turno Fixo</th>
-                <th class="py-2 pr-2">Dom. ant.</th>
-                <th class="py-2 pr-2">Seg. ant.</th>
-                <th class="py-2 pr-2">Ausências</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="employeesBody"></tbody>
-          </table>
-        </div>
-      </section>
+        <div id="topbarActions" class="flex items-center gap-2 shrink-0"></div>
+      </header>
+
+      <!-- Conteúdo das Views -->
+      <main id="mainContent" class="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-6">
+
+        <!-- ==================== VIEW: INÍCIO / OVERVIEW ==================== -->
+        <section id="view-overview" class="hidden space-y-6 no-print">
+          <!-- Hero Card do Posto -->
+          <div class="bg-gradient-to-r from-slate-900 via-slate-800 to-teal-900 rounded-2xl p-6 text-white shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+            <div class="space-y-1.5">
+              <div class="inline-flex items-center gap-2 text-xs font-semibold text-teal-300 uppercase tracking-wider">
+                <span class="w-2 h-2 rounded-full bg-teal-400"></span>
+                <span id="ovStationCode">Posto Ativo</span>
+              </div>
+              <h2 id="ovStationName" class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight">Carregando...</h2>
+              <p id="ovStatusText" class="text-sm text-slate-300 max-w-2xl"></p>
+            </div>
+            <div id="ovHeroActions" class="flex flex-wrap gap-2.5 shrink-0"></div>
+          </div>
+
+          <!-- KPIs do Posto -->
+          <div id="ovKpiGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
+
+          <!-- Fluxo Guiado: Setup Inicial OU Próximo Passo Consecutivo -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="font-display text-base font-bold text-slate-900">Sequência Recomendada de Uso</h3>
+                  <p class="text-xs text-slate-500">Siga estas etapas para manter o posto sempre em dia com a CLT 5x2.</p>
+                </div>
+                <span id="ovProgressBadge" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200"></span>
+              </div>
+              <div id="ovChecklist" class="space-y-2.5"></div>
+            </div>
+
+            <div class="lg:col-span-5 space-y-5">
+              <!-- Card de Virada de Mês -->
+              <div id="ovNextCycleCard" class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-3"></div>
+
+              <!-- Resumo da Equipe -->
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-3">
+                <div class="flex items-center justify-between">
+                  <h3 class="font-display text-sm font-bold text-slate-900">Resumo de Turnos &amp; Equipe</h3>
+                  <button onclick="navigateTo('team')" class="text-xs font-semibold text-teal-700 hover:text-teal-900 cursor-pointer">Gerenciar &rarr;</button>
+                </div>
+                <div id="ovShiftsSummary" class="space-y-2 text-xs"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW: WIZARD NOVA ESCALA ==================== -->
+        <section id="view-wizard" class="hidden space-y-5 no-print">
+          <!-- Stepper -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <button type="button" id="stepBtn-1" onclick="goWizardStep(1)" class="step-pill active">
+              <span class="step-num">1</span>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-slate-900 truncate">Período &amp; Virada</div>
+                <div class="text-[11px] text-slate-500 truncate">Datas e continuidade</div>
+              </div>
+            </button>
+            <button type="button" id="stepBtn-2" onclick="goWizardStep(2)" class="step-pill">
+              <span class="step-num">2</span>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-slate-900 truncate">Feriados &amp; Ausências</div>
+                <div class="text-[11px] text-slate-500 truncate">Calendário e férias</div>
+              </div>
+            </button>
+            <button type="button" id="stepBtn-3" onclick="goWizardStep(3)" class="step-pill">
+              <span class="step-num">3</span>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-slate-900 truncate">Regras Legais</div>
+                <div class="text-[11px] text-slate-500 truncate">CLT 5x2, CCT e almoço</div>
+              </div>
+            </button>
+            <button type="button" id="stepBtn-4" onclick="goWizardStep(4)" class="step-pill">
+              <span class="step-num">4</span>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-slate-900 truncate">Revisão &amp; Gerar</div>
+                <div class="text-[11px] text-slate-500 truncate">Conferência final</div>
+              </div>
+            </button>
+          </div>
+
+          <div id="wizardErrorBox" class="hidden bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm font-medium"></div>
+
+          <!-- ETAPA 1: PERÍODO & VIRADA -->
+          <div id="wizardStep-1" class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h2 class="font-display text-lg font-bold text-slate-900">1. Escolha o período da nova escala</h2>
+                <p class="text-xs text-slate-500">Para novas escalas consecutivas, continue automaticamente do dia seguinte à última escala salva.</p>
+              </div>
+              <div id="wizLegalCapBadge" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-xs font-semibold shrink-0"></div>
+            </div>
+
+            <!-- Modo Rápido: Continuar vs Personalizado -->
+            <div id="wizContinueBanner" class="hidden rounded-xl border border-teal-200 bg-teal-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="space-y-0.5">
+                <div class="text-xs font-bold uppercase tracking-wider text-teal-800">Virada Consecutiva Disponível</div>
+                <p id="wizContinueText" class="text-sm text-teal-950 font-medium"></p>
+              </div>
+              <button type="button" onclick="usarDataConsecutiva()" class="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer shrink-0">
+                Usar Próximo Período
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
+              <div class="md:col-span-5 space-y-4">
+                <div>
+                  <label for="startDate" class="block text-xs font-semibold text-slate-700 uppercase mb-1.5">Data Inicial</label>
+                  <input id="startDate" type="date" onchange="onPeriodChange(true)"
+                    class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 outline-none rounded-xl px-3.5 py-2.5 text-sm font-medium" />
+                </div>
+                <div>
+                  <label for="numDays" class="block text-xs font-semibold text-slate-700 uppercase mb-1.5">Duração (30 a 90 dias)</label>
+                  <div class="flex items-center gap-2">
+                    <input id="numDays" type="number" min="30" max="90" value="35" onchange="onPeriodChange(true)"
+                      class="w-24 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm font-semibold text-center" />
+                    <div class="flex flex-wrap gap-1.5">
+                      <button type="button" onclick="setDurationPreset(30)" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:border-teal-600 hover:text-teal-800 bg-slate-50 cursor-pointer">30d</button>
+                      <button type="button" onclick="setDurationPreset(31)" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:border-teal-600 hover:text-teal-800 bg-slate-50 cursor-pointer">31d</button>
+                      <button type="button" onclick="setDurationPreset(35)" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:border-teal-600 hover:text-teal-800 bg-slate-50 cursor-pointer">35d (5 sem)</button>
+                      <button type="button" onclick="setDurationPreset(42)" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:border-teal-600 hover:text-teal-800 bg-slate-50 cursor-pointer">42d (6 sem)</button>
+                    </div>
+                  </div>
+                  <p id="wizPeriodRangePreview" class="text-xs text-slate-500 mt-2"></p>
+                </div>
+              </div>
+
+              <!-- Painel de Carryover (Virada Automática) -->
+              <div class="md:col-span-7 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-bold text-slate-900">Continuidade (Virada de Mês)</h3>
+                    <p class="text-[11px] text-slate-500">Evita quebrar limite de 6 dias seguidos ou rodízio de domingos entre escalas.</p>
+                  </div>
+                  <button type="button" onclick="aplicarViradaAutomatica(true)" class="text-xs font-semibold text-teal-700 hover:text-teal-900 bg-white border border-slate-200 px-2.5 py-1.5 rounded-lg cursor-pointer shrink-0">
+                    Reverificar
+                  </button>
+                </div>
+                <div id="carryoverStatusBox" class="text-xs"></div>
+                <div id="carryoverDetailsList" class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto thin-scroll"></div>
+              </div>
+            </div>
+
+            <div class="flex justify-end pt-3 border-t border-slate-100">
+              <button type="button" onclick="goWizardStep(2)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">
+                Próximo: Feriados &amp; Ausências &rarr;
+              </button>
+            </div>
+          </div>
+
+          <!-- ETAPA 2: FERIADOS & AUSÊNCIAS -->
+          <div id="wizardStep-2" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+            <div class="border-b border-slate-100 pb-4">
+              <h2 class="font-display text-lg font-bold text-slate-900">2. Feriados do posto e ausências no período</h2>
+              <p class="text-xs text-slate-500">Marque feriados nacionais/municipais deste posto e confira férias, atestados ou folgas solicitadas.</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <!-- Calendário de Feriados -->
+              <div class="lg:col-span-7 border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-bold text-slate-800">
+                      Feriados — <span id="calStationName" class="text-teal-700"></span>
+                      <span id="calHolidayCount" class="ml-1 text-xs font-normal text-slate-500"></span>
+                    </h3>
+                    <p class="text-[11px] text-slate-500">Clique em qualquer dia para marcar ou desmarcar. Dias azuis estão no período da escala.</p>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" onclick="sugerirFeriadosPeriodo(true)" class="text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 rounded-lg font-semibold cursor-pointer">
+                      Sugerir Nacionais
+                    </button>
+                    <button type="button" onclick="limparFeriados()" class="text-xs bg-white hover:bg-slate-100 border border-slate-200 px-2.5 py-1.5 rounded-lg cursor-pointer">
+                      Limpar
+                    </button>
+                  </div>
+                </div>
+
+                <div class="bg-white border border-slate-200 rounded-xl p-3">
+                  <div class="flex items-center justify-between mb-2.5">
+                    <button type="button" onclick="mudarMesCalendario(-1)" class="px-2.5 py-1 rounded-lg hover:bg-slate-100 text-xs font-semibold cursor-pointer">&lsaquo; Anterior</button>
+                    <span id="calMonthTitle" class="text-sm font-bold text-slate-800 capitalize"></span>
+                    <button type="button" onclick="mudarMesCalendario(1)" class="px-2.5 py-1 rounded-lg hover:bg-slate-100 text-xs font-semibold cursor-pointer">Próximo &rsaquo;</button>
+                  </div>
+                  <div class="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-slate-500 mb-1.5">
+                    <div>Seg</div><div>Ter</div><div>Qua</div><div>Qui</div><div>Sex</div><div>Sáb</div><div class="text-amber-700">Dom</div>
+                  </div>
+                  <div id="calDaysGrid" class="grid grid-cols-7 gap-1 text-xs"></div>
+                </div>
+
+                <div id="selectedHolidaysTags" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+              </div>
+
+              <!-- Ausências no Período -->
+              <div class="lg:col-span-5 border border-slate-200 rounded-xl p-4 bg-white space-y-3 flex flex-col">
+                <div class="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-bold text-slate-900">Ausências neste Período</h3>
+                    <p class="text-[11px] text-slate-500">Férias, atestados e folgas solicitadas da equipe.</p>
+                  </div>
+                  <button type="button" onclick="abrirSeletorAusenciaRapida()" class="text-xs bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer shrink-0">
+                    + Lançar
+                  </button>
+                </div>
+                <div id="wizAbsencesList" class="flex-1 space-y-2 max-h-72 overflow-y-auto thin-scroll text-xs"></div>
+                <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                  Dica: para editar turnos ou adicionar novos frentistas, acesse <button type="button" onclick="navigateTo('team')" class="text-teal-700 font-semibold hover:underline cursor-pointer">Equipe &amp; Turnos</button>.
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between pt-3 border-t border-slate-100">
+              <button type="button" onclick="goWizardStep(1)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
+              <button type="button" onclick="goWizardStep(3)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">Próximo: Regras Legais &rarr;</button>
+            </div>
+          </div>
+
+          <!-- ETAPA 3: REGRAS LEGAIS -->
+          <div id="wizardStep-3" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+            <div class="border-b border-slate-100 pb-4">
+              <h2 class="font-display text-lg font-bold text-slate-900">3. Regras trabalhistas e cobertura operacional</h2>
+              <p class="text-xs text-slate-500">As restrições obrigatórias (5x2, 6 dias seguidos, domingos 2x1/1x1, 11h interjornada e Súmula 110) são aplicadas automaticamente.</p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <label class="rule-card" id="card-ignoreFixedShift">
+                <input id="ignoreFixedShift" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
+                <div>
+                  <div class="text-sm font-bold text-slate-900">Processar sem turno fixo (Rodízio livre)</div>
+                  <p class="text-xs text-slate-500 mt-0.5">Ignora o turno fixo cadastrado nos frentistas e permite ao otimizador alternar turnos respeitando interjornada e Súmula 110.</p>
+                </div>
+              </label>
+
+              <label class="rule-card selected" id="card-prevent24hOvertime">
+                <input id="prevent24hOvertime" type="checkbox" checked onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
+                <div>
+                  <div class="text-sm font-bold text-slate-900">Bloquear excesso em janela móvel de 24h</div>
+                  <p class="text-xs text-slate-500 mt-0.5">Recomendado. Impede que trocas de turno somem mais que o limite diário dentro de 24 horas corridas (evita hora extra oculta).</p>
+                </div>
+              </label>
+
+              <label class="rule-card selected" id="card-preferLunchBackup">
+                <input id="preferLunchBackup" type="checkbox" checked onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
+                <div>
+                  <div class="text-sm font-bold text-slate-900">Priorizar &ge; 3 frentistas por turno (Almoço)</div>
+                  <p class="text-xs text-slate-500 mt-0.5">Busca manter cobertura confortável durante o intervalo intrajornada sem inviabilizar turnos com mínimo de 1 ou 2 pessoas.</p>
+                </div>
+              </label>
+
+              <label class="rule-card" id="card-compensateHolidays">
+                <input id="compensateHolidays" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
+                <div>
+                  <div class="text-sm font-bold text-slate-900">Folga compensatória automática em feriados</div>
+                  <p class="text-xs text-slate-500 mt-0.5">Concede uma folga extra na própria semana do feriado trabalhado (Súmula 146 TST), em vez de apurar para pagamento em dobro.</p>
+                </div>
+              </label>
+
+              <label class="rule-card" id="card-allow30Break">
+                <input id="allow30Break" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
+                <div>
+                  <div class="text-sm font-bold text-slate-900">Permitir intervalo de 30 min (CCT / ACT)</div>
+                  <p class="text-xs text-slate-500 mt-0.5">Marque somente se a convenção coletiva do sindicato autorizar redução do intervalo intrajornada (&gt;6h) para 30 minutos.</p>
+                </div>
+              </label>
+
+              <label class="rule-card" id="card-allow8hRevezamento">
+                <input id="allow8hRevezamento" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
+                <div>
+                  <div class="text-sm font-bold text-slate-900">Revezamento com turno noturno até 8h (CCT)</div>
+                  <p class="text-xs text-slate-500 mt-0.5">Sem CCT (OJ 360 TST), o rodízio com turno noturno limita a jornada diária a 6h. Marque somente se houver previsão coletiva.</p>
+                </div>
+              </label>
+            </div>
+
+            <div class="flex items-center justify-between pt-3 border-t border-slate-100">
+              <button type="button" onclick="goWizardStep(2)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
+              <button type="button" onclick="goWizardStep(4)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">Próximo: Revisão Final &rarr;</button>
+            </div>
+          </div>
+
+          <!-- ETAPA 4: REVISÃO & GERAÇÃO -->
+          <div id="wizardStep-4" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+            <div class="border-b border-slate-100 pb-4">
+              <h2 class="font-display text-lg font-bold text-slate-900">4. Conferência final antes de gerar</h2>
+              <p class="text-xs text-slate-500">Revise os parâmetros abaixo. Ao gerar, a escala é salva automaticamente no histórico do posto.</p>
+            </div>
+
+            <div id="wizReviewSummary" class="grid grid-cols-1 md:grid-cols-3 gap-4"></div>
+            <div id="wizReadinessAlerts" class="space-y-2"></div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
+              <button type="button" onclick="goWizardStep(3)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
+              <button id="btnGenerate" type="button" onclick="gerarEscala()"
+                class="bg-amber-600 hover:bg-amber-700 text-white font-semibold px-7 py-3 rounded-xl text-sm shadow-sm transition flex items-center gap-2 cursor-pointer">
+                <span>Gerar &amp; Salvar Escala Agora</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW: ESCALA & MURAL ==================== -->
+        <section id="view-schedule" class="hidden space-y-5 print-full">
+          <!-- Barra de Controles -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 no-print">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <label for="schedulePicker" class="text-xs font-semibold text-slate-500 uppercase">Escala exibida:</label>
+              <select id="schedulePicker" onchange="abrirEscalaSalva(+this.value)"
+                class="border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium bg-slate-50 outline-none focus:border-teal-600 min-w-[230px]">
+              </select>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="btnNextFromSchedule" onclick="abrirWizardNovaEscala('continue')" class="hidden bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+                + Próximo Período
+              </button>
+              <button id="btnPrint" onclick="imprimirMural()" disabled class="bg-slate-900 disabled:bg-slate-300 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+                Imprimir Mural
+              </button>
+              <button id="btnExport" onclick="exportarCSV()" disabled class="bg-teal-700 disabled:bg-slate-300 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+                Exportar CSV
+              </button>
+            </div>
+          </div>
+
+          <!-- Estado Vazio -->
+          <div id="scheduleEmptyState" class="hidden bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center space-y-3 no-print">
+            <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 mx-auto flex items-center justify-center">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+            </div>
+            <h3 class="font-display text-lg font-bold text-slate-900">Nenhuma escala gerada ainda para este posto</h3>
+            <p class="text-sm text-slate-500 max-w-md mx-auto">Configure turnos e equipe ou clique abaixo para criar a primeira escala 5x2 em conformidade com a CLT.</p>
+            <div id="scheduleEmptyCta" class="pt-2"></div>
+          </div>
+
+          <!-- Resultado da Escala -->
+          <div id="resultSection" class="hidden space-y-5 print-full">
+            <!-- KPIs -->
+            <div id="kpiRow" class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 no-print"></div>
+
+            <!-- Sub-abas + Filtro -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-xs print-full overflow-hidden">
+              <div class="px-5 pt-4 pb-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+                <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start">
+                  <button id="subtab-matrix" onclick="switchScheduleSubtab('matrix')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer">
+                    Matriz da Escala
+                  </button>
+                  <button id="subtab-audit" onclick="switchScheduleSubtab('audit')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
+                    Auditoria Legal / Folha
+                  </button>
+                </div>
+
+                <div id="matrixFilterWrap" class="flex flex-wrap items-center gap-2">
+                  <select id="employeeFilter" onchange="renderScheduleMatrix()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-medium bg-white outline-none focus:border-teal-600">
+                    <option value="">Todos os frentistas</option>
+                  </select>
+                  <div class="hidden md:flex items-center gap-2 text-[11px] text-slate-500 pl-1">
+                    <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-teal-100 border border-teal-300"></span>Turno</span>
+                    <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-emerald-100 border border-emerald-300"></span>Folga</span>
+                    <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-amber-100 border border-amber-300"></span>Ausência</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Matriz (também usada no Mural Impresso) -->
+              <div id="panel-matrix" class="p-4 sm:p-5 print-full">
+                <!-- Cabeçalho exclusivo de Impressão -->
+                <div class="hidden print-only mb-4 border-b-2 border-slate-800 pb-3">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <h2 id="muralTitle" class="text-lg font-extrabold text-slate-900 uppercase tracking-tight"></h2>
+                      <p id="muralSubtitle" class="text-xs text-slate-700 mt-0.5"></p>
+                    </div>
+                    <div class="text-right text-[11px] text-slate-600">
+                      <div class="font-bold text-slate-900">ESCALA LEGAL 5x2</div>
+                      <div>Conformidade CLT • EC 141/2026</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="overflow-x-auto thin-scroll">
+                  <table id="scheduleTable" class="w-full text-xs border-collapse"></table>
+                </div>
+
+                <!-- Rodapé exclusivo de Impressão -->
+                <div class="hidden print-only mt-8 pt-4 border-t border-slate-300 flex justify-between text-xs text-slate-700">
+                  <span>Responsável / Gerência: ______________________________________________</span>
+                  <span>Afixado no mural em: ____/____/________</span>
+                </div>
+              </div>
+
+              <!-- Auditoria Legal / Folha -->
+              <div id="panel-audit" class="hidden p-4 sm:p-5 no-print">
+                <div class="overflow-x-auto thin-scroll">
+                  <table id="summaryTable" class="w-full text-xs border-collapse"></table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW: EQUIPE & TURNOS ==================== -->
+        <section id="view-team" class="hidden space-y-6 no-print">
+          <!-- Barra de salvamento -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span id="teamDirtyBadge" class="hidden px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-semibold">Alterações não salvas</span>
+              <span id="teamStatsLine" class="text-xs text-slate-600 font-medium"></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="salvarCadastroPosto()" class="bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
+                Salvar Turnos e Equipe
+              </button>
+              <button onclick="abrirWizardNovaEscala('auto')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
+                Ir para Nova Escala &rarr;
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <!-- Turnos -->
+            <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h2 class="font-display text-base font-bold text-slate-900">Turnos do Posto</h2>
+                  <p class="text-xs text-slate-500">Para turnos que passam da meia-noite, use horário &ge; 24:00 (ex.: 22:00 às 30:00).</p>
+                </div>
+                <button onclick="addShift()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer shrink-0">+ Turno</button>
+              </div>
+              <div id="shiftsContainer" class="space-y-3"></div>
+            </div>
+
+            <!-- Frentistas -->
+            <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 class="font-display text-base font-bold text-slate-900">Frentistas (<span id="empCount">0</span>)</h2>
+                  <p class="text-xs text-slate-500">Defina gênero (domingos M 2x1 / F 1x1), turno fixo e ausências.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input id="empSearch" type="text" oninput="renderEmployees()" placeholder="Buscar nome..."
+                    class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600 w-36" />
+                  <button onclick="addEmployee()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer">+ Frentista</button>
+                </div>
+              </div>
+
+              <div class="overflow-x-auto thin-scroll">
+                <table class="w-full text-xs">
+                  <thead>
+                    <tr class="text-left text-slate-500 border-b border-slate-200">
+                      <th class="py-2 pr-2 font-semibold">Nome</th>
+                      <th class="py-2 pr-2 font-semibold">Gênero</th>
+                      <th class="py-2 pr-2 font-semibold">Turno Fixo</th>
+                      <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos trabalhados na escala anterior">Dom. ant.</th>
+                      <th class="py-2 pr-2 font-semibold" title="Dias consecutivos trabalhados no fim da escala anterior">Seg. ant.</th>
+                      <th class="py-2 pr-2 font-semibold">Ausências</th>
+                      <th class="py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="employeesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW: HISTÓRICO ==================== -->
+        <section id="view-history" class="hidden space-y-4 no-print">
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="font-display text-base font-bold text-slate-900">Escalas Salvas deste Posto</h2>
+                <p class="text-xs text-slate-500">Clique em uma escala para abrir o mural, ou continue diretamente a partir dela para o próximo mês.</p>
+              </div>
+              <button id="btnNewFromHistory" onclick="abrirWizardNovaEscala('continue')" class="hidden bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
+                + Nova Escala Consecutiva
+              </button>
+            </div>
+            <div id="historyTableWrap" class="overflow-x-auto thin-scroll"></div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW: ADMINISTRAÇÃO ==================== -->
+        <section id="view-admin" class="hidden space-y-6 no-print">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <!-- Gestão de Postos -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+              <div>
+                <h2 class="font-display text-base font-bold text-slate-900">Postos da Rede</h2>
+                <p class="text-xs text-slate-500">Cada posto possui turnos, equipe, feriados e histórico independentes.</p>
+              </div>
+              <form onsubmit="event.preventDefault(); criarPosto();" class="flex gap-2">
+                <input id="newStationName" required placeholder="Nome do Posto (ex: Posto Rodovia)" class="flex-1 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
+                <input id="newStationCode" placeholder="Sigla" class="w-24 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
+                <button type="submit" class="bg-teal-700 hover:bg-teal-800 text-white font-semibold px-4 py-2 rounded-xl text-sm cursor-pointer shrink-0">+ Criar</button>
+              </form>
+              <div id="adminStationsList" class="space-y-2 max-h-96 overflow-y-auto thin-scroll"></div>
+            </div>
+
+            <!-- Gestão de Usuários -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+              <div>
+                <h2 class="font-display text-base font-bold text-slate-900">Usuários e Permissões</h2>
+                <p class="text-xs text-slate-500">Crie gerentes exclusivos por posto ou usuários somente leitura.</p>
+              </div>
+              <form onsubmit="event.preventDefault(); criarUsuario();" class="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input id="newUsername" required minlength="3" placeholder="Usuário (mín. 3 letras)" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600" />
+                  <input id="newUserPass" required minlength="6" type="password" placeholder="Senha (mín. 6 caracteres)" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600" />
+                  <select id="newUserRole" onchange="onNewUserRoleChange()" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600">
+                    <option value="gerente">Gerente (edita posto)</option>
+                    <option value="usuario">Usuário (somente visualização)</option>
+                    <option value="admin">Admin (acesso total à rede)</option>
+                  </select>
+                  <select id="newUserStation" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600"></select>
+                </div>
+                <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2 rounded-lg text-xs cursor-pointer">+ Criar Usuário</button>
+              </form>
+              <div id="adminUsersList" class="space-y-2 max-h-80 overflow-y-auto thin-scroll"></div>
+            </div>
+          </div>
+        </section>
+
+      </main>
     </div>
+  </div>
 
-    <!-- Modal de Ausências (Férias / Atestado / Folga Solicitada) -->
-    <div id="absenceModal" class="hidden fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50 no-print">
-      <div class="bg-white rounded-xl shadow-lg border border-slate-200 w-full max-w-lg p-5 space-y-4">
-        <div class="flex items-center justify-between border-b pb-2">
-          <h3 class="text-base font-bold">Ausências — <span id="absEmpName" class="text-blue-700"></span></h3>
-          <button onclick="fecharModalAusencias()" class="text-slate-500 hover:text-slate-800 font-bold text-lg cursor-pointer">&times;</button>
+  <!-- ================= MODAL GENÉRICO REUTILIZÁVEL ================= -->
+  <div id="genericModal" class="hidden fixed inset-0 bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4 z-[60] no-print">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <h3 id="genericModalTitle" class="font-display text-base font-bold text-slate-900"></h3>
+        <button onclick="closeGenericModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none font-bold cursor-pointer">&times;</button>
+      </div>
+      <div id="genericModalBody" class="p-5 space-y-4 text-sm"></div>
+      <div id="genericModalFooter" class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2"></div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL DE AUSÊNCIAS ================= -->
+  <div id="absenceModal" class="hidden fixed inset-0 bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4 z-[60] no-print">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <h3 class="font-display text-base font-bold text-slate-900">Ausências — <span id="absEmpName" class="text-teal-700"></span></h3>
+          <p class="text-[11px] text-slate-500">Férias e atestados abatem a carga semanal; folga solicitada usa o descanso semanal.</p>
         </div>
+        <button onclick="fecharModalAusencias()" class="text-slate-400 hover:text-slate-700 text-xl leading-none font-bold cursor-pointer">&times;</button>
+      </div>
 
-        <div class="grid grid-cols-2 gap-2 text-xs">
+      <div class="p-5 space-y-4">
+        <div class="grid grid-cols-2 gap-3 text-xs">
           <div>
-            <label class="block font-semibold text-slate-600 mb-1">Tipo</label>
-            <select id="absType" class="w-full border rounded px-2 py-1.5">
+            <label class="block font-semibold text-slate-700 mb-1">Tipo</label>
+            <select id="absType" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600">
               <option value="ferias">Férias</option>
               <option value="atestado">Atestado Médico</option>
               <option value="folga">Folga Solicitada</option>
             </select>
           </div>
           <div>
-            <label class="block font-semibold text-slate-600 mb-1">Observação (opcional)</label>
-            <input id="absNote" placeholder="Ex: Consulta / Férias" class="w-full border rounded px-2 py-1.5" />
+            <label class="block font-semibold text-slate-700 mb-1">Observação (opcional)</label>
+            <input id="absNote" placeholder="Ex: Consulta / Férias" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
           </div>
           <div>
-            <label class="block font-semibold text-slate-600 mb-1">De</label>
-            <input id="absStart" type="date" class="w-full border rounded px-2 py-1.5" />
+            <label class="block font-semibold text-slate-700 mb-1">De</label>
+            <input id="absStart" type="date" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
           </div>
           <div>
-            <label class="block font-semibold text-slate-600 mb-1">Até</label>
-            <input id="absEnd" type="date" class="w-full border rounded px-2 py-1.5" />
+            <label class="block font-semibold text-slate-700 mb-1">Até</label>
+            <input id="absEnd" type="date" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
           </div>
         </div>
-        <button onclick="adicionarAusencia()" class="w-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold py-2 rounded-lg cursor-pointer">
+        <button type="button" onclick="adicionarAusencia()" class="w-full bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold py-2.5 rounded-xl transition cursor-pointer">
           + Adicionar Ausência
         </button>
 
-        <div id="absList" class="space-y-1.5 max-h-48 overflow-y-auto text-xs"></div>
+        <div id="absList" class="space-y-2 max-h-48 overflow-y-auto thin-scroll text-xs"></div>
+      </div>
 
-        <div class="flex justify-end pt-2 border-t">
-          <button onclick="fecharModalAusencias()" class="bg-slate-800 text-white text-xs px-4 py-2 rounded-lg cursor-pointer">Concluir</button>
-        </div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end">
+        <button type="button" onclick="fecharModalAusencias()" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer">Concluir</button>
       </div>
     </div>
-
-    <!-- Histórico e Ações -->
-    <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3 no-print">
-      <div class="space-y-1.5 flex-1">
-        <h2 class="text-sm font-semibold">Escalas Salvas deste Posto</h2>
-        <div id="historyList" class="flex flex-wrap gap-2 text-xs"></div>
-      </div>
-      <div class="flex flex-wrap gap-2 shrink-0">
-        <button id="btnPrint" onclick="imprimirMural()" disabled class="bg-slate-800 disabled:bg-slate-300 hover:bg-slate-900 text-white font-semibold px-4 py-2 rounded-lg text-sm cursor-pointer">
-          Imprimir Escala para Mural
-        </button>
-        <button id="btnExport" onclick="exportarCSV()" disabled class="bg-emerald-600 disabled:bg-slate-300 hover:bg-emerald-700 text-white font-semibold px-4 py-2 rounded-lg text-sm cursor-pointer">
-          Exportar CSV
-        </button>
-      </div>
-    </section>
-
-    <div id="errorBox" class="hidden bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm font-medium no-print"></div>
-
-    <!-- Resultados -->
-    <section id="resultSection" class="hidden space-y-6 print-full">
-      <div id="kpiRow" class="grid grid-cols-1 md:grid-cols-4 gap-4 no-print"></div>
-
-      <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 print-full">
-        <div class="hidden print-only mb-4 border-b border-slate-400 pb-2">
-          <h2 id="muralTitle" class="text-lg font-bold text-slate-900"></h2>
-          <p id="muralSubtitle" class="text-xs text-slate-700"></p>
-        </div>
-        <h2 class="text-lg font-semibold mb-3 no-print">Escala Gerada</h2>
-        <div class="overflow-x-auto"><table id="scheduleTable" class="w-full text-xs border-collapse"></table></div>
-        <div class="hidden print-only mt-8 pt-4 flex justify-between text-xs text-slate-700">
-          <span>Responsável / Gerência: ______________________________________</span>
-          <span>Afixado em: ____/____/________</span>
-        </div>
-      </div>
-
-      <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 no-print">
-        <h2 class="text-lg font-semibold mb-3">Auditoria Legal / Folha</h2>
-        <div class="overflow-x-auto"><table id="summaryTable" class="w-full text-xs border-collapse"></table></div>
-      </div>
-    </section>
   </div>
 
-  <script>
-    let currentUser = null;
-    let stations = [];
-    let currentStationId = null;
-    let shifts = [];
-    let employees = [];
-    let lastResult = null;
-    let activeScheduleId = null;
-    let editingAbsenceEmpIdx = null;
-
-    let selectedHolidays = new Map();
-    let calYear = 2026;
-    let calMonth = 11;
-
-    const noCache = { cache: "no-store" };
-    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
-    const showError = (msg) => { const b = document.getElementById("errorBox"); b.textContent = msg; b.classList.remove("hidden"); };
-    const clearError = () => document.getElementById("errorBox").classList.add("hidden");
-
-    function parseISODateLocal(iso) { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); }
-    function toISODateLocal(dt) { return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`; }
-    function formatBR(iso) { const [y, m, d] = iso.split("-"); return `${d}/${m}/${y}`; }
-
-    function getEasterDate(year) {
-      const a = year % 19, b = Math.floor(year / 100), c = year % 100;
-      const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
-      const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
-      const i = Math.floor(c / 4), k = c % 4;
-      const l = (32 + 2 * e + 2 * i - h - k) % 7;
-      const m = Math.floor((a + 11 * h + 22 * l) / 451);
-      const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
-      return new Date(year, month - 1, day);
-    }
-
-    function getKnownHolidaysForYear(year) {
-      const map = new Map([
-        [`${year}-01-01`, "Confraternização Universal"], [`${year}-04-21`, "Tiradentes"],
-        [`${year}-05-01`, "Dia do Trabalho"], [`${year}-09-07`, "Independência do Brasil"],
-        [`${year}-10-12`, "Nossa Sra. Aparecida"], [`${year}-11-02`, "Finados"],
-        [`${year}-11-15`, "Proclamação da República"], [`${year}-11-20`, "Consciência Negra"],
-        [`${year}-12-25`, "Natal"],
-      ]);
-      const easter = getEasterDate(year);
-      const gf = new Date(easter); gf.setDate(easter.getDate() - 2);
-      const cc = new Date(easter); cc.setDate(easter.getDate() + 60);
-      map.set(toISODateLocal(gf), "Sexta-Feira Santa");
-      map.set(toISODateLocal(cc), "Corpus Christi (sugestão)");
-      return map;
-    }
-
-    function getAllKnownHolidaysMap(years) {
-      const merged = new Map();
-      for (const y of years) for (const [k, v] of getKnownHolidaysForYear(y)) merged.set(k, v);
-      return merged;
-    }
-
-    function holidaysPayloadArray() {
-      return Array.from(selectedHolidays.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([date, name]) => ({ date, name }));
-    }
-
-    async function salvarFeriadosPosto(savePeriod = false) {
-      if (!currentStationId || !currentUser || (currentUser.role !== "admin" && currentUser.role !== "gerente")) return;
-      const body = { holidays: holidaysPayloadArray() };
-      if (savePeriod) {
-        body.default_start_date = document.getElementById("startDate").value;
-        body.default_num_days = +document.getElementById("numDays").value || 35;
-      }
-      const res = await fetch(`/api/stations/${currentStationId}/holidays`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) showError((await res.json().catch(() => ({}))).detail || "Erro ao salvar feriados do posto.");
-    }
-
-    async function sugerirFeriadosPeriodo(saveAfter = false) {
-      clearError();
-      const startIso = document.getElementById("startDate").value;
-      const numDays = +document.getElementById("numDays").value || 35;
-      if (!startIso) return;
-      const start = parseISODateLocal(startIso);
-      const end = new Date(start); end.setDate(start.getDate() + numDays - 1);
-      const known = getAllKnownHolidaysMap([start.getFullYear(), end.getFullYear()]);
-      for (const [iso, label] of known) {
-        if (iso >= startIso && iso <= toISODateLocal(end) && !selectedHolidays.has(iso)) selectedHolidays.set(iso, label);
-      }
-      renderCalendar();
-      if (saveAfter) await salvarFeriadosPosto(true);
-    }
-
-    async function limparFeriados() {
-      clearError();
-      selectedHolidays.clear();
-      renderCalendar();
-      await salvarFeriadosPosto(false);
-    }
-
-    async function onPeriodChange(savePeriod = false) {
-      const startIso = document.getElementById("startDate").value;
-      if (startIso) {
-        const dt = parseISODateLocal(startIso);
-        calYear = dt.getFullYear();
-        calMonth = dt.getMonth();
-      }
-      renderCalendar();
-      if (savePeriod) {
-        await salvarFeriadosPosto(true);
-        await aplicarViradaAutomatica(false);
-      }
-    }
-
-    function mudarMesCalendario(delta) {
-      calMonth += delta;
-      if (calMonth < 0) { calMonth = 11; calYear--; }
-      if (calMonth > 11) { calMonth = 0; calYear++; }
-      renderCalendar();
-    }
-
-    async function toggleHoliday(iso) {
-      clearError();
-      if (selectedHolidays.has(iso)) {
-        selectedHolidays.delete(iso);
-      } else {
-        const known = getKnownHolidaysForYear(+iso.slice(0, 4));
-        if (known.has(iso)) {
-          selectedHolidays.set(iso, known.get(iso));
-        } else {
-          const nome = prompt(`Nome do feriado para ${formatBR(iso)} (ex: Aniversário da Cidade).\nDeixe em branco se não quiser nomear:`, "");
-          if (nome === null) return;
-          selectedHolidays.set(iso, nome.trim());
-        }
-      }
-      renderCalendar();
-      await salvarFeriadosPosto(false);
-    }
-
-    async function renomearFeriado(iso) {
-      const novo = prompt(`Nome do feriado em ${formatBR(iso)}:`, selectedHolidays.get(iso) || "");
-      if (novo === null) return;
-      selectedHolidays.set(iso, novo.trim());
-      renderCalendar();
-      await salvarFeriadosPosto(false);
-    }
-
-    function renderCalendar() {
-      const meses = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
-      document.getElementById("calMonthTitle").textContent = `${meses[calMonth]} ${calYear}`;
-      const stObj = stations.find(s => s.id === currentStationId);
-      document.getElementById("calStationName").textContent = stObj ? stObj.name : "";
-      document.getElementById("calHolidayCount").textContent = `(${selectedHolidays.size} marcado(s))`;
-
-      const startIso = document.getElementById("startDate").value;
-      const numDays = +document.getElementById("numDays").value || 35;
-      let endIso = startIso;
-      if (startIso) {
-        const e = parseISODateLocal(startIso); e.setDate(e.getDate() + numDays - 1); endIso = toISODateLocal(e);
-      }
-
-      const known = getAllKnownHolidaysMap([calYear - 1, calYear, calYear + 1]);
-      const firstDay = new Date(calYear, calMonth, 1);
-      const startOffset = (firstDay.getDay() + 6) % 7;
-      const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
-
-      let html = "";
-      for (let i = 0; i < startOffset; i++) html += `<div></div>`;
-      for (let d = 1; d <= daysInMonth; d++) {
-        const dt = new Date(calYear, calMonth, d);
-        const iso = toISODateLocal(dt);
-        const isSel = selectedHolidays.has(iso);
-        const isKnown = known.has(iso);
-        const inPeriod = startIso && iso >= startIso && iso <= endIso;
-        const isSun = dt.getDay() === 0;
-
-        let cls = "py-1.5 rounded-md border text-center cursor-pointer transition relative ";
-        if (isSel) cls += "bg-purple-600 text-white border-purple-700 font-bold shadow-xs";
-        else if (inPeriod) cls += isSun ? "bg-amber-50 border-blue-200 text-amber-800 hover:bg-purple-100" : "bg-blue-50/70 border-blue-200 text-slate-800 hover:bg-purple-100";
-        else cls += "bg-white border-slate-100 text-slate-400 hover:bg-slate-100";
-
-        const customName = selectedHolidays.get(iso);
-        const title = isSel ? (customName || "Feriado marcado") : (isKnown ? known.get(iso) : "Clique para marcar e nomear feriado");
-        const dot = isKnown && !isSel ? `<span class="block w-1 h-1 rounded-full bg-purple-500 mx-auto mt-0.5"></span>` : "";
-        html += `<button type="button" onclick="toggleHoliday('${iso}')" title="${esc(title)}" class="${cls}">${d}${dot}</button>`;
-      }
-      document.getElementById("calDaysGrid").innerHTML = html;
-
-      const sorted = Array.from(selectedHolidays.entries()).sort(([a], [b]) => a.localeCompare(b));
-      const tagsEl = document.getElementById("selectedHolidaysTags");
-      tagsEl.innerHTML = !sorted.length
-        ? `<span class="text-slate-400">Nenhum feriado marcado para este posto.</span>`
-        : sorted.map(([iso, nome]) => {
-            const label = nome ? ` — ${esc(nome)}` : ` — <em class="text-purple-700/70">(sem nome)</em>`;
-            return `<span class="inline-flex items-center gap-1.5 bg-purple-100 text-purple-900 px-2.5 py-1 rounded-full border border-purple-200">
-              <strong>${formatBR(iso)}</strong>${label}
-              <button type="button" onclick="renomearFeriado('${iso}')" class="text-blue-700 hover:underline font-medium cursor-pointer ml-1">Editar</button>
-              <button type="button" onclick="toggleHoliday('${iso}')" class="hover:text-red-700 font-bold cursor-pointer">&times;</button>
-            </span>`;
-          }).join("");
-    }
-
-    async function aplicarViradaAutomatica(showIfMissing = false) {
-      const banner = document.getElementById("carryoverBanner");
-      banner.classList.add("hidden");
-      if (!currentStationId || !currentUser || (currentUser.role !== "admin" && currentUser.role !== "gerente")) return;
-      const startIso = document.getElementById("startDate").value;
-      if (!startIso) return;
-
-      const res = await fetch(`/api/stations/${currentStationId}/carryover?start_date=${startIso}`, noCache);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!data.found) {
-        if (showIfMissing) alert("Não há escala salva imediatamente anterior à Data Inicial informada.");
-        return;
-      }
-
-      let updated = 0;
-      for (const emp of employees) {
-        const c = data.carryover[emp.id];
-        if (c) {
-          emp.prev_sundays_streak = c.prev_sundays_streak;
-          emp.prev_consecutive_days = c.prev_consecutive_days;
-          updated++;
-        }
-      }
-      renderEmployees();
-      banner.textContent = `Virada automática aplicada a partir da escala encerrada em ${formatBR(data.source_end_date)} (${updated} frentista(s) atualizado(s)).`;
-      banner.classList.remove("hidden");
-    }
-
-    async function init() {
-      const res = await fetch("/api/me", noCache);
-      if (!res.ok) {
-        document.getElementById("loginView").classList.remove("hidden");
-        document.getElementById("appView").classList.add("hidden");
-        return;
-      }
-      currentUser = await res.json();
-      document.getElementById("loginView").classList.add("hidden");
-      document.getElementById("appView").classList.remove("hidden");
-      document.getElementById("lblUser").textContent = currentUser.username;
-      document.getElementById("lblRole").textContent = currentUser.role;
-      document.getElementById("defaultPwBanner").classList.toggle("hidden", !currentUser.must_change_password);
-
-      const isAdmin = currentUser.role === "admin";
-      const canEdit = isAdmin || currentUser.role === "gerente";
-      document.getElementById("btnAdminTab").classList.toggle("hidden", !isAdmin);
-      document.getElementById("editorSection").classList.toggle("hidden", !canEdit);
-      document.getElementById("configGrid").classList.toggle("hidden", !canEdit);
-
-      await carregarPostos();
-      if (isAdmin) await carregarAdminDados();
-    }
-
-    async function fazerLogin() {
-      const err = document.getElementById("loginError");
-      err.classList.add("hidden");
-      currentUser = null;
-      const res = await fetch("/api/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: document.getElementById("loginUser").value,
-          password: document.getElementById("loginPass").value,
-        }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        err.textContent = body.detail || `Falha no login (HTTP ${res.status}).`;
-        err.classList.remove("hidden");
-        return;
-      }
-      await init();
-      if (!currentUser) {
-        err.textContent = "Login aceito, mas a sessão não foi mantida pelo navegador. Verifique cookies/HTTPS.";
-        err.classList.remove("hidden");
-      }
-    }
-
-    async function fazerLogout() {
-      await fetch("/api/logout", { method: "POST" });
-      location.reload();
-    }
-
-    async function trocarMinhaSenha() {
-      const cur = prompt("Digite sua senha atual:");
-      if (!cur) return;
-      const nw = prompt("Digite a nova senha (mínimo 6 caracteres):");
-      if (!nw) return;
-      const res = await fetch("/api/change-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ current_password: cur, new_password: nw }),
-      });
-      if (res.ok) {
-        document.getElementById("defaultPwBanner").classList.add("hidden");
-        alert("Senha alterada com sucesso!");
-      } else {
-        alert((await res.json()).detail);
-      }
-    }
-
-    async function carregarPostos() {
-      const res = await fetch("/api/stations", noCache);
-      stations = await res.json();
-      const sel = document.getElementById("stationSelect");
-      const prev = sel.value;
-      sel.innerHTML = stations.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
-      if (prev && stations.some(s => String(s.id) === prev)) sel.value = prev;
-      if (stations.length) {
-        currentStationId = +sel.value;
-        await trocarPosto();
-      }
-    }
-
-    async function trocarPosto() {
-      clearError();
-      currentStationId = +document.getElementById("stationSelect").value;
-      const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
-      if (!res.ok) return showError("Erro ao carregar dados do posto.");
-      const data = await res.json();
-
-      shifts = data.shifts;
-      employees = data.employees.map(e => ({ ...e, absences: e.absences || [] }));
-      if (data.default_start_date) document.getElementById("startDate").value = data.default_start_date;
-      if (data.default_num_days) document.getElementById("numDays").value = data.default_num_days;
-
-      selectedHolidays = new Map();
-      for (const item of (data.holidays || [])) {
-        if (typeof item === "string") selectedHolidays.set(item, "");
-        else if (item && item.date) selectedHolidays.set(item.date, item.name || "");
-      }
-      await onPeriodChange(false);
-
-      renderShifts();
-      renderEmployees();
-      await aplicarViradaAutomatica(false);
-
-      activeScheduleId = data.history[0]?.id || null;
-      renderHistory(data.history);
-      document.getElementById("resultSection").classList.add("hidden");
-      document.getElementById("btnExport").disabled = true;
-      document.getElementById("btnPrint").disabled = true;
-      if (activeScheduleId) await abrirEscalaSalva(activeScheduleId, data.history);
-    }
-
-    async function salvarCadastroPosto() {
-      clearError();
-      const res = await fetch(`/api/stations/${currentStationId}/config`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ shifts, employees }),
-      });
-      if (!res.ok) return showError((await res.json()).detail || "Erro ao salvar cadastro.");
-      alert("Turnos, equipe e ausências salvos para este posto!");
-      if (currentUser.role === "admin") await carregarAdminDados();
-    }
-
-    function renderHistory(hist) {
-      const el = document.getElementById("historyList");
-      if (!hist.length) { el.innerHTML = `<span class="text-slate-400">Nenhuma escala salva ainda.</span>`; return; }
-      const canEdit = currentUser.role === "admin" || currentUser.role === "gerente";
-      el.innerHTML = hist.map(h => {
-        const [y, m, d] = h.start_date.split("-");
-        const activeCls = h.id === activeScheduleId ? "bg-blue-600 text-white border-blue-700" : "bg-slate-100 hover:bg-blue-50 text-slate-800 border-slate-200";
-        return `<div class="inline-flex items-center rounded-lg border overflow-hidden ${activeCls}">
-          <button onclick="abrirEscalaSalva(${h.id})" class="px-3 py-1.5 cursor-pointer text-left">${d}/${m}/${y} (${h.num_days}d) • ${esc(h.created_by)}</button>
-          ${canEdit ? `<button onclick="excluirEscalaSalva(${h.id})" title="Excluir" class="px-2 py-1.5 border-l border-black/10 hover:bg-red-600 hover:text-white font-bold cursor-pointer">&times;</button>` : ""}
-        </div>`;
-      }).join("");
-    }
-
-    async function abrirEscalaSalva(id, historyListOpt = null) {
-      const res = await fetch(`/api/schedules/${id}`, noCache);
-      if (!res.ok) return;
-      activeScheduleId = id;
-      lastResult = await res.json();
-      document.getElementById("btnExport").disabled = false;
-      document.getElementById("btnPrint").disabled = false;
-      renderResult(lastResult);
-      if (!historyListOpt) {
-        const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
-        renderHistory(cfg.history);
-      }
-    }
-
-    async function excluirEscalaSalva(id) {
-      if (!confirm("Remover esta escala do histórico?")) return;
-      const res = await fetch(`/api/schedules/${id}`, { method: "DELETE" });
-      if (!res.ok) return alert((await res.json()).detail);
-      const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
-      if (activeScheduleId === id) {
-        activeScheduleId = cfg.history[0]?.id || null;
-        if (activeScheduleId) await abrirEscalaSalva(activeScheduleId, cfg.history);
-        else {
-          document.getElementById("resultSection").classList.add("hidden");
-          document.getElementById("btnExport").disabled = true;
-          document.getElementById("btnPrint").disabled = true;
-        }
-      }
-      renderHistory(cfg.history);
-    }
-
-    async function toggleAdminPanel() {
-      const panel = document.getElementById("adminPanel");
-      panel.classList.toggle("hidden");
-      if (!panel.classList.contains("hidden")) await carregarAdminDados();
-    }
-
-    async function carregarAdminDados() {
-      const stRes = await fetch("/api/stations", noCache);
-      stations = await stRes.json();
-
-      document.getElementById("adminStationsList").innerHTML = stations.map(s => `
-        <div class="flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-2 rounded border">
-          <div>
-            <strong>${esc(s.name)}</strong> ${s.code ? `<span class="text-slate-500">(${esc(s.code)})</span>` : ""}
-            <span class="block text-[11px] text-slate-500">${s.emp_count ?? 0} frentista(s) • ${s.schedule_count ?? 0} escala(s) salva(s)</span>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button onclick="editarPosto(${s.id})" class="text-blue-600 hover:underline font-medium cursor-pointer">Editar</button>
-            <button onclick="excluirPosto(${s.id})" class="text-red-600 hover:underline font-medium cursor-pointer">Excluir</button>
-          </div>
-        </div>
-      `).join("");
-
-      document.getElementById("newUserStation").innerHTML = `<option value="">Todos os postos</option>` + stations.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
-
-      const uRes = await fetch("/api/users", noCache);
-      const users = await uRes.json();
-      document.getElementById("adminUsersList").innerHTML = users.map(u => `
-        <div class="flex items-center justify-between gap-2 bg-slate-50 px-2 py-1.5 rounded border">
-          <span><strong>${esc(u.username)}</strong> [${u.role}] — ${esc(u.station_name || "Todos")}</span>
-          <div class="flex items-center gap-2 shrink-0">
-            <button onclick="resetarSenhaUsuario(${u.id}, '${esc(u.username)}')" class="text-blue-600 hover:underline cursor-pointer">Resetar Senha</button>
-            ${u.id !== currentUser.id ? `<button onclick="excluirUsuario(${u.id})" class="text-red-600 hover:underline cursor-pointer">Excluir</button>` : ""}
-          </div>
-        </div>
-      `).join("");
-    }
-
-    async function editarPosto(id) {
-      const st = stations.find(s => s.id === id);
-      if (!st) return;
-      const newName = prompt("Novo nome do posto:", st.name);
-      if (newName === null || !newName.trim()) return;
-      const newCode = prompt("Nova sigla (opcional):", st.code || "");
-      if (newCode === null) return;
-      const res = await fetch(`/api/stations/${id}`, {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName.trim(), code: newCode.trim() }),
-      });
-      if (!res.ok) return alert((await res.json()).detail);
-      await carregarPostos();
-      await carregarAdminDados();
-    }
-
-    async function resetarSenhaUsuario(id, username) {
-      const nw = prompt(`Digite a nova senha para "${username}" (mínimo 6 caracteres):`);
-      if (!nw) return;
-      const res = await fetch(`/api/users/${id}/reset-password`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ new_password: nw }),
-      });
-      alert(res.ok ? `Senha de "${username}" atualizada com sucesso!` : (await res.json()).detail);
-    }
-
-    async function criarPosto() {
-      const res = await fetch("/api/stations", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: document.getElementById("newStationName").value, code: document.getElementById("newStationCode").value }),
-      });
-      if (!res.ok) return alert((await res.json()).detail);
-      document.getElementById("newStationName").value = "";
-      document.getElementById("newStationCode").value = "";
-      await carregarPostos();
-      await carregarAdminDados();
-    }
-
-    async function excluirPosto(id) {
-      const st = stations.find(s => s.id === id);
-      if (!confirm(`Excluir o posto "${st ? st.name : id}" e todas as escalas dele?`)) return;
-      const res = await fetch(`/api/stations/${id}`, { method: "DELETE" });
-      if (!res.ok) return alert((await res.json()).detail);
-      await carregarPostos();
-      await carregarAdminDados();
-    }
-
-    async function criarUsuario() {
-      const st = document.getElementById("newUserStation").value;
-      const res = await fetch("/api/users", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: document.getElementById("newUsername").value,
-          password: document.getElementById("newUserPass").value,
-          role: document.getElementById("newUserRole").value,
-          station_id: st ? +st : null,
-        }),
-      });
-      if (!res.ok) return alert((await res.json()).detail);
-      document.getElementById("newUsername").value = "";
-      document.getElementById("newUserPass").value = "";
-      await carregarAdminDados();
-    }
-
-    async function excluirUsuario(id) {
-      if (!confirm("Excluir este usuário?")) return;
-      await fetch(`/api/users/${id}`, { method: "DELETE" });
-      await carregarAdminDados();
-    }
-
-    function renderShifts() {
-      document.getElementById("shiftsContainer").innerHTML = shifts.map((s, idx) => `
-        <div class="grid grid-cols-12 gap-1.5 items-center bg-slate-50 p-2 rounded-lg border text-xs">
-          <input class="col-span-3 border rounded px-2 py-1 bg-white" value="${esc(s.name)}" onchange="shifts[${idx}].name=this.value; renderEmployees();" />
-          <input class="col-span-2 border rounded px-1.5 py-1 bg-white" value="${esc(s.start_hhmm)}" onchange="shifts[${idx}].start_hhmm=this.value" />
-          <input class="col-span-2 border rounded px-1.5 py-1 bg-white" value="${esc(s.end_hhmm)}" onchange="shifts[${idx}].end_hhmm=this.value" />
-          <input type="number" class="col-span-2 border rounded px-1.5 py-1 bg-white" value="${s.break_minutes}" onchange="shifts[${idx}].break_minutes=+this.value" />
-          <input type="number" min="1" class="col-span-2 border rounded px-1.5 py-1 bg-white" value="${s.min_staff}" onchange="shifts[${idx}].min_staff=+this.value" />
-          <button onclick="shifts.splice(${idx},1); renderShifts(); renderEmployees();" class="col-span-1 text-red-500 font-bold cursor-pointer">&times;</button>
-        </div>
-      `).join("");
-    }
-
-    function renderEmployees() {
-      document.getElementById("empCount").textContent = employees.length;
-      document.getElementById("employeesBody").innerHTML = employees.map((e, idx) => {
-        const absCount = (e.absences || []).length;
-        return `<tr class="border-b border-slate-100">
-          <td class="py-1 pr-2"><input class="w-full border rounded px-2 py-1" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value" /></td>
-          <td class="py-1 pr-2">
-            <select class="border rounded px-1.5 py-1" onchange="employees[${idx}].gender=this.value">
-              <option value="M" ${e.gender === "M" ? "selected" : ""}>M</option>
-              <option value="F" ${e.gender === "F" ? "selected" : ""}>F</option>
-            </select>
-          </td>
-          <td class="py-1 pr-2">
-            <select class="border rounded px-1.5 py-1" onchange="employees[${idx}].fixed_shift = this.value || null">
-              <option value="" ${!e.fixed_shift ? "selected" : ""}>Rodízio</option>
-              ${shifts.map(s => `<option value="${esc(s.name)}" ${e.fixed_shift === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
-            </select>
-          </td>
-          <td class="py-1 pr-2">
-            <select class="border rounded px-1.5 py-1" onchange="employees[${idx}].prev_sundays_streak=+this.value">
-              <option value="0" ${e.prev_sundays_streak === 0 ? "selected" : ""}>0</option>
-              <option value="1" ${e.prev_sundays_streak === 1 ? "selected" : ""}>1</option>
-              <option value="2" ${e.prev_sundays_streak === 2 ? "selected" : ""}>2</option>
-            </select>
-          </td>
-          <td class="py-1 pr-2"><input type="number" min="0" max="6" class="w-12 border rounded px-1 py-1" value="${e.prev_consecutive_days}" onchange="employees[${idx}].prev_consecutive_days=+this.value" /></td>
-          <td class="py-1 pr-2">
-            <button onclick="abrirModalAusencias(${idx})" class="px-2 py-1 rounded border text-[11px] cursor-pointer ${absCount > 0 ? 'bg-orange-100 border-orange-300 text-orange-900 font-semibold' : 'bg-slate-50 border-slate-200 text-slate-600'}">
-              Ausências (${absCount})
-            </button>
-          </td>
-          <td class="py-1 text-right"><button onclick="employees.splice(${idx},1); renderEmployees();" class="text-red-500 font-bold cursor-pointer">&times;</button></td>
-        </tr>`;
-      }).join("");
-    }
-
-    function abrirModalAusencias(empIdx) {
-      editingAbsenceEmpIdx = empIdx;
-      const emp = employees[empIdx];
-      document.getElementById("absEmpName").textContent = emp.name;
-      const startIso = document.getElementById("startDate").value || "2026-12-21";
-      document.getElementById("absStart").value = startIso;
-      document.getElementById("absEnd").value = startIso;
-      document.getElementById("absNote").value = "";
-      renderModalAusencias();
-      document.getElementById("absenceModal").classList.remove("hidden");
-    }
-
-    function fecharModalAusencias() {
-      document.getElementById("absenceModal").classList.add("hidden");
-      editingAbsenceEmpIdx = null;
-      renderEmployees();
-    }
-
-    function renderModalAusencias() {
-      const emp = employees[editingAbsenceEmpIdx];
-      const labels = { ferias: "Férias", atestado: "Atestado", folga: "Folga Solicitada" };
-      const list = emp.absences || [];
-      document.getElementById("absList").innerHTML = !list.length
-        ? `<p class="text-slate-400">Nenhuma ausência cadastrada para este frentista.</p>`
-        : list.map((a, idx) => `
-          <div class="flex items-center justify-between bg-slate-50 border rounded px-2.5 py-1.5">
-            <span><strong>${labels[a.type] || a.type}:</strong> ${formatBR(a.start)} a ${formatBR(a.end)} ${a.note ? `(${esc(a.note)})` : ""}</span>
-            <button onclick="employees[${editingAbsenceEmpIdx}].absences.splice(${idx},1); renderModalAusencias();" class="text-red-600 font-bold cursor-pointer">&times;</button>
-          </div>
-        `).join("");
-    }
-
-    function adicionarAusencia() {
-      const start = document.getElementById("absStart").value;
-      const end = document.getElementById("absEnd").value || start;
-      if (!start) return alert("Informe a data inicial.");
-      if (end < start) return alert("A data final deve ser maior ou igual à inicial.");
-      const emp = employees[editingAbsenceEmpIdx];
-      emp.absences = emp.absences || [];
-      emp.absences.push({
-        start,
-        end,
-        type: document.getElementById("absType").value,
-        note: document.getElementById("absNote").value.trim(),
-      });
-      renderModalAusencias();
-    }
-
-    function addShift() {
-      shifts.push({ name: `Turno ${shifts.length + 1}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2 });
-      renderShifts(); renderEmployees();
-    }
-
-    function addEmployee() {
-      const n = employees.length + 1;
-      employees.push({ id: `E${Date.now()}_${n}`, name: `Frentista ${n}`, gender: "M", fixed_shift: shifts[0]?.name || null, prev_sundays_streak: 0, prev_consecutive_days: 0, absences: [] });
-      renderEmployees();
-    }
-
-    async function gerarEscala() {
-      clearError();
-      const res = await fetch(`/api/stations/${currentStationId}/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          start_date: document.getElementById("startDate").value,
-          num_days: +document.getElementById("numDays").value,
-          holidays: holidaysPayloadArray(),
-          shifts,
-          employees,
-          ignore_fixed_shift: document.getElementById("ignoreFixedShift").checked,
-          prevent_24h_window_overtime: document.getElementById("prevent24hOvertime").checked,
-          allow_30min_break_cct: document.getElementById("allow30Break").checked,
-          compensate_holidays_in_scale: document.getElementById("compensateHolidays").checked,
-          prefer_lunch_backup: document.getElementById("preferLunchBackup").checked,
-          save_to_history: true,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) return showError(data.detail || "Erro ao gerar escala.");
-
-      lastResult = data;
-      document.getElementById("btnExport").disabled = false;
-      document.getElementById("btnPrint").disabled = false;
-      const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
-      activeScheduleId = cfg.history[0]?.id || null;
-      renderHistory(cfg.history);
-      renderResult(data);
-      if (currentUser.role === "admin") await carregarAdminDados();
-    }
-
-    function renderResult(data) {
-      document.getElementById("resultSection").classList.remove("hidden");
-      const stObj = stations.find(s => s.id === currentStationId);
-      const firstDay = data.days[0]?.date_br || "";
-      const lastDay = data.days[data.days.length - 1]?.date_br || "";
-      document.getElementById("muralTitle").textContent = `ESCALA DE TRABALHO — ${stObj ? stObj.name : "Posto"}`;
-      document.getElementById("muralSubtitle").textContent = `Período: ${firstDay} a ${lastDay} (${data.num_days} dias)`;
-
-      document.getElementById("kpiRow").innerHTML = `
-        <div class="bg-white rounded-xl border p-4"><div class="text-xs text-slate-500">Período</div><div class="text-xl font-bold">${data.num_days} dias</div></div>
-        <div class="bg-white rounded-xl border p-4"><div class="text-xs text-slate-500">Teto Semanal (EC 141)</div><div class="text-xl font-bold">${data.legal_weekly_cap}h/sem</div></div>
-        <div class="bg-white rounded-xl border p-4"><div class="text-xs text-slate-500">Dias c/ 2 no turno (almoço)</div><div class="text-xl font-bold ${data.lunch_alert_days > 0 ? "text-amber-600" : "text-emerald-600"}">${data.lunch_alert_days} dias</div></div>
-        <div class="bg-white rounded-xl border p-4"><div class="text-xs text-slate-500">Trocas de turno</div><div class="text-xl font-bold">${data.shift_switches_total}</div></div>
-      `;
-
-      const empCols = data.employee_summary;
-      const shiftCols = Object.keys(data.days[0]?.shift_counts || {});
-      let html = `<thead><tr class="bg-slate-100 text-left border-b">
-        <th class="p-2 whitespace-nowrap">Data</th>
-        <th class="p-2 whitespace-nowrap">Dia</th>
-        ${empCols.map(e => `<th class="p-2 whitespace-nowrap">${esc(e.name)}</th>`).join("")}
-        ${shiftCols.map(s => `<th class="p-2 whitespace-nowrap no-print">Qtd ${esc(s)}</th>`).join("")}
-      </tr></thead><tbody>`;
-
-      for (const day of data.days) {
-        const bg = day.is_holiday ? "bg-purple-50" : (day.is_sunday ? "bg-amber-50/50" : "bg-white");
-        const holBadge = day.is_holiday
-          ? `<span title="${esc(day.holiday_name || 'Feriado')}" class="ml-1 px-1.5 py-0.5 bg-purple-200 text-purple-900 rounded text-[10px]">${esc(day.holiday_name || "FER")}</span>`
-          : "";
-        html += `<tr class="border-b border-slate-100 ${bg}">
-          <td class="p-2 font-medium whitespace-nowrap">${day.date_br}${holBadge}</td>
-          <td class="p-2">${day.weekday}</td>`;
-        for (const emp of empCols) {
-          const val = day.assignments[emp.id];
-          let badge = "bg-blue-100 text-blue-900";
-          if (val === "FOLGA") badge = "bg-emerald-100 text-emerald-800";
-          else if (val === "FÉRIAS" || val === "ATESTADO" || val === "FOLGA SOLIC.") badge = "bg-orange-100 text-orange-900";
-          html += `<td class="p-1.5"><span class="px-2 py-0.5 rounded font-medium ${badge}">${esc(val)}</span></td>`;
-        }
-        for (const s of shiftCols) {
-          const cnt = day.shift_counts[s];
-          html += `<td class="p-2 text-center no-print ${cnt < 3 ? 'text-amber-700 font-bold' : ''}">${cnt}</td>`;
-        }
-        html += `</tr>`;
-      }
-      document.getElementById("scheduleTable").innerHTML = html + `</tbody>`;
-
-      let sumHtml = `<thead><tr class="bg-slate-100 text-left border-b">
-        <th class="p-2">Frentista</th><th class="p-2">Gênero</th><th class="p-2">Modo</th>
-        <th class="p-2">Trab.</th><th class="p-2">Folgas</th><th class="p-2">Ausências</th><th class="p-2">Dom.</th>
-        <th class="p-2">Máx Seg.</th><th class="p-2">Máx h/sem</th><th class="p-2">Noturnas</th>
-        <th class="p-2">Trocas</th><th class="p-2">Feriados</th>
-      </tr></thead><tbody>`;
-      for (const s of empCols) {
-        sumHtml += `<tr class="border-b border-slate-100">
-          <td class="p-2 font-medium">${esc(s.name)}</td><td class="p-2">${s.gender}</td><td class="p-2">${esc(s.fixed_shift)}</td>
-          <td class="p-2">${s.days_worked}</td><td class="p-2">${s.days_off}</td><td class="p-2">${s.absence_days ?? 0}</td><td class="p-2">${s.sundays_worked}</td>
-          <td class="p-2">${s.max_consecutive_days}</td><td class="p-2">${s.max_weekly_hours}h</td>
-          <td class="p-2">${s.night_hours}h</td><td class="p-2">${s.shift_switches}</td>
-          <td class="p-2 font-semibold">${s.holidays_worked}</td>
-        </tr>`;
-      }
-      document.getElementById("summaryTable").innerHTML = sumHtml + `</tbody>`;
-    }
-
-    function imprimirMural() { if (lastResult) window.print(); }
-
-    function exportarCSV() {
-      if (!lastResult) return;
-      const sep = ";";
-      const empCols = lastResult.employee_summary;
-      const shiftCols = Object.keys(lastResult.days[0]?.shift_counts || {});
-      const header = ["Data", "Dia", "Feriado", ...empCols.map(e => `${e.name} (${e.gender})`), ...shiftCols.map(s => `Qtd ${s}`)];
-      const rows = [header.join(sep)];
-      for (const d of lastResult.days) {
-        const ferTxt = d.is_holiday ? (d.holiday_name || "SIM") : "";
-        rows.push([d.date_br, d.weekday, ferTxt, ...empCols.map(e => d.assignments[e.id]), ...shiftCols.map(s => d.shift_counts[s])].join(sep));
-      }
-      const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "escala_posto.csv";
-      a.click();
-    }
-
-    init();
-  </script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>
