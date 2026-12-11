@@ -5,6 +5,7 @@ let currentStationId = null;
 let shifts = [];
 let employees = [];
 let stationHistory = [];
+let latestScheduleRoster = null;
 let lastResult = null;
 let activeScheduleId = null;
 let editingAbsenceEmpIdx = null;
@@ -13,6 +14,12 @@ let currentWizardStep = 1;
 let currentScheduleSubtab = "matrix";
 let teamDirty = false;
 let lastCarryoverData = null;
+
+let manualEditMode = false;
+let manualDraftDays = null;
+let manualPreviewResult = null;
+let consistencyPanelOpen = false;
+let manualValidateTimer = null;
 
 let selectedHolidays = new Map();
 let calYear = 2026;
@@ -28,6 +35,21 @@ const esc = (s) =>
     '"': "&quot;",
     "'": "&#39;",
   }[m]));
+
+function extractApiError(body, fallback) {
+  if (!body) return fallback;
+  if (typeof body.detail === "string" && body.detail.trim()) return body.detail;
+  if (Array.isArray(body.detail) && body.detail.length) {
+    return body.detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        const field = Array.isArray(item.loc) ? item.loc.slice(1).join(".") : "";
+        return field ? `${field}: ${item.msg || "valor inválido"}` : item.msg || "valor inválido";
+      })
+      .join(" • ");
+  }
+  return fallback;
+}
 
 /* ===================== DATAS LOCAIS (SEM UTC SHIFT) ===================== */
 
@@ -317,7 +339,10 @@ async function init() {
   document.getElementById("nav-team").classList.toggle("hidden", !canEdit);
   document.getElementById("navAdminSection").classList.toggle("hidden", !isAdmin);
   document.getElementById("btnNextFromSchedule").classList.toggle("hidden", !canEdit);
+  document.getElementById("btnToggleManualEdit").classList.toggle("hidden", !canEdit);
   document.getElementById("btnNewFromHistory").classList.toggle("hidden", !canEdit);
+  const ovManageBtn = document.getElementById("ovManageTeamBtn");
+  if (ovManageBtn) ovManageBtn.classList.toggle("hidden", !canEdit);
 
   await carregarPostos();
   if (isAdmin) await carregarAdminDados();
@@ -344,7 +369,7 @@ async function fazerLogin() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      err.textContent = body.detail || `Falha no login (HTTP ${res.status}).`;
+      err.textContent = extractApiError(body, `Falha no login (HTTP ${res.status}).`);
       err.classList.remove("hidden");
       return;
     }
@@ -406,7 +431,7 @@ function abrirModalTrocarSenha() {
       showToast("Senha alterada com sucesso!", "success");
     } else {
       const body = await res.json().catch(() => ({}));
-      showToast(body.detail || "Não foi possível alterar a senha.", "error");
+      showToast(extractApiError(body, "Não foi possível alterar a senha."), "error");
     }
   };
 }
@@ -429,6 +454,13 @@ async function carregarPostos() {
 
 async function trocarPosto() {
   currentStationId = +document.getElementById("stationSelect").value;
+  lastCarryoverData = null;
+  manualEditMode = false;
+  manualDraftDays = null;
+  manualPreviewResult = null;
+  consistencyPanelOpen = false;
+  clearWizardError();
+
   const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
   if (!res.ok) {
     showToast("Erro ao carregar configurações do posto.", "error");
@@ -439,6 +471,7 @@ async function trocarPosto() {
   shifts = data.shifts || [];
   employees = (data.employees || []).map((e) => ({ ...e, absences: e.absences || [] }));
   stationHistory = data.history || [];
+  latestScheduleRoster = data.latest_schedule_roster || null;
   teamDirty = false;
   updateTeamDirtyUI();
 
@@ -467,6 +500,7 @@ async function trocarPosto() {
     document.getElementById("scheduleEmptyState").classList.remove("hidden");
     document.getElementById("btnExport").disabled = true;
     document.getElementById("btnPrint").disabled = true;
+    document.getElementById("btnToggleManualEdit").disabled = true;
     renderScheduleEmptyCta();
   }
 
@@ -474,7 +508,11 @@ async function trocarPosto() {
   renderHistoryTable();
   const stObj = stations.find((s) => s.id === currentStationId);
   if (stObj && currentView) {
-    navigateTo(currentView);
+    if (currentView === "wizard" && canEditCurrent()) {
+      await abrirWizardNovaEscala("auto");
+    } else {
+      navigateTo(currentView);
+    }
   }
 }
 
@@ -592,7 +630,7 @@ function renderOverview() {
   steps.push({
     done: stationHistory.length > 0,
     title: `${steps.length + 1}. Gerar e publicar a escala no mural`,
-    desc: latest ? `Escala vigente salva até ${formatBR(latest.end_date)}. Pronta para impressão e CSV.` : "Use o assistente de 4 etapas para gerar sua primeira escala legal 5x2.",
+    desc: latest ? `Escala vigente salva até ${formatBR(latest.end_date)}. Pronta para impressão e CSV.` : "Use o assistente de 5 etapas (incluindo turnos e equipe) para gerar sua primeira escala legal 5x2.",
     actionLabel: canEditCurrent() ? (latest ? "Gerar próximo mês" : "Iniciar assistente") : "Ver mural",
     action: () => (canEditCurrent() ? abrirWizardNovaEscala(latest ? "continue" : "fresh") : navigateTo("schedule")),
   });
@@ -624,10 +662,24 @@ function renderOverview() {
     btn.onclick = () => steps[+btn.dataset.stepIdx].action();
   });
 
-  // Card de Virada Consecutiva
+  // Card de Virada Consecutiva / Alerta de Consistência
   const nextCard = document.getElementById("ovNextCycleCard");
+  const latestCons = latestScheduleRoster?.consistency;
+  const consistencyWarnHtml =
+    latest && latestCons && latestCons.error_count > 0
+      ? `
+      <div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs space-y-2">
+        <div class="font-bold">Atenção: ${latestCons.error_count} inconsistência(s) na escala em curso</div>
+        <p class="text-red-800">Alterações recentes na equipe ou edições manuais afetaram a escala vigente.</p>
+        <button type="button" onclick="abrirEscalaComRevisao(${latest.id})" class="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+          Revisar / Corrigir no Mural &rarr;
+        </button>
+      </div>
+    `
+      : "";
   if (latest) {
     nextCard.innerHTML = `
+      ${consistencyWarnHtml}
       <div class="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700">
         <span class="w-2 h-2 rounded-full bg-amber-500"></span>
         Criação Consecutiva (Virada de Mês)
@@ -673,7 +725,7 @@ function renderOverview() {
         .join("");
 }
 
-/* ===================== WIZARD NOVA ESCALA (4 ETAPAS) ===================== */
+/* ===================== WIZARD NOVA ESCALA (5 ETAPAS) ===================== */
 
 async function abrirWizardNovaEscala(mode = "auto", customStartISO = null) {
   if (!canEditCurrent()) return;
@@ -728,8 +780,9 @@ function setDurationPreset(days) {
 }
 
 function goWizardStep(step) {
+  clearWizardError();
   currentWizardStep = step;
-  for (let s = 1; s <= 4; s++) {
+  for (let s = 1; s <= 5; s++) {
     document.getElementById(`wizardStep-${s}`).classList.toggle("hidden", s !== step);
     const pill = document.getElementById(`stepBtn-${s}`);
     pill.classList.remove("active", "completed");
@@ -737,12 +790,153 @@ function goWizardStep(step) {
     else if (s < step) pill.classList.add("completed");
   }
   if (step === 2) {
+    renderShifts();
+    renderEmployees();
+    renderWizardTeamStatusBanner();
+  }
+  if (step === 3) {
     renderCalendar();
     renderWizardAbsences();
   }
-  if (step === 4) {
+  if (step === 5) {
     renderWizardReview();
   }
+}
+
+function validateTeamSetup(checkRules = false) {
+  const errors = [];
+  const warnings = [];
+  if (!shifts.length) {
+    errors.push("Cadastre ao menos 1 turno de trabalho.");
+  }
+  const seenShiftNames = new Set();
+  for (const s of shifts) {
+    const nm = String(s.name || "").trim();
+    if (!nm) {
+      errors.push("Todos os turnos precisam ter um nome preenchido.");
+    } else if (seenShiftNames.has(nm)) {
+      errors.push(`Existem turnos duplicados com o nome "${nm}". Use nomes únicos.`);
+    } else {
+      seenShiftNames.add(nm);
+    }
+    if (!computeShiftPreview(s).valid) {
+      errors.push(`Turno "${nm || "(sem nome)"}" está com horário ou intervalo inválido.`);
+    }
+    if ((+s.min_staff || 0) < 1) {
+      errors.push(`Turno "${nm || "(sem nome)"}" deve exigir no mínimo 1 frentista por dia.`);
+    }
+  }
+
+  if (!employees.length) {
+    errors.push("Cadastre ao menos 1 frentista na equipe antes de gerar a escala.");
+  }
+  for (const emp of employees) {
+    if (!String(emp.name || "").trim()) {
+      errors.push("Todos os frentistas precisam ter o nome preenchido.");
+      break;
+    }
+  }
+
+  const ignoreFixed = checkRules ? document.getElementById("ignoreFixedShift")?.checked : false;
+  if (!ignoreFixed && seenShiftNames.size > 0) {
+    for (const emp of employees) {
+      if (emp.fixed_shift && !seenShiftNames.has(emp.fixed_shift)) {
+        errors.push(`Frentista "${emp.name}" aponta para turno fixo inexistente ("${emp.fixed_shift}").`);
+      }
+    }
+  }
+
+  if (shifts.length && employees.length) {
+    const minRequired = shifts.reduce((acc, s) => acc + Math.max(1, +s.min_staff || 1), 0);
+    const recommended = Math.ceil((minRequired * 7) / 5);
+    if (employees.length < recommended) {
+      warnings.push(
+        `Atenção à capacidade: o mínimo diário soma ${minRequired} posições; na escala 5x2 geralmente são necessários pelo menos ${recommended} frentistas disponíveis.`
+      );
+    }
+    if (!ignoreFixed) {
+      const rotCount = employees.filter((e) => !e.fixed_shift).length;
+      for (const s of shifts) {
+        const fixedCount = employees.filter((e) => e.fixed_shift === s.name).length;
+        if (fixedCount + rotCount < (+s.min_staff || 1)) {
+          warnings.push(
+            `Turno "${s.name}" exige ${s.min_staff}/dia, mas possui apenas ${fixedCount} fixo(s) e ${rotCount} em rodízio.`
+          );
+        }
+      }
+    }
+    if (checkRules) {
+      const allow30 = document.getElementById("allow30Break")?.checked;
+      for (const s of shifts) {
+        const prev = computeShiftPreview(s);
+        if (prev.valid && prev.warnBreak && !allow30) {
+          warnings.push(
+            `Turno "${s.name}" tem mais de 6h com intervalo menor que 60 min — ative "Permitir intervalo de 30 min (CCT / ACT)" na Etapa 4 ou aumente o intervalo.`
+          );
+        }
+      }
+    }
+  }
+
+  return { errors, warnings };
+}
+
+function renderWizardTeamStatusBanner() {
+  const el = document.getElementById("wizTeamStatusBanner");
+  if (!el) return;
+  const { errors, warnings } = validateTeamSetup(false);
+  if (!employees.length) {
+    el.innerHTML = `
+      <div class="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="space-y-0.5">
+          <div class="text-xs font-bold uppercase tracking-wider text-amber-900">Primeiro acesso deste posto</div>
+          <p class="text-xs sm:text-sm text-amber-950">Este posto ainda não tem frentistas cadastrados. Revise os turnos padrão ao lado e adicione sua equipe aqui para continuar.</p>
+        </div>
+        <button type="button" onclick="addEmployee()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer shrink-0">
+          + Adicionar Primeiro Frentista
+        </button>
+      </div>
+    `;
+    return;
+  }
+  if (errors.length) {
+    el.innerHTML = `
+      <div class="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800 space-y-1">
+        <div class="font-bold">Corrija antes de avançar:</div>
+        ${errors.map((e) => `<div>• ${esc(e)}</div>`).join("")}
+      </div>
+    `;
+    return;
+  }
+  if (warnings.length) {
+    el.innerHTML = `
+      <div class="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1">
+        <div class="font-bold">Cadastro preenchido (${shifts.length} turno(s) • ${employees.length} frentista(s)), com observações:</div>
+        ${warnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}
+      </div>
+    `;
+    return;
+  }
+  el.innerHTML = `
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+      <span><strong>Turnos e equipe prontos:</strong> ${shifts.length} turno(s) e ${employees.length} frentista(s) cadastrados.${teamDirty ? " Há alterações pendentes (serão salvas ao avançar)." : " Se nada mudou, avance direto para a Etapa 3."}</span>
+    </div>
+  `;
+}
+
+async function avancarDeTurnosEquipe() {
+  clearWizardError();
+  const { errors } = validateTeamSetup(false);
+  if (errors.length) {
+    showWizardError(errors.join(" "));
+    renderWizardTeamStatusBanner();
+    return;
+  }
+  if (teamDirty) {
+    const ok = await salvarCadastroPosto();
+    if (!ok) return;
+  }
+  goWizardStep(3);
 }
 
 function clearWizardError() {
@@ -891,7 +1085,7 @@ async function salvarFeriadosPosto(savePeriod = false) {
   });
   if (!res.ok) {
     const b = await res.json().catch(() => ({}));
-    showToast(b.detail || "Erro ao salvar feriados do posto.", "error");
+    showToast(extractApiError(b, "Erro ao salvar feriados do posto."), "error");
   }
 }
 
@@ -935,7 +1129,8 @@ function mudarMesCalendario(delta) {
   renderCalendar();
 }
 
-function abrirModalNomeFeriado(iso, initialName = "") {
+function abrirModalNomeFeriado(iso) {
+  const initialName = selectedHolidays.get(iso) || "";
   openGenericModal({
     title: `Feriado em ${formatBR(iso)}`,
     bodyHtml: `
@@ -976,7 +1171,7 @@ async function toggleHoliday(iso) {
       renderCalendar();
       await salvarFeriadosPosto(false);
     } else {
-      abrirModalNomeFeriado(iso, "");
+      abrirModalNomeFeriado(iso);
     }
   }
 }
@@ -1025,11 +1220,23 @@ function renderCalendar() {
           const label = nome ? ` — ${esc(nome)}` : ` — <em class="text-violet-700/70">(sem nome)</em>`;
           return `<span class="inline-flex items-center gap-1.5 bg-violet-100 text-violet-900 px-2.5 py-1 rounded-full border border-violet-200">
             <strong>${formatBR(iso)}</strong>${label}
-            <button type="button" onclick="abrirModalNomeFeriado('${iso}', '${esc(nome)}')" class="text-teal-800 hover:underline font-semibold cursor-pointer ml-1">Editar</button>
+            <button type="button" onclick="abrirModalNomeFeriado('${iso}')" class="text-teal-800 hover:underline font-semibold cursor-pointer ml-1">Editar</button>
             <button type="button" onclick="toggleHoliday('${iso}')" class="hover:text-red-700 font-bold cursor-pointer">&times;</button>
           </span>`;
         })
         .join("");
+
+  const suggestBtn = document.getElementById("btnSuggestHolidays");
+  if (suggestBtn && startIso) {
+    const startDt = parseISODateLocal(startIso);
+    const endDt = parseISODateLocal(endIso);
+    const knownInWin = getAllKnownHolidaysMap([startDt.getFullYear(), endDt.getFullYear()]);
+    let unadded = 0;
+    for (const iso of knownInWin.keys()) {
+      if (iso >= startIso && iso <= endIso && !selectedHolidays.has(iso)) unadded++;
+    }
+    suggestBtn.textContent = unadded > 0 ? `Sugerir Nacionais (+${unadded})` : "Sugerir Nacionais";
+  }
 }
 
 /* ===================== AUSÊNCIAS NO WIZARD ===================== */
@@ -1080,7 +1287,8 @@ function renderWizardAbsences() {
 
 function abrirSeletorAusenciaRapida() {
   if (!employees.length) {
-    showToast("Cadastre frentistas em Equipe & Turnos primeiro.", "warning");
+    showToast("Cadastre ao menos 1 frentista na Etapa 2 (Turnos & Equipe) primeiro.", "warning");
+    if (currentView === "wizard") goWizardStep(2);
     return;
   }
   openGenericModal({
@@ -1116,55 +1324,65 @@ function renderWizardReview() {
   const women = employees.filter((e) => e.gender === "F").length;
 
   document.getElementById("wizReviewSummary").innerHTML = `
-    <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1">
-      <div class="text-[11px] font-bold uppercase text-slate-500">Período e Teto Legal</div>
+    <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-bold uppercase text-slate-500">Período e Teto Legal</span>
+        <button type="button" onclick="goWizardStep(1)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
+      </div>
       <div class="font-display text-base font-bold text-slate-900">${formatBR(startIso)} a ${formatBR(endIso)}</div>
       <div class="text-xs text-slate-600">${numDays} dias • Teto EC 141: <strong>${cap}h/sem</strong></div>
       <div class="text-xs ${lastCarryoverData?.found ? "text-emerald-700 font-semibold" : "text-slate-500"}">
         ${lastCarryoverData?.found ? `Virada automática aplicada (${formatBR(lastCarryoverData.source_end_date)})` : "Sem virada automática anterior"}
       </div>
     </div>
-    <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1">
-      <div class="text-[11px] font-bold uppercase text-slate-500">Turnos e Equipe</div>
+    <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-bold uppercase text-slate-500">Turnos e Equipe</span>
+        <button type="button" onclick="goWizardStep(2)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
+      </div>
       <div class="font-display text-base font-bold text-slate-900">${shifts.length} turno(s) • ${employees.length} frentistas</div>
       <div class="text-xs text-slate-600">${men}H (2x1) • ${women}M (1x1)</div>
       <div class="text-xs text-slate-600">Modo: <strong>${document.getElementById("ignoreFixedShift").checked ? "Rodízio livre" : "Respeitando turno fixo"}</strong></div>
     </div>
-    <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1">
-      <div class="text-[11px] font-bold uppercase text-slate-500">Feriados e Ausências</div>
+    <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-bold uppercase text-slate-500">Feriados e Regras</span>
+        <button type="button" onclick="goWizardStep(3)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
+      </div>
       <div class="font-display text-base font-bold text-slate-900">${holInPeriod} feriado(s) • ${absItems.length} ausência(s)</div>
       <div class="text-xs text-slate-600">Almoço &ge; 3: <strong>${document.getElementById("preferLunchBackup").checked ? "Priorizado" : "Desligado"}</strong></div>
       <div class="text-xs text-slate-600">Feriado: <strong>${document.getElementById("compensateHolidays").checked ? "Folga compensatória" : "Apurar p/ dobro"}</strong></div>
     </div>
   `;
 
-  const alerts = [];
-  if (!shifts.length || !employees.length) {
-    alerts.push({ level: "error", text: "Cadastre ao menos 1 turno e 1 frentista em Equipe & Turnos antes de gerar." });
-  }
-  const invalidShifts = shifts.filter((s) => !computeShiftPreview(s).valid);
-  if (invalidShifts.length) {
-    alerts.push({ level: "error", text: `Há turno(s) com horário ou intervalo inválido: ${invalidShifts.map((s) => s.name).join(", ")}.` });
-  }
-  const minRequired = shifts.reduce((acc, s) => acc + (+s.min_staff || 0), 0);
-  if (employees.length < Math.ceil((minRequired * 7) / 5)) {
-    alerts.push({
-      level: "warning",
-      text: `Atenção à capacidade: o mínimo diário soma ${minRequired} posições; na escala 5x2 geralmente são necessários pelo menos ${Math.ceil((minRequired * 7) / 5)} frentistas disponíveis.`,
-    });
-  }
+  const { errors, warnings } = validateTeamSetup(true);
+  const alertsHtml = [
+    ...errors.map(
+      (msg) => `
+      <div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex flex-wrap items-center justify-between gap-2">
+        <span>${esc(msg)}</span>
+        <button type="button" onclick="goWizardStep(2)" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer shrink-0">Corrigir na Etapa 2</button>
+      </div>
+    `
+    ),
+    ...warnings.map(
+      (msg) => `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">${esc(msg)}</div>`
+    ),
+  ];
 
-  document.getElementById("wizReadinessAlerts").innerHTML = alerts
-    .map((a) =>
-      a.level === "error"
-        ? `<div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">${esc(a.text)}</div>`
-        : `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">${esc(a.text)}</div>`
-    )
-    .join("");
+  document.getElementById("wizReadinessAlerts").innerHTML = alertsHtml.join("");
+  document.getElementById("btnGenerate").disabled = errors.length > 0;
 }
 
 async function gerarEscala() {
   clearWizardError();
+  const { errors } = validateTeamSetup(true);
+  if (errors.length) {
+    renderWizardReview();
+    showWizardError(errors.join(" "));
+    return;
+  }
+
   const btn = document.getElementById("btnGenerate");
   btn.disabled = true;
   btn.innerHTML = `<span class="spinner"></span><span>Otimizando escala (CP-SAT)...</span>`;
@@ -1191,16 +1409,21 @@ async function gerarEscala() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showWizardError(data.detail || "Não foi possível gerar a escala com os parâmetros atuais.");
+      showWizardError(extractApiError(data, "Não foi possível gerar a escala com os parâmetros atuais."));
       return;
     }
 
     lastResult = data;
+    manualEditMode = false;
+    manualDraftDays = null;
+    manualPreviewResult = null;
+    consistencyPanelOpen = false;
     teamDirty = false;
     updateTeamDirtyUI();
 
     const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
     stationHistory = cfg.history || [];
+    latestScheduleRoster = cfg.latest_schedule_roster || null;
     document.getElementById("navHistoryCount").textContent = stationHistory.length;
     activeScheduleId = stationHistory[0]?.id || null;
     renderSchedulePicker();
@@ -1253,10 +1476,334 @@ async function abrirEscalaSalva(id, switchToView = false) {
     return;
   }
   activeScheduleId = id;
+  manualEditMode = false;
+  manualDraftDays = null;
+  manualPreviewResult = null;
   lastResult = await res.json();
+  consistencyPanelOpen = (lastResult?.consistency?.error_count || 0) > 0;
   renderSchedulePicker();
   renderResult(lastResult);
   if (switchToView) navigateTo("schedule");
+}
+
+async function abrirEscalaComRevisao(id) {
+  await abrirEscalaSalva(id, true);
+  consistencyPanelOpen = true;
+  renderConsistencyDetails(getActiveDisplayResult());
+}
+
+function getActiveDisplayResult() {
+  return manualEditMode && manualPreviewResult ? manualPreviewResult : lastResult;
+}
+
+function getShiftOptionsForManualEdit(data) {
+  const names = [];
+  for (const s of shifts) {
+    if (s.name && !names.includes(s.name)) names.push(s.name);
+  }
+  for (const k of Object.keys(data?.days?.[0]?.shift_counts || {})) {
+    if (k && !names.includes(k)) names.push(k);
+  }
+  return [...names, "FOLGA", "FÉRIAS", "ATESTADO", "FOLGA SOLIC."];
+}
+
+function countManualDiffs() {
+  if (!manualEditMode || !manualDraftDays || !lastResult?.days) return 0;
+  let diffs = 0;
+  for (let i = 0; i < manualDraftDays.length; i++) {
+    const orig = lastResult.days[i]?.assignments || {};
+    const draft = manualDraftDays[i]?.assignments || {};
+    const keys = new Set([...Object.keys(orig), ...Object.keys(draft)]);
+    for (const k of keys) {
+      if ((orig[k] || "FOLGA") !== (draft[k] || "FOLGA")) diffs++;
+    }
+  }
+  return diffs;
+}
+
+function syncManualEditUI() {
+  const bar = document.getElementById("manualEditBar");
+  const btn = document.getElementById("btnToggleManualEdit");
+  const badge = document.getElementById("manualEditChangesBadge");
+  if (bar) bar.classList.toggle("hidden", !manualEditMode);
+  if (btn) {
+    btn.disabled = !lastResult || !activeScheduleId;
+    btn.textContent = manualEditMode ? "Sair da Edição Manual" : "Editar Manualmente";
+    btn.className = manualEditMode
+      ? "bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer"
+      : "bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer";
+  }
+  if (badge) {
+    const n = countManualDiffs();
+    badge.textContent = `${n} alteração${n === 1 ? "" : "ões"}`;
+  }
+}
+
+function alternarEdicaoManual() {
+  if (!canEditCurrent() || !lastResult || !activeScheduleId) return;
+  if (manualEditMode) {
+    cancelarEdicaoManual();
+    return;
+  }
+  manualEditMode = true;
+  manualDraftDays = (lastResult.days || []).map((d) => ({
+    date: d.date,
+    assignments: { ...(d.assignments || {}) },
+  }));
+  manualPreviewResult = JSON.parse(JSON.stringify(lastResult));
+  if (currentScheduleSubtab !== "matrix") switchScheduleSubtab("matrix");
+  syncManualEditUI();
+  renderResult(manualPreviewResult, true);
+  showToast("Modo de edição manual ativado. Altere qualquer célula e revise a consistência.", "info");
+}
+
+function cancelarEdicaoManual() {
+  if (manualValidateTimer) {
+    clearTimeout(manualValidateTimer);
+    manualValidateTimer = null;
+  }
+  manualEditMode = false;
+  manualDraftDays = null;
+  manualPreviewResult = null;
+  syncManualEditUI();
+  if (lastResult) renderResult(lastResult, false);
+}
+
+function onManualCellChange(dayIdx, empId, newVal) {
+  if (!manualEditMode || !manualDraftDays || !manualDraftDays[dayIdx]) return;
+  manualDraftDays[dayIdx].assignments[empId] = newVal;
+  if (manualPreviewResult?.days?.[dayIdx]) {
+    manualPreviewResult.days[dayIdx].assignments[empId] = newVal;
+  }
+  syncManualEditUI();
+  if (manualValidateTimer) clearTimeout(manualValidateTimer);
+  manualValidateTimer = setTimeout(() => {
+    revisarConsistenciaManual(false);
+  }, 150);
+}
+
+async function limparTurnosFrentistaRemovido(empId) {
+  if (!canEditCurrent() || !lastResult) return;
+  if (!manualEditMode) {
+    alternarEdicaoManual();
+  }
+  let cleared = 0;
+  for (let i = 0; i < manualDraftDays.length; i++) {
+    const val = manualDraftDays[i].assignments[empId];
+    if (val && val !== "FOLGA") {
+      manualDraftDays[i].assignments[empId] = "FOLGA";
+      cleared++;
+    }
+  }
+  syncManualEditUI();
+  await revisarConsistenciaManual(false);
+  showToast(`${cleared} dia(s) limpo(s) para FOLGA. Redistribua os turnos descobertos e salve.`, "info");
+}
+
+async function revisarConsistenciaManual(showFeedback = true) {
+  if (!manualEditMode || !activeScheduleId || !manualDraftDays) return null;
+  const res = await fetch(`/api/schedules/${activeScheduleId}/validate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ days: manualDraftDays }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(data, "Erro ao validar edição manual."), "error");
+    return null;
+  }
+  manualPreviewResult = data;
+  if ((data.consistency?.error_count || 0) > 0 || (data.consistency?.warning_count || 0) > 0) {
+    consistencyPanelOpen = true;
+  }
+  renderResult(manualPreviewResult, true);
+  if (showFeedback) {
+    const errC = data.consistency?.error_count || 0;
+    const warnC = data.consistency?.warning_count || 0;
+    if (errC === 0 && warnC === 0) {
+      showToast("Escala revisada: 100% consistente com cobertura e regras CLT 5x2!", "success");
+    } else {
+      showToast(`Revisão concluída: ${errC} erro(s) e ${warnC} alerta(s) encontrado(s).`, errC > 0 ? "error" : "warning");
+    }
+  }
+  return data;
+}
+
+async function salvarEdicaoManual() {
+  if (!manualEditMode || !activeScheduleId || !manualDraftDays) return;
+  const audited = await revisarConsistenciaManual(false);
+  if (!audited) return;
+
+  const errC = audited.consistency?.error_count || 0;
+  const warnC = audited.consistency?.warning_count || 0;
+
+  const persist = async () => {
+    const btn = document.getElementById("btnSaveManualEdit");
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/schedules/${activeScheduleId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days: manualDraftDays }),
+      });
+      const saved = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(extractApiError(saved, "Erro ao salvar alterações manuais."), "error");
+        return;
+      }
+      lastResult = saved;
+      manualEditMode = false;
+      manualDraftDays = null;
+      manualPreviewResult = null;
+      consistencyPanelOpen = (saved.consistency?.error_count || 0) > 0;
+      renderResult(lastResult, false);
+
+      const cfgRes = await fetch(`/api/stations/${currentStationId}/config`, noCache);
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        latestScheduleRoster = cfg.latest_schedule_roster || null;
+        renderOverview();
+      }
+      showToast("Alterações manuais salvas na escala!", "success");
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  if (errC > 0) {
+    openConfirmModal({
+      title: "Salvar escala com inconsistências?",
+      message: `A revisão detectou ${errC} erro(s) crítico(s) de cobertura ou CLT 5x2${warnC > 0 ? ` e ${warnC} alerta(s)` : ""}. Deseja salvar esta intervenção manual mesmo assim? Os alertas permanecerão visíveis no mural para acompanhamento.`,
+      confirmLabel: "Salvar mesmo assim",
+      danger: true,
+      onConfirm: persist,
+    });
+  } else {
+    await persist();
+  }
+}
+
+function toggleConsistencyPanel() {
+  consistencyPanelOpen = !consistencyPanelOpen;
+  renderConsistencyDetails(getActiveDisplayResult());
+}
+
+function renderConsistencyBanner(data) {
+  const el = document.getElementById("scheduleConsistencyBanner");
+  if (!el || !data) return;
+  const cons = data.consistency || { status: "ok", error_count: 0, warning_count: 0, issues: [], missing_employees: [] };
+  const errC = cons.error_count || 0;
+  const warnC = cons.warning_count || 0;
+
+  const manualMeta = data.manual_edited
+    ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/80 border border-slate-300 text-slate-700">Editada manualmente por ${esc(data.manual_edited_by || "gerência")}${data.manual_edited_at ? ` em ${formatDateTimeBR(data.manual_edited_at)}` : ""}</span>`
+    : "";
+
+  let boxCls = "bg-emerald-50 border-emerald-200 text-emerald-950";
+  let dotCls = "bg-emerald-500";
+  let headline = "Escala consistente — cobertura e regras CLT 5x2 verificadas sem pendências.";
+  if (errC > 0) {
+    boxCls = "bg-red-50 border-red-200 text-red-950";
+    dotCls = "bg-red-600";
+    headline = `${errC} inconsistência(s) crítica(s) detectada(s)${warnC > 0 ? ` e ${warnC} alerta(s)` : ""} nesta escala.`;
+  } else if (warnC > 0) {
+    boxCls = "bg-amber-50 border-amber-200 text-amber-950";
+    dotCls = "bg-amber-500";
+    headline = `${warnC} alerta(s) de atenção encontrado(s) na revisão de consistência.`;
+  }
+
+  const detailsBtn =
+    errC > 0 || warnC > 0
+      ? `<button type="button" onclick="toggleConsistencyPanel()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 cursor-pointer">${consistencyPanelOpen ? "Ocultar Detalhes" : `Ver Inconsistências (${errC + warnC})`}</button>`
+      : "";
+
+  const quickEditBtn =
+    canEditCurrent() && !manualEditMode && errC > 0
+      ? `<button type="button" onclick="alternarEdicaoManual()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Corrigir Manualmente</button>`
+      : "";
+
+  el.innerHTML = `
+    <div class="rounded-2xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${boxCls}">
+      <div class="flex items-start gap-2.5">
+        <span class="w-2.5 h-2.5 rounded-full mt-1 shrink-0 ${dotCls}"></span>
+        <div class="space-y-1">
+          <div class="text-xs sm:text-sm font-bold">${esc(headline)}</div>
+          <div class="flex flex-wrap items-center gap-2">${manualMeta}</div>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        ${detailsBtn}
+        ${quickEditBtn}
+      </div>
+    </div>
+  `;
+}
+
+function renderConsistencyDetails(data) {
+  const panel = document.getElementById("consistencyDetailsPanel");
+  if (!panel) return;
+  const cons = data?.consistency;
+  const issues = cons?.issues || [];
+  if (!consistencyPanelOpen || !issues.length) {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return;
+  }
+
+  const missingHtml = (cons.missing_employees || []).length
+    ? `
+      <div class="rounded-xl bg-red-50 border border-red-200 p-3 space-y-2">
+        <div class="text-xs font-bold text-red-900">Frentista(s) excluído(s) ainda alocado(s) nesta escala:</div>
+        <div class="flex flex-wrap gap-2">
+          ${cons.missing_employees
+            .map(
+              (m) => `
+              <div class="inline-flex items-center gap-2 bg-white border border-red-200 rounded-lg px-2.5 py-1.5 text-xs">
+                <span class="font-bold text-red-900">${esc(m.name)}</span>
+                <span class="text-red-700">(${m.days_worked} dia(s))</span>
+                ${canEditCurrent() ? `<button type="button" onclick="limparTurnosFrentistaRemovido('${esc(m.id)}')" class="text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded cursor-pointer">Limpar para FOLGA</button>` : ""}
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  const maxShown = 60;
+  const listHtml = issues
+    .slice(0, maxShown)
+    .map((iss) => {
+      const isErr = iss.severity === "error";
+      return `
+        <div class="flex items-start gap-2.5 p-2.5 rounded-xl border text-xs ${isErr ? "bg-red-50/70 border-red-200 text-red-950" : "bg-amber-50/70 border-amber-200 text-amber-950"}">
+          <span class="px-1.5 py-0.5 rounded font-bold text-[10px] uppercase shrink-0 ${isErr ? "bg-red-600 text-white" : "bg-amber-500 text-white"}">${isErr ? "ERRO" : "ALERTA"}</span>
+          <div class="min-w-0 flex-1">
+            <span class="font-medium">${esc(iss.message)}</span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const moreNote = issues.length > maxShown ? `<p class="text-[11px] text-slate-500">Exibindo os primeiros ${maxShown} de ${issues.length} apontamentos.</p>` : "";
+
+  panel.classList.remove("hidden");
+  panel.innerHTML = `
+    <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+      <div>
+        <h3 class="font-display text-sm font-bold text-slate-900">Revisão de Consistência Operacional &amp; CLT 5x2</h3>
+        <p class="text-[11px] text-slate-500">Verificação automática de equipe ativa, cobertura mínima, 5x2, 6 dias seguidos, domingos 2x1/1x1, 11h interjornada, Súmula 110 e teto EC 141.</p>
+      </div>
+      <button type="button" onclick="toggleConsistencyPanel()" class="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer">Fechar &times;</button>
+    </div>
+    ${missingHtml}
+    <div class="space-y-1.5 max-h-72 overflow-y-auto thin-scroll">
+      ${listHtml}
+    </div>
+    ${moreNote}
+  `;
 }
 
 function switchScheduleSubtab(tab) {
@@ -1276,11 +1823,19 @@ function switchScheduleSubtab(tab) {
     : "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer";
 }
 
-function renderResult(data) {
+function renderResult(data, preserveManual = false) {
+  if (!preserveManual) {
+    manualEditMode = false;
+    manualDraftDays = null;
+    manualPreviewResult = null;
+  }
   document.getElementById("scheduleEmptyState").classList.add("hidden");
   document.getElementById("resultSection").classList.remove("hidden");
   document.getElementById("btnExport").disabled = false;
   document.getElementById("btnPrint").disabled = false;
+  syncManualEditUI();
+  renderConsistencyBanner(data);
+  renderConsistencyDetails(data);
 
   const stObj = stations.find((s) => s.id === currentStationId);
   const firstDay = data.days[0]?.date_br || "";
@@ -1288,6 +1843,7 @@ function renderResult(data) {
   document.getElementById("muralTitle").textContent = `ESCALA DE TRABALHO — ${stObj ? stObj.name : "Posto"}${stObj?.code ? ` (${stObj.code})` : ""}`;
   document.getElementById("muralSubtitle").textContent = `Período: ${firstDay} a ${lastDay} (${data.num_days} dias) • Teto semanal EC 141: ${data.legal_weekly_cap}h`;
 
+  const errC = data.consistency?.error_count || 0;
   document.getElementById("kpiRow").innerHTML = `
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Período</div>
@@ -1295,9 +1851,9 @@ function renderResult(data) {
       <div class="text-[11px] text-slate-500 mt-0.5">${firstDay} a ${lastDay}</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-      <div class="text-xs font-semibold text-slate-500 uppercase">Teto Semanal (EC 141)</div>
-      <div class="font-display text-xl font-extrabold text-teal-700 mt-1">${data.legal_weekly_cap}h/sem</div>
-      <div class="text-[11px] text-slate-500 mt-0.5">100% dentro do limite legal</div>
+      <div class="text-xs font-semibold text-slate-500 uppercase">Conformidade &amp; Teto</div>
+      <div class="font-display text-xl font-extrabold mt-1 ${errC > 0 ? "text-red-600" : "text-teal-700"}">${errC > 0 ? `${errC} erro(s)` : `${data.legal_weekly_cap}h/sem`}</div>
+      <div class="text-[11px] text-slate-500 mt-0.5">${errC > 0 ? "Requer revisão de consistência" : "100% dentro do limite EC 141"}</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Dias c/ Almoço Apertado</div>
@@ -1316,7 +1872,9 @@ function renderResult(data) {
   const prevFilter = filterSel.value;
   filterSel.innerHTML =
     `<option value="">Todos os frentistas (${data.employee_summary.length})</option>` +
-    data.employee_summary.map((e) => `<option value="${esc(e.id)}">${esc(e.name)} (${e.gender})</option>`).join("");
+    data.employee_summary
+      .map((e) => `<option value="${esc(e.id)}">${esc(e.name)} (${e.gender})${e.active === false ? " — EXCLUÍDO" : ""}</option>`)
+      .join("");
   if (prevFilter && data.employee_summary.some((e) => e.id === prevFilter)) filterSel.value = prevFilter;
 
   renderScheduleMatrix();
@@ -1337,20 +1895,40 @@ function getShiftBadgeClass(val, shiftNames) {
 }
 
 function renderScheduleMatrix() {
-  if (!lastResult) return;
-  const data = lastResult;
+  const data = getActiveDisplayResult();
+  if (!data) return;
   const selectedEmpId = document.getElementById("employeeFilter").value;
   const empCols = selectedEmpId ? data.employee_summary.filter((e) => e.id === selectedEmpId) : data.employee_summary;
   const shiftCols = Object.keys(data.days[0]?.shift_counts || {});
+  const manualOptions = manualEditMode ? getShiftOptionsForManualEdit(data) : [];
+
+  // Index issues by cell (date|empId) and by shift count cell (date|shift)
+  const cellIssueMap = new Map();
+  const shiftIssueMap = new Map();
+  for (const iss of data.consistency?.issues || []) {
+    if (iss.date && iss.employee_id) {
+      const k = `${iss.date}|${iss.employee_id}`;
+      cellIssueMap.set(k, [...(cellIssueMap.get(k) || []), iss]);
+    }
+    if (iss.date && iss.shift && iss.code === "MIN_STAFF") {
+      shiftIssueMap.set(`${iss.date}|${iss.shift}`, iss);
+    }
+  }
 
   let html = `<thead><tr class="bg-slate-100 text-left border-b border-slate-200 text-slate-700">
     <th class="p-2.5 whitespace-nowrap sticky-col bg-slate-100 font-bold">Data</th>
     <th class="p-2.5 whitespace-nowrap font-bold">Dia</th>
-    ${empCols.map((e) => `<th class="p-2.5 whitespace-nowrap font-bold">${esc(e.name)}</th>`).join("")}
+    ${empCols
+      .map(
+        (e) =>
+          `<th class="p-2.5 whitespace-nowrap font-bold ${e.active === false ? "text-red-700 bg-red-50" : ""}">${esc(e.name)}${e.active === false ? ` <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-200 text-red-900">Excluído</span>` : ""}</th>`
+      )
+      .join("")}
     ${shiftCols.map((s) => `<th class="p-2.5 whitespace-nowrap text-center no-print font-bold">Qtd ${esc(s)}</th>`).join("")}
   </tr></thead><tbody>`;
 
-  for (const day of data.days) {
+  for (let dIdx = 0; dIdx < data.days.length; dIdx++) {
+    const day = data.days[dIdx];
     const bg = day.is_holiday ? "bg-violet-50/80" : day.is_sunday ? "bg-amber-50/70" : "bg-white hover:bg-slate-50/80";
     const stickyBg = day.is_holiday ? "bg-violet-50" : day.is_sunday ? "bg-amber-50" : "bg-white";
     const holBadge = day.is_holiday
@@ -1359,14 +1937,42 @@ function renderScheduleMatrix() {
     html += `<tr class="border-b border-slate-100 ${bg}">
       <td class="p-2 font-semibold whitespace-nowrap sticky-col ${stickyBg} text-slate-900">${day.date_br}${holBadge}</td>
       <td class="p-2 font-medium ${day.is_sunday ? "text-amber-800 font-bold" : "text-slate-600"}">${day.weekday}</td>`;
+
     for (const emp of empCols) {
-      const val = day.assignments[emp.id];
+      const val = manualEditMode && manualDraftDays?.[dIdx] ? manualDraftDays[dIdx].assignments[emp.id] || "FOLGA" : day.assignments[emp.id];
       const badge = getShiftBadgeClass(val, shiftCols);
-      html += `<td class="p-1.5"><span class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap ${badge}">${esc(val)}</span></td>`;
+      const cellIssues = cellIssueMap.get(`${day.date}|${emp.id}`) || [];
+      const hasErr = cellIssues.some((i) => i.severity === "error");
+      const hasWarn = !hasErr && cellIssues.length > 0;
+      const isRemovedWork = emp.active === false && val !== "FOLGA" && val !== "FÉRIAS" && val !== "ATESTADO" && val !== "FOLGA SOLIC.";
+      const origVal = lastResult?.days?.[dIdx]?.assignments?.[emp.id];
+      const isEdited = manualEditMode && origVal !== undefined && origVal !== val;
+      const issueTitle = cellIssues.map((i) => i.message).join(" | ") || (isRemovedWork ? `${emp.name} foi excluído do cadastro do posto.` : "");
+
+      if (manualEditMode) {
+        const ring = hasErr || isRemovedWork ? "ring-2 ring-red-500" : isEdited ? "ring-2 ring-amber-400" : hasWarn ? "ring-2 ring-amber-300" : "";
+        const opts = manualOptions.includes(val) ? manualOptions : [val, ...manualOptions];
+        html += `<td class="p-1">
+          <select title="${esc(issueTitle)}" onchange="onManualCellChange(${dIdx}, '${esc(emp.id)}', this.value)"
+            class="px-1.5 py-1 rounded-md font-semibold text-[11px] cursor-pointer outline-none ${badge} ${ring}">
+            ${opts.map((opt) => `<option value="${esc(opt)}" ${opt === val ? "selected" : ""}>${esc(opt)}</option>`).join("")}
+          </select>
+        </td>`;
+      } else {
+        const ring = hasErr || isRemovedWork ? "ring-2 ring-red-500" : hasWarn ? "ring-2 ring-amber-400" : "";
+        html += `<td class="p-1.5"><span title="${esc(issueTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap ${badge} ${ring}">${esc(val)}</span></td>`;
+      }
     }
+
     for (const s of shiftCols) {
       const cnt = day.shift_counts[s];
-      html += `<td class="p-2 text-center no-print ${cnt < 3 ? "text-amber-700 font-bold" : "text-slate-600"}">${cnt}</td>`;
+      const minIss = shiftIssueMap.get(`${day.date}|${s}`);
+      const cls = minIss
+        ? "bg-red-100 text-red-800 font-extrabold"
+        : cnt < 3
+          ? "text-amber-700 font-bold"
+          : "text-slate-600";
+      html += `<td title="${esc(minIss ? minIss.message : "")}" class="p-2 text-center no-print ${cls}">${cnt}</td>`;
     }
     html += `</tr>`;
   }
@@ -1401,6 +2007,10 @@ function renderAuditTable(data) {
 
 function imprimirMural() {
   if (!lastResult) return;
+  if (manualEditMode) {
+    showToast("Salve ou descarte a edição manual antes de imprimir o mural.", "warning");
+    return;
+  }
   if (currentScheduleSubtab !== "matrix") switchScheduleSubtab("matrix");
   const prevFilter = document.getElementById("employeeFilter").value;
   if (prevFilter) {
@@ -1415,13 +2025,14 @@ function imprimirMural() {
 }
 
 function exportarCSV() {
-  if (!lastResult) return;
+  const data = getActiveDisplayResult();
+  if (!data) return;
   const sep = ";";
-  const empCols = lastResult.employee_summary;
-  const shiftCols = Object.keys(lastResult.days[0]?.shift_counts || {});
+  const empCols = data.employee_summary;
+  const shiftCols = Object.keys(data.days[0]?.shift_counts || {});
   const header = ["Data", "Dia", "Feriado", ...empCols.map((e) => `${e.name} (${e.gender})`), ...shiftCols.map((s) => `Qtd ${s}`)];
   const rows = [header.join(sep)];
-  for (const d of lastResult.days) {
+  for (const d of data.days) {
     const ferTxt = d.is_holiday ? d.holiday_name || "SIM" : "";
     rows.push([d.date_br, d.weekday, ferTxt, ...empCols.map((e) => d.assignments[e.id]), ...shiftCols.map((s) => d.shift_counts[s])].join(sep));
   }
@@ -1447,16 +2058,75 @@ function updateTeamDirtyUI() {
   const women = employees.filter((e) => e.gender === "F").length;
   const stats = document.getElementById("teamStatsLine");
   if (stats) stats.textContent = `${shifts.length} turno(s) • ${employees.length} frentista(s) (${men}H / ${women}M)`;
+  const wizShiftCnt = document.getElementById("wizShiftCount");
+  if (wizShiftCnt) wizShiftCnt.textContent = shifts.length;
+  const wizEmpCnt = document.getElementById("wizEmpCount");
+  if (wizEmpCnt) wizEmpCnt.textContent = employees.length;
+  if (currentView === "wizard" && currentWizardStep === 2) {
+    renderWizardTeamStatusBanner();
+  }
 }
 
-function renderShifts() {
-  updateTeamDirtyUI();
-  const el = document.getElementById("shiftsContainer");
-  if (!shifts.length) {
-    el.innerHTML = `<div class="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">Nenhum turno cadastrado. Clique em "+ Turno".</div>`;
+function renameShift(idx, rawName) {
+  const newName = String(rawName || "").trim();
+  const oldName = shifts[idx]?.name || "";
+  if (!newName) {
+    showToast("O nome do turno não pode ficar em branco.", "warning");
+    renderShifts();
     return;
   }
-  el.innerHTML = shifts
+  if (shifts.some((s, i) => i !== idx && s.name.trim().toLowerCase() === newName.toLowerCase())) {
+    showToast(`Já existe um turno chamado "${newName}". Use nomes únicos.`, "warning");
+    renderShifts();
+    return;
+  }
+  shifts[idx].name = newName;
+  if (oldName !== newName) {
+    for (const emp of employees) {
+      if (emp.fixed_shift === oldName) emp.fixed_shift = newName;
+    }
+  }
+  markTeamDirty();
+  renderShifts();
+  renderEmployees();
+}
+
+function updateShiftNumber(idx, field, rawVal, minVal) {
+  const parsed = Math.max(minVal, Math.floor(Number(rawVal) || 0));
+  shifts[idx][field] = parsed;
+  markTeamDirty();
+  renderShifts();
+}
+
+function removeShift(idx) {
+  const removed = shifts[idx];
+  if (!removed) return;
+  shifts.splice(idx, 1);
+  let affected = 0;
+  for (const emp of employees) {
+    if (emp.fixed_shift === removed.name) {
+      emp.fixed_shift = null;
+      affected++;
+    }
+  }
+  markTeamDirty();
+  renderShifts();
+  renderEmployees();
+  if (affected > 0) {
+    showToast(`Turno "${removed.name}" removido. ${affected} frentista(s) passaram para Rodízio.`, "info");
+  }
+}
+
+function updateEmpConsecutive(idx, rawVal) {
+  employees[idx].prev_consecutive_days = Math.min(6, Math.max(0, Math.floor(Number(rawVal) || 0)));
+  markTeamDirty();
+}
+
+function buildShiftCardsHtml() {
+  if (!shifts.length) {
+    return `<div class="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">Nenhum turno cadastrado. Clique em "+ Turno".</div>`;
+  }
+  return shifts
     .map((s, idx) => {
       const prev = computeShiftPreview(s);
       return `
@@ -1464,30 +2134,30 @@ function renderShifts() {
           <div class="grid grid-cols-12 gap-2 items-center text-xs">
             <div class="col-span-4">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Nome</label>
-              <input class="w-full border border-slate-300 rounded-lg px-2 py-1.5 bg-white font-semibold" value="${esc(s.name)}" onchange="shifts[${idx}].name=this.value; markTeamDirty(); renderEmployees(); renderShifts();" />
+              <input class="w-full border border-slate-300 rounded-lg px-2 py-1.5 bg-white font-semibold" value="${esc(s.name)}" onchange="renameShift(${idx}, this.value)" />
             </div>
             <div class="col-span-2">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Início</label>
-              <input class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${esc(s.start_hhmm)}" onchange="shifts[${idx}].start_hhmm=this.value; markTeamDirty(); renderShifts();" />
+              <input class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${esc(s.start_hhmm)}" onchange="shifts[${idx}].start_hhmm=this.value.trim(); markTeamDirty(); renderShifts();" />
             </div>
             <div class="col-span-2">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Fim</label>
-              <input class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${esc(s.end_hhmm)}" onchange="shifts[${idx}].end_hhmm=this.value; markTeamDirty(); renderShifts();" />
+              <input class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${esc(s.end_hhmm)}" onchange="shifts[${idx}].end_hhmm=this.value.trim(); markTeamDirty(); renderShifts();" />
             </div>
             <div class="col-span-2">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Int.(m)</label>
-              <input type="number" min="0" class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${s.break_minutes}" onchange="shifts[${idx}].break_minutes=+this.value; markTeamDirty(); renderShifts();" />
+              <input type="number" min="0" class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${s.break_minutes}" onchange="updateShiftNumber(${idx}, 'break_minutes', this.value, 0)" />
             </div>
             <div class="col-span-2">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Mín.</label>
-              <input type="number" min="1" class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${s.min_staff}" onchange="shifts[${idx}].min_staff=+this.value; markTeamDirty(); renderShifts();" />
+              <input type="number" min="1" class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${s.min_staff}" onchange="updateShiftNumber(${idx}, 'min_staff', this.value, 1)" />
             </div>
           </div>
           <div class="flex items-center justify-between text-[11px]">
             <span class="${!prev.valid ? "text-red-600 font-semibold" : prev.warnBreak ? "text-amber-700 font-medium" : "text-slate-600"}">
               ${esc(prev.label)}${prev.warnBreak ? " (int. < 60m requer CCT)" : ""}
             </span>
-            <button type="button" onclick="shifts.splice(${idx},1); markTeamDirty(); renderShifts(); renderEmployees();" class="text-red-600 hover:underline font-semibold cursor-pointer">Remover</button>
+            <button type="button" onclick="removeShift(${idx})" class="text-red-600 hover:underline font-semibold cursor-pointer">Remover</button>
           </div>
         </div>
       `;
@@ -1495,25 +2165,31 @@ function renderShifts() {
     .join("");
 }
 
-function renderEmployees() {
-  document.getElementById("empCount").textContent = employees.length;
+function renderShifts() {
   updateTeamDirtyUI();
-  const term = (document.getElementById("empSearch")?.value || "").trim().toLowerCase();
-  const tbody = document.getElementById("employeesBody");
-  const rows = employees
-    .map((e, idx) => ({ e, idx }))
-    .filter(({ e }) => !term || e.name.toLowerCase().includes(term));
+  const html = buildShiftCardsHtml();
+  const teamEl = document.getElementById("shiftsContainer");
+  if (teamEl) teamEl.innerHTML = html;
+  const wizEl = document.getElementById("wizShiftsContainer");
+  if (wizEl) wizEl.innerHTML = html;
+}
 
+function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">Nenhum frentista encontrado.</td></tr>`;
-    return;
+    return `<tr><td colspan="${includeAbsencesCol ? 7 : 6}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
   }
-
-  tbody.innerHTML = rows
+  return rows
     .map(({ e, idx }) => {
       const absCount = (e.absences || []).length;
+      const absCell = includeAbsencesCol
+        ? `<td class="py-1.5 pr-2">
+            <button type="button" onclick="abrirModalAusencias(${idx})" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
+              Ausências (${absCount})
+            </button>
+          </td>`
+        : "";
       return `<tr class="border-b border-slate-100 hover:bg-slate-50/70">
-        <td class="py-1.5 pr-2"><input class="w-full border border-slate-300 rounded-lg px-2 py-1 bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value; markTeamDirty();" /></td>
+        <td class="py-1.5 pr-2"><input class="w-full min-w-[110px] border border-slate-300 rounded-lg px-2 py-1 bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value.trim(); markTeamDirty();" /></td>
         <td class="py-1.5 pr-2">
           <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].gender=this.value; markTeamDirty();">
             <option value="M" ${e.gender === "M" ? "selected" : ""}>M</option>
@@ -1533,20 +2209,58 @@ function renderEmployees() {
             <option value="2" ${e.prev_sundays_streak === 2 ? "selected" : ""}>2</option>
           </select>
         </td>
-        <td class="py-1.5 pr-2"><input type="number" min="0" max="6" class="w-12 border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-center" value="${e.prev_consecutive_days}" onchange="employees[${idx}].prev_consecutive_days=+this.value; markTeamDirty();" /></td>
-        <td class="py-1.5 pr-2">
-          <button type="button" onclick="abrirModalAusencias(${idx})" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
-            Ausências (${absCount})
-          </button>
-        </td>
-        <td class="py-1.5 text-right"><button type="button" onclick="employees.splice(${idx},1); markTeamDirty(); renderEmployees();" class="text-red-500 hover:text-red-700 font-bold text-base leading-none cursor-pointer">&times;</button></td>
+        <td class="py-1.5 pr-2"><input type="number" min="0" max="6" class="w-12 border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-center" value="${e.prev_consecutive_days}" onchange="updateEmpConsecutive(${idx}, this.value)" /></td>
+        ${absCell}
+        <td class="py-1.5 text-right"><button type="button" onclick="confirmarRemoverFrentista(${idx})" title="Remover frentista" class="text-red-500 hover:text-red-700 font-bold text-base leading-none cursor-pointer">&times;</button></td>
       </tr>`;
     })
     .join("");
 }
 
+function renderEmployees() {
+  document.getElementById("empCount").textContent = employees.length;
+  updateTeamDirtyUI();
+  const term = (document.getElementById("empSearch")?.value || "").trim().toLowerCase();
+  const allRows = employees.map((e, idx) => ({ e, idx }));
+  const filteredRows = allRows.filter(({ e }) => !term || e.name.toLowerCase().includes(term));
+
+  const tbody = document.getElementById("employeesBody");
+  if (tbody) tbody.innerHTML = buildEmployeeRowsHtml(filteredRows, true);
+
+  const wizTbody = document.getElementById("wizEmployeesBody");
+  if (wizTbody) wizTbody.innerHTML = buildEmployeeRowsHtml(allRows, false);
+}
+
+function confirmarRemoverFrentista(idx) {
+  const emp = employees[idx];
+  if (!emp) return;
+
+  const rosterEntry = latestScheduleRoster?.employees?.find((r) => r.id === emp.id && r.days_worked > 0);
+  if (rosterEntry) {
+    openConfirmModal({
+      title: `Excluir frentista "${emp.name}"?`,
+      message: `Atenção: "${emp.name}" está alocado(a) na escala em curso (${formatBR(latestScheduleRoster.start_date)} a ${formatBR(latestScheduleRoster.end_date)}) com ${rosterEntry.days_worked} dia(s) de trabalho. Excluir este frentista vai gerar inconsistências de cobertura nessa escala. Após salvar a equipe, abra "Escala & Mural" para ajustar manualmente os turnos afetados ou gerar uma nova escala.`,
+      confirmLabel: "Excluir mesmo assim",
+      danger: true,
+      onConfirm: () => {
+        employees.splice(idx, 1);
+        markTeamDirty();
+        renderEmployees();
+        showToast(`"${emp.name}" removido da lista. Salve a equipe e revise a escala em curso no Mural.`, "warning");
+      },
+    });
+    return;
+  }
+
+  employees.splice(idx, 1);
+  markTeamDirty();
+  renderEmployees();
+}
+
 function addShift() {
-  shifts.push({ name: `Turno ${shifts.length + 1}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2 });
+  let n = shifts.length + 1;
+  while (shifts.some((s) => s.name.trim().toLowerCase() === `turno ${n}`)) n++;
+  shifts.push({ name: `Turno ${n}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2 });
   markTeamDirty();
   renderShifts();
   renderEmployees();
@@ -1575,14 +2289,31 @@ async function salvarCadastroPosto() {
   });
   if (!res.ok) {
     const b = await res.json().catch(() => ({}));
-    showToast(b.detail || "Erro ao salvar cadastro.", "error");
-    return;
+    showToast(extractApiError(b, "Erro ao salvar cadastro."), "error");
+    return false;
   }
   teamDirty = false;
   updateTeamDirtyUI();
+
+  // Recarrega resumo de consistência da escala em curso após alteração na equipe
+  const cfgRes = await fetch(`/api/stations/${currentStationId}/config`, noCache);
+  if (cfgRes.ok) {
+    const cfg = await cfgRes.json();
+    latestScheduleRoster = cfg.latest_schedule_roster || null;
+  }
+  if (activeScheduleId) {
+    await abrirEscalaSalva(activeScheduleId, false);
+  }
   renderOverview();
   if (isAdminUser()) await carregarAdminDados();
-  showToast("Turnos, equipe e ausências salvos com sucesso!", "success");
+
+  const errC = latestScheduleRoster?.consistency?.error_count || 0;
+  if (errC > 0) {
+    showToast(`Cadastro salvo! Atenção: a escala em curso agora possui ${errC} inconsistência(s) — revise em Escala & Mural.`, "warning");
+  } else {
+    showToast("Turnos, equipe e ausências salvos com sucesso!", "success");
+  }
+  return true;
 }
 
 /* ===================== MODAL DE AUSÊNCIAS ===================== */
@@ -1707,21 +2438,24 @@ function confirmarExcluirEscala(id, startLabel) {
       const res = await fetch(`/api/schedules/${id}`, { method: "DELETE" });
       if (!res.ok) {
         const b = await res.json().catch(() => ({}));
-        showToast(b.detail || "Erro ao excluir escala.", "error");
+        showToast(extractApiError(b, "Erro ao excluir escala."), "error");
         return;
       }
       const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
       stationHistory = cfg.history || [];
+      latestScheduleRoster = cfg.latest_schedule_roster || null;
       document.getElementById("navHistoryCount").textContent = stationHistory.length;
       if (activeScheduleId === id) {
         activeScheduleId = stationHistory[0]?.id || null;
         if (activeScheduleId) await abrirEscalaSalva(activeScheduleId, false);
         else {
           lastResult = null;
+          manualEditMode = false;
           document.getElementById("resultSection").classList.add("hidden");
           document.getElementById("scheduleEmptyState").classList.remove("hidden");
           document.getElementById("btnExport").disabled = true;
           document.getElementById("btnPrint").disabled = true;
+          document.getElementById("btnToggleManualEdit").disabled = true;
           renderScheduleEmptyCta();
         }
       }
@@ -1742,6 +2476,13 @@ function onNewUserRoleChange() {
   if (role === "admin") stSel.value = "";
 }
 
+async function selecionarPostoEInicio(stationId) {
+  const sel = document.getElementById("stationSelect");
+  sel.value = String(stationId);
+  currentView = "overview";
+  await trocarPosto();
+}
+
 async function carregarAdminDados() {
   if (!isAdminUser()) return;
   const [stRes, uRes] = await Promise.all([fetch("/api/stations", noCache), fetch("/api/users", noCache)]);
@@ -1757,6 +2498,7 @@ async function carregarAdminDados() {
           <div class="text-[11px] text-slate-500 mt-0.5">${s.emp_count ?? 0} frentista(s) • ${s.schedule_count ?? 0} escala(s) salva(s)</div>
         </div>
         <div class="flex items-center gap-2 shrink-0 text-xs">
+          <button onclick="selecionarPostoEInicio(${s.id})" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer">Abrir</button>
           <button onclick="abrirModalEditarPosto(${s.id})" class="text-teal-700 hover:underline font-semibold cursor-pointer">Editar</button>
           <button onclick="confirmarExcluirPosto(${s.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>
         </div>
@@ -1785,8 +2527,8 @@ async function carregarAdminDados() {
           <div class="text-[11px] text-slate-500 mt-0.5">${esc(u.station_name || "Acesso a todos os postos")}</div>
         </div>
         <div class="flex items-center gap-2.5 shrink-0">
-          <button onclick="abrirModalResetSenha(${u.id}, '${esc(u.username)}')" class="text-teal-700 hover:underline font-semibold cursor-pointer">Resetar Senha</button>
-          ${u.id !== currentUser.id ? `<button onclick="confirmarExcluirUsuario(${u.id}, '${esc(u.username)}')" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>` : ""}
+          <button onclick="abrirModalResetSenha(${u.id})" class="text-teal-700 hover:underline font-semibold cursor-pointer">Resetar Senha</button>
+          ${u.id !== currentUser.id ? `<button onclick="confirmarExcluirUsuario(${u.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>` : ""}
         </div>
       </div>
     `
@@ -1797,7 +2539,10 @@ async function carregarAdminDados() {
 async function criarPosto() {
   const name = document.getElementById("newStationName").value.trim();
   const code = document.getElementById("newStationCode").value.trim();
-  if (name.length < 2) return;
+  if (name.length < 2) {
+    showToast("Informe um nome de posto com pelo menos 2 caracteres.", "warning");
+    return;
+  }
   const res = await fetch("/api/stations", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1805,14 +2550,14 @@ async function criarPosto() {
   });
   if (!res.ok) {
     const b = await res.json().catch(() => ({}));
-    showToast(b.detail || "Erro ao criar posto.", "error");
+    showToast(extractApiError(b, "Erro ao criar posto."), "error");
     return;
   }
   document.getElementById("newStationName").value = "";
   document.getElementById("newStationCode").value = "";
   await carregarPostos();
   await carregarAdminDados();
-  showToast(`Posto "${name}" criado com turnos padrão Manhã e Tarde!`, "success");
+  showToast(`Posto "${name}" criado! Clique em "Abrir" para configurar turnos e equipe.`, "success");
 }
 
 function abrirModalEditarPosto(id) {
@@ -1851,7 +2596,7 @@ function abrirModalEditarPosto(id) {
     });
     if (!res.ok) {
       const b = await res.json().catch(() => ({}));
-      showToast(b.detail || "Erro ao editar posto.", "error");
+      showToast(extractApiError(b, "Erro ao editar posto."), "error");
       return;
     }
     closeGenericModal();
@@ -1872,7 +2617,7 @@ function confirmarExcluirPosto(id) {
       const res = await fetch(`/api/stations/${id}`, { method: "DELETE" });
       if (!res.ok) {
         const b = await res.json().catch(() => ({}));
-        showToast(b.detail || "Não foi possível excluir o posto.", "error");
+        showToast(extractApiError(b, "Não foi possível excluir o posto."), "error");
         return;
       }
       await carregarPostos();
@@ -1897,7 +2642,7 @@ async function criarUsuario() {
   });
   if (!res.ok) {
     const b = await res.json().catch(() => ({}));
-    showToast(b.detail || "Erro ao criar usuário.", "error");
+    showToast(extractApiError(b, "Erro ao criar usuário."), "error");
     return;
   }
   document.getElementById("newUsername").value = "";
@@ -1907,7 +2652,9 @@ async function criarUsuario() {
   showToast("Usuário criado com sucesso!", "success");
 }
 
-function abrirModalResetSenha(id, username) {
+function abrirModalResetSenha(id) {
+  const u = adminUsers.find((item) => item.id === id);
+  const username = u ? u.username : `#${id}`;
   openGenericModal({
     title: `Resetar Senha — ${username}`,
     bodyHtml: `
@@ -1937,22 +2684,28 @@ function abrirModalResetSenha(id, username) {
       showToast(`Senha de "${username}" atualizada!`, "success");
     } else {
       const b = await res.json().catch(() => ({}));
-      showToast(b.detail || "Erro ao resetar senha.", "error");
+      showToast(extractApiError(b, "Erro ao resetar senha."), "error");
     }
   };
 }
 
-function confirmarExcluirUsuario(id, username) {
+function confirmarExcluirUsuario(id) {
+  const u = adminUsers.find((item) => item.id === id);
+  const username = u ? u.username : `#${id}`;
+  const extraWarn =
+    u && u.role === "gerente"
+      ? ` Este usuário tem perfil Gerente (${u.station_name || "todos os postos"}). As escalas já salvas serão mantidas, mas ele perderá acesso para gerar ou editar escalas.`
+      : "";
   openConfirmModal({
     title: "Excluir Usuário",
-    message: `Deseja remover o acesso do usuário "${username}"?`,
+    message: `Deseja remover o acesso do usuário "${username}"?${extraWarn}`,
     confirmLabel: "Excluir Usuário",
     danger: true,
     onConfirm: async () => {
       const res = await fetch(`/api/users/${id}`, { method: "DELETE" });
       if (!res.ok) {
         const b = await res.json().catch(() => ({}));
-        showToast(b.detail || "Erro ao excluir usuário.", "error");
+        showToast(extractApiError(b, "Erro ao excluir usuário."), "error");
         return;
       }
       await carregarAdminDados();

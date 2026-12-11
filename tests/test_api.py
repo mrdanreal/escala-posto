@@ -204,3 +204,95 @@ def test_ativos_frontend_servidos(tmp_path):
     assert "/static/styles.css" in r_index.text
     assert client.get("/static/styles.css").status_code == 200
     assert client.get("/static/app.js").status_code == 200
+
+
+def test_novo_posto_consistencia_e_edicao_manual(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # 1) Cria posto novo (vem com 2 turnos padrão e 0 funcionários)
+    r_st = client.post("/api/stations", json={"name": "Posto Novo Teste", "code": "PNT"})
+    assert r_st.status_code == 200
+    st_id = r_st.json()["id"]
+
+    cfg0 = client.get(f"/api/stations/{st_id}/config").json()
+    assert len(cfg0["shifts"]) == 2
+    assert len(cfg0["employees"]) == 0
+    assert cfg0["latest_schedule_roster"] is None
+
+    # 2) Salva turnos e equipe mínima para 5x2 (1 turno com min_staff=1, 4 frentistas)
+    new_shifts = [{"name": "Diurno", "start_hhmm": "08:00", "end_hhmm": "17:00", "break_minutes": 60, "min_staff": 1}]
+    new_emps = [
+        {"id": "N1", "name": "Marcos", "gender": "M", "fixed_shift": "Diurno", "prev_sundays_streak": 0, "prev_consecutive_days": 0, "absences": []},
+        {"id": "N2", "name": "Paulo", "gender": "M", "fixed_shift": "Diurno", "prev_sundays_streak": 0, "prev_consecutive_days": 0, "absences": []},
+        {"id": "N3", "name": "Carla", "gender": "F", "fixed_shift": "Diurno", "prev_sundays_streak": 0, "prev_consecutive_days": 0, "absences": []},
+        {"id": "N4", "name": "Lia", "gender": "F", "fixed_shift": "Diurno", "prev_sundays_streak": 0, "prev_consecutive_days": 0, "absences": []},
+    ]
+    assert client.put(f"/api/stations/{st_id}/config", json={"shifts": new_shifts, "employees": new_emps}).status_code == 200
+
+    # 3) Gera primeira escala do posto novo
+    r_gen = client.post(
+        f"/api/stations/{st_id}/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": [],
+            "shifts": new_shifts,
+            "employees": new_emps,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    gen_data = r_gen.json()
+    assert gen_data["consistency"]["status"] == "ok"
+
+    cfg1 = client.get(f"/api/stations/{st_id}/config").json()
+    sched_id = cfg1["history"][0]["id"]
+    assert cfg1["latest_schedule_roster"]["schedule_id"] == sched_id
+    assert cfg1["latest_schedule_roster"]["consistency"]["error_count"] == 0
+
+    # 4) Remove Marcos (N1) da equipe -> escala em curso deve acusar inconsistência automaticamente
+    reduced_emps = [e for e in new_emps if e["id"] != "N1"]
+    assert client.put(f"/api/stations/{st_id}/config", json={"shifts": new_shifts, "employees": reduced_emps}).status_code == 200
+
+    cfg2 = client.get(f"/api/stations/{st_id}/config").json()
+    assert cfg2["latest_schedule_roster"]["consistency"]["error_count"] > 0
+
+    sched_after_del = client.get(f"/api/schedules/{sched_id}").json()
+    assert sched_after_del["consistency"]["status"] == "error"
+    assert any(m["id"] == "N1" for m in sched_after_del["consistency"]["missing_employees"])
+
+    # 5) Validação prévia (dry-run) de edição manual limpando N1 para FOLGA e cobrindo com N2 onde necessário
+    override_days = []
+    for d in sched_after_del["days"]:
+        assign = dict(d["assignments"])
+        assign["N1"] = "FOLGA"
+        if not any(assign[eid] == "Diurno" for eid in ("N2", "N3", "N4")):
+            assign["N2"] = "Diurno"
+        override_days.append({"date": d["date"], "assignments": assign})
+
+    r_val = client.post(f"/api/schedules/{sched_id}/validate", json={"days": override_days})
+    assert r_val.status_code == 200
+    val_data = r_val.json()
+    assert len(val_data["consistency"]["missing_employees"]) == 0
+    # Ainda não persistiu
+    still_orig = client.get(f"/api/schedules/{sched_id}").json()
+    assert any(m["id"] == "N1" for m in still_orig["consistency"]["missing_employees"])
+
+    # 6) Salva edição manual via PUT
+    r_put = client.put(f"/api/schedules/{sched_id}", json={"days": override_days})
+    assert r_put.status_code == 200
+    put_data = r_put.json()
+    assert put_data["manual_edited"] is True
+    assert put_data["manual_edited_by"] == "admin"
+    assert len(put_data["consistency"]["missing_employees"]) == 0
+
+    # 7) Usuário somente leitura não pode validar nem editar manualmente
+    assert client.post(
+        "/api/users",
+        json={"username": "leitor_manual", "password": "user1234", "role": "usuario", "station_id": st_id},
+    ).status_code == 200
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "leitor_manual", "password": "user1234"}).status_code == 200
+    assert client.post(f"/api/schedules/{sched_id}/validate", json={"days": override_days}).status_code == 403
+    assert client.put(f"/api/schedules/{sched_id}", json={"days": override_days}).status_code == 403

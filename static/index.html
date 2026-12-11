@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 
@@ -281,7 +281,7 @@
               <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-3">
                 <div class="flex items-center justify-between">
                   <h3 class="font-display text-sm font-bold text-slate-900">Resumo de Turnos &amp; Equipe</h3>
-                  <button onclick="navigateTo('team')" class="text-xs font-semibold text-teal-700 hover:text-teal-900 cursor-pointer">Gerenciar &rarr;</button>
+                  <button id="ovManageTeamBtn" onclick="navigateTo('team')" class="text-xs font-semibold text-teal-700 hover:text-teal-900 cursor-pointer">Gerenciar &rarr;</button>
                 </div>
                 <div id="ovShiftsSummary" class="space-y-2 text-xs"></div>
               </div>
@@ -291,8 +291,8 @@
 
         <!-- ==================== VIEW: WIZARD NOVA ESCALA ==================== -->
         <section id="view-wizard" class="hidden space-y-5 no-print">
-          <!-- Stepper -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <!-- Stepper (5 etapas) -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
             <button type="button" id="stepBtn-1" onclick="goWizardStep(1)" class="step-pill active">
               <span class="step-num">1</span>
               <div class="min-w-0">
@@ -303,19 +303,26 @@
             <button type="button" id="stepBtn-2" onclick="goWizardStep(2)" class="step-pill">
               <span class="step-num">2</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">Feriados &amp; Ausências</div>
-                <div class="text-[11px] text-slate-500 truncate">Calendário e férias</div>
+                <div class="text-xs font-bold text-slate-900 truncate">Turnos &amp; Equipe</div>
+                <div class="text-[11px] text-slate-500 truncate">Horários e frentistas</div>
               </div>
             </button>
             <button type="button" id="stepBtn-3" onclick="goWizardStep(3)" class="step-pill">
               <span class="step-num">3</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">Regras Legais</div>
-                <div class="text-[11px] text-slate-500 truncate">CLT 5x2, CCT e almoço</div>
+                <div class="text-xs font-bold text-slate-900 truncate">Feriados &amp; Ausências</div>
+                <div class="text-[11px] text-slate-500 truncate">Calendário e férias</div>
               </div>
             </button>
             <button type="button" id="stepBtn-4" onclick="goWizardStep(4)" class="step-pill">
               <span class="step-num">4</span>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-slate-900 truncate">Regras Legais</div>
+                <div class="text-[11px] text-slate-500 truncate">CLT 5x2, CCT e almoço</div>
+              </div>
+            </button>
+            <button type="button" id="stepBtn-5" onclick="goWizardStep(5)" class="step-pill">
+              <span class="step-num">5</span>
               <div class="min-w-0">
                 <div class="text-xs font-bold text-slate-900 truncate">Revisão &amp; Gerar</div>
                 <div class="text-[11px] text-slate-500 truncate">Conferência final</div>
@@ -387,15 +394,75 @@
 
             <div class="flex justify-end pt-3 border-t border-slate-100">
               <button type="button" onclick="goWizardStep(2)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">
-                Próximo: Feriados &amp; Ausências &rarr;
+                Próximo: Turnos &amp; Equipe &rarr;
               </button>
             </div>
           </div>
 
-          <!-- ETAPA 2: FERIADOS & AUSÊNCIAS -->
+          <!-- ETAPA 2: TURNOS & EQUIPE -->
           <div id="wizardStep-2" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h2 class="font-display text-lg font-bold text-slate-900">2. Configure os turnos e a equipe de frentistas</h2>
+                <p class="text-xs text-slate-500">Em postos novos, cadastre seus turnos e frentistas aqui antes de avançar. Em escalas seguintes, apenas confirme se houve alterações.</p>
+              </div>
+              <button type="button" onclick="salvarCadastroPosto()" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer shrink-0">
+                Salvar Turnos e Equipe
+              </button>
+            </div>
+
+            <div id="wizTeamStatusBanner"></div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
+              <!-- Turnos inline -->
+              <div class="xl:col-span-5 border border-slate-200 rounded-xl p-4 bg-slate-50/50 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-bold text-slate-900">Turnos do Posto (<span id="wizShiftCount">0</span>)</h3>
+                    <p class="text-[11px] text-slate-500">Após meia-noite use &ge; 24:00 (ex.: 22:00 às 30:00).</p>
+                  </div>
+                  <button type="button" onclick="addShift()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer shrink-0">+ Turno</button>
+                </div>
+                <div id="wizShiftsContainer" class="space-y-2.5 max-h-96 overflow-y-auto thin-scroll"></div>
+              </div>
+
+              <!-- Frentistas inline -->
+              <div class="xl:col-span-7 border border-slate-200 rounded-xl p-4 bg-white space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-bold text-slate-900">Frentistas (<span id="wizEmpCount">0</span>)</h3>
+                    <p class="text-[11px] text-slate-500">Homens (M): domingos 2x1 • Mulheres (F): domingos 1x1.</p>
+                  </div>
+                  <button type="button" onclick="addEmployee()" class="text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer shrink-0">+ Frentista</button>
+                </div>
+                <div class="overflow-x-auto thin-scroll max-h-96">
+                  <table class="w-full text-xs">
+                    <thead>
+                      <tr class="text-left text-slate-500 border-b border-slate-200">
+                        <th class="py-2 pr-2 font-semibold">Nome</th>
+                        <th class="py-2 pr-2 font-semibold">Gênero</th>
+                        <th class="py-2 pr-2 font-semibold">Turno Fixo</th>
+                        <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos na escala anterior">Dom. ant.</th>
+                        <th class="py-2 pr-2 font-semibold" title="Dias consecutivos na escala anterior">Seg. ant.</th>
+                        <th class="py-2"></th>
+                      </tr>
+                    </thead>
+                    <tbody id="wizEmployeesBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between pt-3 border-t border-slate-100">
+              <button type="button" onclick="goWizardStep(1)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
+              <button type="button" onclick="avancarDeTurnosEquipe()" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">Próximo: Feriados &amp; Ausências &rarr;</button>
+            </div>
+          </div>
+
+          <!-- ETAPA 3: FERIADOS & AUSÊNCIAS -->
+          <div id="wizardStep-3" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
-              <h2 class="font-display text-lg font-bold text-slate-900">2. Feriados do posto e ausências no período</h2>
+              <h2 class="font-display text-lg font-bold text-slate-900">3. Feriados do posto e ausências no período</h2>
               <p class="text-xs text-slate-500">Marque feriados nacionais/municipais deste posto e confira férias, atestados ou folgas solicitadas.</p>
             </div>
 
@@ -408,10 +475,10 @@
                       Feriados — <span id="calStationName" class="text-teal-700"></span>
                       <span id="calHolidayCount" class="ml-1 text-xs font-normal text-slate-500"></span>
                     </h3>
-                    <p class="text-[11px] text-slate-500">Clique em qualquer dia para marcar ou desmarcar. Dias azuis estão no período da escala.</p>
+                    <p class="text-[11px] text-slate-500">Clique em qualquer dia para marcar ou desmarcar. Dias destacados estão no período da escala.</p>
                   </div>
                   <div class="flex items-center gap-1.5">
-                    <button type="button" onclick="sugerirFeriadosPeriodo(true)" class="text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 rounded-lg font-semibold cursor-pointer">
+                    <button id="btnSuggestHolidays" type="button" onclick="sugerirFeriadosPeriodo(true)" class="text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 rounded-lg font-semibold cursor-pointer">
                       Sugerir Nacionais
                     </button>
                     <button type="button" onclick="limparFeriados()" class="text-xs bg-white hover:bg-slate-100 border border-slate-200 px-2.5 py-1.5 rounded-lg cursor-pointer">
@@ -448,21 +515,21 @@
                 </div>
                 <div id="wizAbsencesList" class="flex-1 space-y-2 max-h-72 overflow-y-auto thin-scroll text-xs"></div>
                 <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-                  Dica: para editar turnos ou adicionar novos frentistas, acesse <button type="button" onclick="navigateTo('team')" class="text-teal-700 font-semibold hover:underline cursor-pointer">Equipe &amp; Turnos</button>.
+                  Precisa ajustar turnos ou adicionar frentistas? <button type="button" onclick="goWizardStep(2)" class="text-teal-700 font-semibold hover:underline cursor-pointer">Voltar para Etapa 2</button>.
                 </div>
               </div>
             </div>
 
             <div class="flex items-center justify-between pt-3 border-t border-slate-100">
-              <button type="button" onclick="goWizardStep(1)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
-              <button type="button" onclick="goWizardStep(3)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">Próximo: Regras Legais &rarr;</button>
+              <button type="button" onclick="goWizardStep(2)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
+              <button type="button" onclick="goWizardStep(4)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">Próximo: Regras Legais &rarr;</button>
             </div>
           </div>
 
-          <!-- ETAPA 3: REGRAS LEGAIS -->
-          <div id="wizardStep-3" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+          <!-- ETAPA 4: REGRAS LEGAIS -->
+          <div id="wizardStep-4" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
-              <h2 class="font-display text-lg font-bold text-slate-900">3. Regras trabalhistas e cobertura operacional</h2>
+              <h2 class="font-display text-lg font-bold text-slate-900">4. Regras trabalhistas e cobertura operacional</h2>
               <p class="text-xs text-slate-500">As restrições obrigatórias (5x2, 6 dias seguidos, domingos 2x1/1x1, 11h interjornada e Súmula 110) são aplicadas automaticamente.</p>
             </div>
 
@@ -517,15 +584,15 @@
             </div>
 
             <div class="flex items-center justify-between pt-3 border-t border-slate-100">
-              <button type="button" onclick="goWizardStep(2)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
-              <button type="button" onclick="goWizardStep(4)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">Próximo: Revisão Final &rarr;</button>
+              <button type="button" onclick="goWizardStep(3)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
+              <button type="button" onclick="goWizardStep(5)" class="bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition cursor-pointer">Próximo: Revisão Final &rarr;</button>
             </div>
           </div>
 
-          <!-- ETAPA 4: REVISÃO & GERAÇÃO -->
-          <div id="wizardStep-4" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+          <!-- ETAPA 5: REVISÃO & GERAÇÃO -->
+          <div id="wizardStep-5" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
-              <h2 class="font-display text-lg font-bold text-slate-900">4. Conferência final antes de gerar</h2>
+              <h2 class="font-display text-lg font-bold text-slate-900">5. Conferência final antes de gerar</h2>
               <p class="text-xs text-slate-500">Revise os parâmetros abaixo. Ao gerar, a escala é salva automaticamente no histórico do posto.</p>
             </div>
 
@@ -533,9 +600,9 @@
             <div id="wizReadinessAlerts" class="space-y-2"></div>
 
             <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
-              <button type="button" onclick="goWizardStep(3)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
+              <button type="button" onclick="goWizardStep(4)" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition cursor-pointer">&larr; Voltar</button>
               <button id="btnGenerate" type="button" onclick="gerarEscala()"
-                class="bg-amber-600 hover:bg-amber-700 text-white font-semibold px-7 py-3 rounded-xl text-sm shadow-sm transition flex items-center gap-2 cursor-pointer">
+                class="bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold px-7 py-3 rounded-xl text-sm shadow-sm transition flex items-center gap-2 cursor-pointer">
                 <span>Gerar &amp; Salvar Escala Agora</span>
               </button>
             </div>
@@ -553,6 +620,9 @@
               </select>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button id="btnToggleManualEdit" onclick="alternarEdicaoManual()" disabled class="hidden bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+                Editar Manualmente
+              </button>
               <button id="btnNextFromSchedule" onclick="abrirWizardNovaEscala('continue')" class="hidden bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
                 + Próximo Período
               </button>
@@ -577,6 +647,33 @@
 
           <!-- Resultado da Escala -->
           <div id="resultSection" class="hidden space-y-5 print-full">
+            <!-- Banner de Consistência & Revisão -->
+            <div id="scheduleConsistencyBanner" class="no-print"></div>
+            <div id="consistencyDetailsPanel" class="hidden bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 no-print"></div>
+
+            <!-- Barra de Edição Manual -->
+            <div id="manualEditBar" class="hidden bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 no-print">
+              <div class="space-y-0.5">
+                <div class="flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+                  <span class="text-sm font-bold text-amber-950">Modo de Edição Manual ativo</span>
+                  <span id="manualEditChangesBadge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-200 text-amber-950">0 alterações</span>
+                </div>
+                <p class="text-xs text-amber-900">Altere diretamente os turnos nas células da matriz abaixo. O sistema valida cobertura e regras CLT 5x2 em tempo real.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" onclick="revisarConsistenciaManual(true)" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 cursor-pointer">
+                  Revisar Consistência
+                </button>
+                <button type="button" onclick="cancelarEdicaoManual()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 cursor-pointer">
+                  Descartar
+                </button>
+                <button id="btnSaveManualEdit" type="button" onclick="salvarEdicaoManual()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white shadow-xs cursor-pointer">
+                  Salvar Alterações
+                </button>
+              </div>
+            </div>
+
             <!-- KPIs -->
             <div id="kpiRow" class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 no-print"></div>
 
@@ -826,6 +923,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

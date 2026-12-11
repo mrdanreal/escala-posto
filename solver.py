@@ -146,7 +146,21 @@ def generate_schedule(
     if not shifts or not employees:
         raise ValueError("Cadastre ao menos 1 turno e 1 funcionário.")
 
-    shift_by_name = {s.name: idx for idx, s in enumerate(shifts)}
+    shift_by_name: dict[str, int] = {}
+    for idx, s in enumerate(shifts):
+        s_name = s.name.strip()
+        if not s_name:
+            raise ValueError("Todos os turnos precisam ter nome preenchido.")
+        if s_name in shift_by_name:
+            raise ValueError(f"Existem turnos duplicados com o nome '{s_name}'. Use nomes únicos.")
+        if s.min_staff < 1:
+            raise ValueError(f"Turno '{s_name}' deve exigir no mínimo 1 frentista por dia.")
+        shift_by_name[s_name] = idx
+
+    for emp in employees:
+        if not emp.name.strip():
+            raise ValueError("Todos os frentistas precisam ter nome preenchido.")
+
     if not ignore_fixed_shift:
         for emp in employees:
             if emp.fixed_shift and emp.fixed_shift not in shift_by_name:
@@ -441,6 +455,429 @@ def generate_schedule(
         "num_days": num_days,
         "lunch_alert_days": lunch_alerts,
         "shift_switches_total": shift_switches_total,
+        "shifts_snapshot": [
+            {
+                "name": s.name,
+                "start_hhmm": s.start_hhmm,
+                "end_hhmm": s.end_hhmm,
+                "break_minutes": s.break_minutes,
+                "min_staff": s.min_staff,
+            }
+            for s in shifts
+        ],
         "days": days_out,
         "employee_summary": emp_summary,
+    }
+
+
+def audit_schedule_consistency(
+    schedule_data: dict,
+    current_shifts: list[ShiftConfig],
+    current_employees: list[EmployeeConfig],
+    override_days: Optional[list[dict]] = None,
+) -> dict:
+    """Recalcula métricas e audita consistência operacional e legal CLT 5x2 de uma escala salva ou editada manualmente."""
+    non_work_set = {"FOLGA", *ABSENCE_LABELS.values()}
+    raw_days = schedule_data.get("days") or []
+    num_days = len(raw_days)
+    if num_days == 0:
+        return {
+            **schedule_data,
+            "consistency": {
+                "status": "ok",
+                "error_count": 0,
+                "warning_count": 0,
+                "missing_employees": [],
+                "issues": [],
+            },
+        }
+
+    # Resolve shift definitions: prefer current station shifts, supplement with snapshot if needed
+    shift_defs: dict[str, ShiftConfig] = {}
+    for snap in schedule_data.get("shifts_snapshot") or []:
+        try:
+            sc = ShiftConfig(**snap)
+            shift_defs[sc.name] = sc
+        except Exception:
+            pass
+    for sc in current_shifts:
+        shift_defs[sc.name] = sc
+
+    ordered_shift_names: list[str] = []
+    for sc in current_shifts:
+        if sc.name not in ordered_shift_names:
+            ordered_shift_names.append(sc.name)
+    for k in (raw_days[0].get("shift_counts") or {}).keys():
+        if k not in ordered_shift_names and k in shift_defs:
+            ordered_shift_names.append(k)
+
+    shift_metrics_map: dict[str, dict] = {}
+    for name, sc in shift_defs.items():
+        try:
+            shift_metrics_map[name] = compute_shift_metrics(sc.start_min, sc.end_min, sc.break_minutes)
+        except Exception:
+            pass
+
+    current_emp_by_id = {e.id: e for e in current_employees}
+    override_by_date: dict[str, dict[str, str]] = {}
+    if override_days:
+        for item in override_days:
+            if isinstance(item, dict) and item.get("date") and isinstance(item.get("assignments"), dict):
+                override_by_date[item["date"]] = item["assignments"]
+
+    # Build roster list preserving schedule order, plus any newly added employee if present in override_days
+    orig_summary = schedule_data.get("employee_summary") or []
+    roster: list[dict] = []
+    seen_ids: set[str] = set()
+    for s in orig_summary:
+        eid = s["id"]
+        seen_ids.add(eid)
+        cur = current_emp_by_id.get(eid)
+        roster.append({
+            "id": eid,
+            "name": cur.name if cur else s["name"],
+            "gender": cur.gender if cur else s.get("gender", "M"),
+            "fixed_shift": (cur.fixed_shift or "Rodízio") if cur else s.get("fixed_shift", "Rodízio"),
+            "active": cur is not None,
+            "absences": cur.absences if cur else [],
+        })
+    for emp in current_employees:
+        if emp.id not in seen_ids:
+            # Include only if explicitly assigned in manual override
+            if any(emp.id in ov for ov in override_by_date.values()):
+                seen_ids.add(emp.id)
+                roster.append({
+                    "id": emp.id,
+                    "name": emp.name,
+                    "gender": emp.gender,
+                    "fixed_shift": emp.fixed_shift or "Rodízio",
+                    "active": True,
+                    "absences": emp.absences,
+                })
+
+    dates = [date.fromisoformat(d["date"]) for d in raw_days]
+    start_date = dates[0]
+    weekly_cap = float(schedule_data.get("legal_weekly_cap") or legal_weekly_hours_for_date(start_date))
+    max_daily_min = 504 if weekly_cap == 42.0 else 480
+    max_daily_units = int(round(max_daily_min * 7))
+
+    issues: list[dict] = []
+    rebuilt_days: list[dict] = []
+    lunch_alerts = 0
+
+    for d_idx, orig_day in enumerate(raw_days):
+        iso = orig_day["date"]
+        dt_br = orig_day.get("date_br") or dates[d_idx].strftime("%d/%m/%Y")
+        base_assign = dict(orig_day.get("assignments") or {})
+        if iso in override_by_date:
+            for eid, val in override_by_date[iso].items():
+                base_assign[eid] = str(val).strip() if val is not None else "FOLGA"
+
+        shift_counts = {name: 0 for name in ordered_shift_names}
+        active_shift_counts = {name: 0 for name in ordered_shift_names}
+
+        for r in roster:
+            eid = r["id"]
+            val = base_assign.get(eid, "FOLGA")
+            base_assign[eid] = val
+            if val in non_work_set:
+                continue
+            if val not in shift_defs:
+                issues.append({
+                    "severity": "error",
+                    "code": "UNKNOWN_SHIFT",
+                    "date": iso,
+                    "date_br": dt_br,
+                    "employee_id": eid,
+                    "employee_name": r["name"],
+                    "shift": val,
+                    "message": f"{r['name']} em {dt_br} está alocado no turno inexistente '{val}'.",
+                })
+                continue
+            if val not in shift_counts:
+                shift_counts[val] = 0
+                active_shift_counts[val] = 0
+            shift_counts[val] += 1
+            if r["active"]:
+                active_shift_counts[val] += 1
+
+            # Check conflict with registered absences on active employees
+            if r["active"] and r["absences"]:
+                for ab in r["absences"]:
+                    a_start = ab.get("start")
+                    a_end = ab.get("end") or a_start
+                    if a_start and a_start <= iso <= a_end:
+                        ab_label = ABSENCE_LABELS.get(ab.get("type", "folga"), "AUSÊNCIA")
+                        issues.append({
+                            "severity": "warning",
+                            "code": "ABSENCE_CONFLICT",
+                            "date": iso,
+                            "date_br": dt_br,
+                            "employee_id": eid,
+                            "employee_name": r["name"],
+                            "shift": val,
+                            "message": f"{r['name']} está escalado em '{val}' no dia {dt_br}, mas possui registro de {ab_label} nesse dia.",
+                        })
+                        break
+
+        # Check min_staff per shift
+        for s_name in ordered_shift_names:
+            sc = shift_defs.get(s_name)
+            if not sc:
+                continue
+            act_cnt = active_shift_counts.get(s_name, 0)
+            tot_cnt = shift_counts.get(s_name, 0)
+            if act_cnt < sc.min_staff:
+                extra = f" ({tot_cnt - act_cnt} vaga(s) ocupada(s) por frentista excluído)" if tot_cnt > act_cnt else ""
+                issues.append({
+                    "severity": "error",
+                    "code": "MIN_STAFF",
+                    "date": iso,
+                    "date_br": dt_br,
+                    "employee_id": None,
+                    "employee_name": None,
+                    "shift": s_name,
+                    "message": f"Turno '{s_name}' em {dt_br} tem {act_cnt} frentista(s) ativo(s) — abaixo do mínimo exigido ({sc.min_staff}){extra}.",
+                })
+
+        tight = [
+            s_name for s_name in ordered_shift_names
+            if s_name in shift_defs and shift_defs[s_name].break_minutes > 0 and active_shift_counts.get(s_name, 0) < 3
+        ]
+        if tight:
+            lunch_alerts += 1
+
+        rebuilt_days.append({
+            **orig_day,
+            "assignments": base_assign,
+            "shift_counts": shift_counts,
+            "tight_lunch_shifts": tight,
+        })
+
+    # Per-employee legal and consistency checks
+    weeks: dict[tuple[int, int], list[int]] = {}
+    for d_idx, dt in enumerate(dates):
+        iso_cal = dt.isocalendar()
+        weeks.setdefault((iso_cal.year, iso_cal.week), []).append(d_idx)
+
+    sundays = [d_idx for d_idx, dt in enumerate(dates) if dt.weekday() == 6]
+
+    missing_employees: list[dict] = []
+    emp_summary: list[dict] = []
+    shift_switches_total = 0
+
+    for r in roster:
+        eid = r["id"]
+        total_days = sundays_w = holidays_w = night_min = switches = abs_days = 0
+        consec = 0
+        max_consec = 0
+        last_shift = None
+        consec_flagged_streak = False
+
+        for d_idx in range(num_days):
+            val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
+            iso = rebuilt_days[d_idx]["date"]
+            dt_br = rebuilt_days[d_idx]["date_br"]
+            if val in ABSENCE_LABELS.values():
+                abs_days += 1
+            if val not in non_work_set:
+                if last_shift is not None and val != last_shift:
+                    switches += 1
+                last_shift = val
+                total_days += 1
+                consec += 1
+                max_consec = max(max_consec, consec)
+                if consec > 6 and not consec_flagged_streak and r["active"]:
+                    consec_flagged_streak = True
+                    issues.append({
+                        "severity": "error",
+                        "code": "MAX_CONSECUTIVE",
+                        "date": iso,
+                        "date_br": dt_br,
+                        "employee_id": eid,
+                        "employee_name": r["name"],
+                        "shift": val,
+                        "message": f"{r['name']} atingiu {consec} dias seguidos trabalhados em {dt_br} (máximo legal: 6 dias — OJ 410 TST).",
+                    })
+                if dates[d_idx].weekday() == 6:
+                    sundays_w += 1
+                if rebuilt_days[d_idx].get("is_holiday"):
+                    holidays_w += 1
+                if val in shift_metrics_map:
+                    night_min += shift_metrics_map[val]["night_min"]
+            else:
+                consec = 0
+                consec_flagged_streak = False
+
+        shift_switches_total += switches
+
+        if not r["active"] and total_days > 0:
+            missing_employees.append({
+                "id": eid,
+                "name": r["name"],
+                "days_worked": total_days,
+            })
+            issues.append({
+                "severity": "error",
+                "code": "MISSING_EMPLOYEE",
+                "date": None,
+                "date_br": None,
+                "employee_id": eid,
+                "employee_name": r["name"],
+                "shift": None,
+                "message": f"Frentista '{r['name']}' foi excluído do cadastro do posto, mas ainda está escalado em {total_days} dia(s) nesta escala.",
+            })
+
+        # Sunday streak check (only for active employees)
+        if r["active"]:
+            max_sun_streak = 1 if r["gender"] == "F" else 2
+            sun_streak = 0
+            for d_idx in sundays:
+                val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
+                if val not in non_work_set:
+                    sun_streak += 1
+                    if sun_streak > max_sun_streak:
+                        rule_desc = "1x1 feminino (Art. 386 CLT)" if r["gender"] == "F" else "2x1 masculino"
+                        issues.append({
+                            "severity": "error",
+                            "code": "SUNDAY_STREAK",
+                            "date": rebuilt_days[d_idx]["date"],
+                            "date_br": rebuilt_days[d_idx]["date_br"],
+                            "employee_id": eid,
+                            "employee_name": r["name"],
+                            "shift": val,
+                            "message": f"{r['name']} ({r['gender']}) trabalha {sun_streak} domingos seguidos em {rebuilt_days[d_idx]['date_br']} — viola rodízio {rule_desc}.",
+                        })
+                else:
+                    sun_streak = 0
+
+            # Interjornada 11h + 24h rolling window on consecutive worked days
+            for d_idx in range(num_days - 1):
+                v1 = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
+                v2 = rebuilt_days[d_idx + 1]["assignments"].get(eid, "FOLGA")
+                if v1 in shift_defs and v2 in shift_defs:
+                    s1, s2 = shift_defs[v1], shift_defs[v2]
+                    rest_min = (1440 + s2.start_min) - s1.end_min
+                    if rest_min < 660:
+                        issues.append({
+                            "severity": "error",
+                            "code": "INTERJORNADA_11H",
+                            "date": rebuilt_days[d_idx + 1]["date"],
+                            "date_br": rebuilt_days[d_idx + 1]["date_br"],
+                            "employee_id": eid,
+                            "employee_name": r["name"],
+                            "shift": v2,
+                            "message": f"{r['name']} tem apenas {round(rest_min / 60, 1)}h de descanso entre '{v1}' ({rebuilt_days[d_idx]['date_br']}) e '{v2}' ({rebuilt_days[d_idx + 1]['date_br']}) — mínimo 11h (Art. 66 CLT).",
+                        })
+                    elif s1.name != s2.name and v1 in shift_metrics_map:
+                        w_end = s1.start_min + 1440
+                        next_start = 1440 + s2.start_min
+                        if next_start < w_end:
+                            overlap_end = min(w_end, 1440 + s2.end_min)
+                            overlap_u = shift_units_in_window(s2, next_start - 1440, overlap_end - 1440)
+                            if shift_metrics_map[v1]["units"] + overlap_u > max_daily_units:
+                                issues.append({
+                                    "severity": "warning",
+                                    "code": "WINDOW_24H",
+                                    "date": rebuilt_days[d_idx + 1]["date"],
+                                    "date_br": rebuilt_days[d_idx + 1]["date_br"],
+                                    "employee_id": eid,
+                                    "employee_name": r["name"],
+                                    "shift": v2,
+                                    "message": f"{r['name']} troca de '{v1}' para '{v2}' em {rebuilt_days[d_idx + 1]['date_br']} excedendo o limite diário em janela móvel de 24h (risco de hora extra).",
+                                })
+
+            # Súmula 110 TST (35h across 1-day rest)
+            for d_idx in range(num_days - 2):
+                v1 = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
+                vmid = rebuilt_days[d_idx + 1]["assignments"].get(eid, "FOLGA")
+                v2 = rebuilt_days[d_idx + 2]["assignments"].get(eid, "FOLGA")
+                if v1 in shift_defs and vmid in non_work_set and v2 in shift_defs:
+                    s1, s2 = shift_defs[v1], shift_defs[v2]
+                    rest_dsr = (2880 + s2.start_min) - s1.end_min
+                    if rest_dsr < 2100:
+                        issues.append({
+                            "severity": "error",
+                            "code": "SUMULA_110",
+                            "date": rebuilt_days[d_idx + 2]["date"],
+                            "date_br": rebuilt_days[d_idx + 2]["date_br"],
+                            "employee_id": eid,
+                            "employee_name": r["name"],
+                            "shift": v2,
+                            "message": f"{r['name']} tem apenas {round(rest_dsr / 60, 1)}h de descanso no DSR entre {rebuilt_days[d_idx]['date_br']} ('{v1}') e {rebuilt_days[d_idx + 2]['date_br']} ('{v2}') — mínimo 35h (Súmula 110 TST).",
+                        })
+
+        # Weekly 5x2 & weekly hours cap
+        max_week_h = 0.0
+        for _, week_days in weeks.items():
+            w_worked = 0
+            w_units = 0
+            for d_idx in week_days:
+                val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
+                if val not in non_work_set:
+                    w_worked += 1
+                    if val in shift_metrics_map:
+                        w_units += shift_metrics_map[val]["units"]
+            w_hours = round(w_units / (60 * 7), 2)
+            max_week_h = max(max_week_h, w_hours)
+            if r["active"]:
+                w_start_br = rebuilt_days[week_days[0]]["date_br"]
+                w_end_br = rebuilt_days[week_days[-1]]["date_br"]
+                if len(week_days) == 7 and w_worked > 5:
+                    issues.append({
+                        "severity": "error",
+                        "code": "WEEKLY_5X2",
+                        "date": rebuilt_days[week_days[0]]["date"],
+                        "date_br": w_start_br,
+                        "employee_id": eid,
+                        "employee_name": r["name"],
+                        "shift": None,
+                        "message": f"{r['name']} trabalha {w_worked} dias na semana de {w_start_br} a {w_end_br} — excede a escala 5x2 (máx. 5 dias).",
+                    })
+                if w_hours > weekly_cap + 0.05:
+                    issues.append({
+                        "severity": "error",
+                        "code": "WEEKLY_HOURS_CAP",
+                        "date": rebuilt_days[week_days[0]]["date"],
+                        "date_br": w_start_br,
+                        "employee_id": eid,
+                        "employee_name": r["name"],
+                        "shift": None,
+                        "message": f"{r['name']} soma {w_hours}h na semana de {w_start_br} a {w_end_br} — acima do teto EC 141 ({weekly_cap}h/sem).",
+                    })
+
+        emp_summary.append({
+            "id": eid,
+            "name": r["name"],
+            "gender": r["gender"],
+            "fixed_shift": r["fixed_shift"],
+            "active": r["active"],
+            "days_worked": total_days,
+            "days_off": num_days - total_days - abs_days,
+            "absence_days": abs_days,
+            "sundays_worked": sundays_w,
+            "holidays_worked": holidays_w,
+            "max_consecutive_days": max_consec,
+            "max_weekly_hours": max_week_h,
+            "night_hours": round(night_min / 60.0, 2),
+            "shift_switches": switches,
+        })
+
+    error_count = sum(1 for i in issues if i["severity"] == "error")
+    warning_count = sum(1 for i in issues if i["severity"] == "warning")
+    status = "error" if error_count > 0 else ("warning" if warning_count > 0 else "ok")
+
+    return {
+        **schedule_data,
+        "lunch_alert_days": lunch_alerts,
+        "shift_switches_total": shift_switches_total,
+        "days": rebuilt_days,
+        "employee_summary": emp_summary,
+        "consistency": {
+            "status": status,
+            "error_count": error_count,
+            "warning_count": warning_count,
+            "missing_employees": missing_employees,
+            "issues": issues,
+        },
     }

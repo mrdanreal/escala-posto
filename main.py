@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from database import get_app_secret, get_conn, hash_password, init_db, verify_password
-from solver import ABSENCE_LABELS, EmployeeConfig, ShiftConfig, generate_schedule
+from solver import ABSENCE_LABELS, EmployeeConfig, ShiftConfig, audit_schedule_consistency, generate_schedule
 
 init_db()
 app = FastAPI(title="Escala Legal 5x2 - Multi-Posto")
@@ -302,6 +302,15 @@ class StationConfigPayload(BaseModel):
     employees: list[EmployeePayload]
 
 
+class ManualDayAssignmentsPayload(BaseModel):
+    date: str
+    assignments: dict[str, str]
+
+
+class ManualScheduleUpdatePayload(BaseModel):
+    days: list[ManualDayAssignmentsPayload]
+
+
 class GenerateRequest(BaseModel):
     start_date: date
     num_days: int = Field(35, ge=30, le=90)
@@ -436,6 +445,34 @@ def delete_station(station_id: int, user: dict = Depends(require_admin)):
     return {"ok": True}
 
 
+def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig], list[EmployeeConfig]]:
+    shift_rows = conn.execute(
+        "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff FROM shifts WHERE station_id = ? ORDER BY id",
+        (station_id,),
+    ).fetchall()
+    emp_rows = conn.execute(
+        "SELECT ext_id AS id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json FROM employees WHERE station_id = ? ORDER BY id",
+        (station_id,),
+    ).fetchall()
+
+    domain_shifts: list[ShiftConfig] = []
+    for s in shift_rows:
+        try:
+            domain_shifts.append(ShiftConfig(**dict(s)))
+        except Exception:
+            pass
+
+    domain_emps: list[EmployeeConfig] = []
+    for e in emp_rows:
+        ed = dict(e)
+        ed["absences"] = json.loads(ed.pop("absences_json", "[]") or "[]")
+        try:
+            domain_emps.append(EmployeeConfig(**ed))
+        except Exception:
+            pass
+    return domain_shifts, domain_emps
+
+
 @app.get("/api/stations/{station_id}/config")
 def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=False)
@@ -461,6 +498,40 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
             (station_id,),
         ).fetchall()
 
+        latest_schedule_roster = None
+        if history:
+            latest_row = conn.execute(
+                "SELECT id, start_date, num_days, result_json FROM schedules WHERE id = ?",
+                (history[0]["id"],),
+            ).fetchone()
+            if latest_row:
+                domain_shifts, domain_emps = _load_station_domain_models(conn, station_id)
+                audited = audit_schedule_consistency(
+                    json.loads(latest_row["result_json"]), domain_shifts, domain_emps
+                )
+                end_iso = (
+                    date.fromisoformat(latest_row["start_date"]) + timedelta(days=latest_row["num_days"] - 1)
+                ).isoformat()
+                latest_schedule_roster = {
+                    "schedule_id": latest_row["id"],
+                    "start_date": latest_row["start_date"],
+                    "end_date": end_iso,
+                    "employees": [
+                        {
+                            "id": e["id"],
+                            "name": e["name"],
+                            "days_worked": e.get("days_worked", 0),
+                            "active": e.get("active", True),
+                        }
+                        for e in audited.get("employee_summary", [])
+                    ],
+                    "consistency": {
+                        "status": audited["consistency"]["status"],
+                        "error_count": audited["consistency"]["error_count"],
+                        "warning_count": audited["consistency"]["warning_count"],
+                    },
+                }
+
     employees_out = []
     for e in emps:
         ed = dict(e)
@@ -474,6 +545,7 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
         "shifts": [dict(s) for s in shifts],
         "employees": employees_out,
         "history": [dict(h) for h in history],
+        "latest_schedule_roster": latest_schedule_roster,
     }
 
 
@@ -596,17 +668,63 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
-    return result
+    return audit_schedule_consistency(result, shifts, employees)
 
 
 @app.get("/api/schedules/{schedule_id}")
 def get_saved_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Escala não encontrada.")
-    check_station_access(user, row["station_id"], write=False)
-    return json.loads(row["result_json"])
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=False)
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    return audit_schedule_consistency(json.loads(row["result_json"]), domain_shifts, domain_emps)
+
+
+@app.post("/api/schedules/{schedule_id}/validate")
+def validate_manual_schedule(
+    schedule_id: int,
+    payload: ManualScheduleUpdatePayload,
+    user: dict = Depends(get_current_user),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=True)
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    override_days = [d.model_dump() for d in payload.days]
+    return audit_schedule_consistency(
+        json.loads(row["result_json"]), domain_shifts, domain_emps, override_days=override_days
+    )
+
+
+@app.put("/api/schedules/{schedule_id}")
+def update_saved_schedule(
+    schedule_id: int,
+    payload: ManualScheduleUpdatePayload,
+    user: dict = Depends(get_current_user),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=True)
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+        override_days = [d.model_dump() for d in payload.days]
+        audited = audit_schedule_consistency(
+            json.loads(row["result_json"]), domain_shifts, domain_emps, override_days=override_days
+        )
+        audited["manual_edited"] = True
+        audited["manual_edited_by"] = user["username"]
+        audited["manual_edited_at"] = datetime.now(timezone.utc).isoformat()
+        to_persist = {k: v for k, v in audited.items() if k != "consistency"}
+        conn.execute(
+            "UPDATE schedules SET result_json = ? WHERE id = ?",
+            (json.dumps(to_persist), schedule_id),
+        )
+    return audited
 
 
 @app.delete("/api/schedules/{schedule_id}")
