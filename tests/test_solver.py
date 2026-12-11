@@ -247,3 +247,60 @@ def test_turno_fixo_vs_variavel_por_frentista_e_oj360():
     audited = audit_schedule_consistency(res, shifts, team, override_days=override_days)
     codes = {iss["code"] for iss in audited["consistency"]["issues"]}
     assert "OJ360_REVEZAMENTO" in codes
+
+
+def test_abatimento_clt_ferias_e_atestado_preserva_dsr_e_teto_semanal():
+    team = _default_team()
+    # E2: férias parciais na 2ª semana (2026-12-21..2026-12-30 = 10 dias -> 7d sem 1 + 3d sem 2)
+    team[1].absences = [{"start": "2026-12-21", "end": "2026-12-30", "type": "ferias"}]
+    # E8: atestado de 2 dias na semana 1 (2026-12-23..2026-12-24 -> máx 3 dias trabalhados + 2 folgas)
+    team[7].absences = [{"start": "2026-12-23", "end": "2026-12-24", "type": "atestado"}]
+
+    shifts = _default_shifts()
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+    audited = audit_schedule_consistency(res, shifts, team)
+    assert audited["consistency"]["error_count"] == 0, audited["consistency"]["issues"]
+
+    # Verifica semana 2 (dias 7..13) de E2: 3 dias de FÉRIAS -> máx 2 dias trabalhados + 2 dias de FOLGA
+    sem2_e2 = [res["days"][i]["assignments"]["E2"] for i in range(7, 14)]
+    assert sem2_e2.count("FÉRIAS") == 3
+    assert sum(1 for v in sem2_e2 if v in ("Manhã", "Tarde")) <= 2
+    assert sem2_e2.count("FOLGA") >= 2
+
+    # Verifica semana 1 (dias 0..6) de E8: 2 dias de ATESTADO -> máx 3 dias trabalhados + 2 dias de FOLGA
+    sem1_e8 = [res["days"][i]["assignments"]["E8"] for i in range(0, 7)]
+    assert sem1_e8.count("ATESTADO") == 2
+    assert sum(1 for v in sem1_e8 if v in ("Manhã", "Tarde")) <= 3
+    assert sem1_e8.count("FOLGA") >= 2
+
+
+def test_auditoria_detecta_violacoes_clt_com_ferias_e_atestado():
+    team = _default_team()
+    team[7].absences = [{"start": "2026-12-23", "end": "2026-12-24", "type": "atestado"}]
+    shifts = _default_shifts()
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+
+    # 1) Escalar manualmente em dia com ATESTADO registrado -> ABSENCE_CONFLICT (error)
+    override_conflict = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    override_conflict[2]["assignments"]["E8"] = "Tarde"
+    aud1 = audit_schedule_consistency(res, shifts, team, override_days=override_conflict)
+    assert any(i["code"] == "ABSENCE_CONFLICT" and i["severity"] == "error" for i in aud1["consistency"]["issues"])
+
+    # 2) Deixar 5 dias trabalhados + 2 dias de ATESTADO na mesma semana (0 dias de DSR) -> NO_WEEKLY_DSR (error)
+    override_no_dsr = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    for idx in range(7):
+        override_no_dsr[idx]["assignments"]["E8"] = "ATESTADO" if idx in (2, 3) else "Tarde"
+    aud2 = audit_schedule_consistency(res, shifts, team, override_days=override_no_dsr)
+    assert any(i["code"] == "NO_WEEKLY_DSR" and i["severity"] == "error" for i in aud2["consistency"]["issues"])
+
+    # 3) Deixar 4 dias trabalhados + 2 dias de FÉRIAS + 1 FOLGA na semana -> WEEKLY_5X2_ABATED (error)
+    override_ferias = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    for idx in range(7):
+        if idx in (0, 1):
+            override_ferias[idx]["assignments"]["E1"] = "FÉRIAS"
+        elif idx == 6:
+            override_ferias[idx]["assignments"]["E1"] = "FOLGA"
+        else:
+            override_ferias[idx]["assignments"]["E1"] = "Manhã"
+    aud3 = audit_schedule_consistency(res, shifts, team, override_days=override_ferias)
+    assert any(i["code"] == "WEEKLY_5X2_ABATED" and i["severity"] == "error" for i in aud3["consistency"]["issues"])

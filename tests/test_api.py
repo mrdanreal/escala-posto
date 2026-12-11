@@ -342,3 +342,106 @@ def test_shift_payload_bounds_and_static_cache_headers(tmp_path):
         ).status_code
         == 422
     )
+
+
+def test_ferias_parceladas_clt_e_atestado_escala_vigente(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # Cadastra Natal como feriado no posto 1
+    r_hol = client.put(
+        "/api/stations/1/holidays",
+        json={"holidays": [{"date": "2026-12-25", "name": "Natal"}]},
+    )
+    assert r_hol.status_code == 200
+
+    # Pega primeiro frentista e gera escala vigente (2026-12-21, 35 dias)
+    cfg = client.get("/api/stations/1/config").json()
+    emp_id = cfg["employees"][0]["id"]
+    r_gen = client.post(
+        "/api/stations/1/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 35,
+            "holidays": [{"date": "2026-12-25", "name": "Natal"}],
+            "shifts": cfg["shifts"],
+            "employees": cfg["employees"],
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    sched = r_gen.json()
+    sched_id = client.get("/api/stations/1/config").json()["history"][0]["id"]
+
+    # 1) CLT Art. 134 §1º: parcela de férias < 5 dias deve ser bloqueada (400)
+    r_short = client.post(
+        "/api/stations/1/absences",
+        json={"employee_id": emp_id, "start": "2027-02-01", "end": "2027-02-04", "type": "ferias", "apply_to_schedules": False},
+    )
+    assert r_short.status_code == 400
+    assert "Art. 134" in r_short.json()["detail"]
+
+    # 2) CLT Art. 134 §3º: férias iniciando nos 2 dias anteriores a feriado (Natal 25/12) -> bloqueado (400)
+    r_pre_hol = client.post(
+        "/api/stations/1/absences",
+        json={"employee_id": emp_id, "start": "2026-12-23", "end": "2027-01-05", "type": "ferias", "apply_to_schedules": False},
+    )
+    assert r_pre_hol.status_code == 400
+    assert "Art. 134" in r_pre_hol.json()["detail"]
+
+    # 3) Parcelamento válido futuro: 1ª parcela 15d + 2ª parcela 15d
+    r_v1 = client.post(
+        "/api/stations/1/absences",
+        json={"employee_id": emp_id, "start": "2027-02-01", "end": "2027-02-15", "type": "ferias", "note": "1ª parcela", "apply_to_schedules": False},
+    )
+    assert r_v1.status_code == 200
+    assert r_v1.json()["clt_warnings"] == []
+
+    # Sobreposição de férias no mesmo frentista -> 400
+    r_overlap = client.post(
+        "/api/stations/1/absences",
+        json={"employee_id": emp_id, "start": "2027-02-10", "end": "2027-02-20", "type": "ferias", "apply_to_schedules": False},
+    )
+    assert r_overlap.status_code == 400
+
+    r_v2 = client.post(
+        "/api/stations/1/absences",
+        json={"employee_id": emp_id, "start": "2027-07-05", "end": "2027-07-19", "type": "ferias", "note": "2ª parcela", "apply_to_schedules": False},
+    )
+    assert r_v2.status_code == 200
+    assert r_v2.json()["clt_warnings"] == []
+
+    # 4) Atestado na escala vigente (apply_to_schedules=True) substitui dia trabalhado e reaudita CLT
+    worked_day = next(
+        d["date"] for d in sched["days"] if d["assignments"].get(emp_id) not in ("FOLGA", "FÉRIAS", "ATESTADO", "FOLGA SOLIC.")
+    )
+    r_med = client.post(
+        "/api/stations/1/absences",
+        json={
+            "employee_id": emp_id,
+            "start": worked_day,
+            "end": worked_day,
+            "type": "atestado",
+            "note": "Atestado 1 dia",
+            "apply_to_schedules": True,
+        },
+    )
+    assert r_med.status_code == 200
+    med_body = r_med.json()
+    assert len(med_body["updated_schedules"]) == 1
+    assert med_body["updated_schedules"][0]["schedule_id"] == sched_id
+    assert med_body["updated_schedules"][0]["days_updated"] == 1
+
+    # Escala salva agora mostra ATESTADO naquela data
+    reloaded = client.get(f"/api/schedules/{sched_id}").json()
+    target_day = next(d for d in reloaded["days"] if d["date"] == worked_day)
+    assert target_day["assignments"][emp_id] == "ATESTADO"
+
+    # 5) Remoção de ausência via DELETE funciona
+    r_del = client.request(
+        "DELETE",
+        "/api/stations/1/absences",
+        json={"employee_id": emp_id, "start": "2027-07-05", "end": "2027-07-19", "type": "ferias"},
+    )
+    assert r_del.status_code == 200
+    assert r_del.json()["removed"] == 1

@@ -313,6 +313,22 @@ class ManualScheduleUpdatePayload(BaseModel):
     days: list[ManualDayAssignmentsPayload]
 
 
+class StationAbsenceCreatePayload(BaseModel):
+    employee_id: str
+    start: date
+    end: date
+    type: str = Field("ferias", pattern="^(ferias|atestado|folga)$")
+    note: str = ""
+    apply_to_schedules: bool = False
+
+
+class StationAbsenceDeletePayload(BaseModel):
+    employee_id: str
+    start: date
+    end: date
+    type: str = Field(..., pattern="^(ferias|atestado|folga)$")
+
+
 class GenerateRequest(BaseModel):
     start_date: date
     num_days: int = Field(35, ge=30, le=90)
@@ -605,6 +621,207 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
             ],
         )
     return {"ok": True}
+
+
+@app.post("/api/stations/{station_id}/absences")
+def create_station_absence(
+    station_id: int,
+    payload: StationAbsenceCreatePayload,
+    user: dict = Depends(get_current_user),
+):
+    check_station_access(user, station_id, write=True)
+    if payload.end < payload.start:
+        raise HTTPException(status_code=400, detail="A data final deve ser maior ou igual à data inicial.")
+
+    start_iso = payload.start.isoformat()
+    end_iso = payload.end.isoformat()
+    duration_days = (payload.end - payload.start).days + 1
+    new_entry = {
+        "start": start_iso,
+        "end": end_iso,
+        "type": payload.type,
+        "note": payload.note.strip(),
+    }
+    clt_warnings: list[str] = []
+    updated_schedules = []
+
+    if payload.type == "ferias" and duration_days < 5:
+        raise HTTPException(
+            status_code=400,
+            detail="Pela CLT (Art. 134 §1º), nenhuma parcela de férias pode ter menos de 5 dias corridos.",
+        )
+
+    with get_conn() as conn:
+        if payload.type == "ferias":
+            st_row = conn.execute(
+                "SELECT holidays_json FROM stations WHERE id = ?", (station_id,)
+            ).fetchone()
+            if st_row:
+                for hol in _normalize_holidays_from_db(st_row["holidays_json"]):
+                    try:
+                        h_dt = date.fromisoformat(hol["date"])
+                    except Exception:
+                        continue
+                    diff = (h_dt - payload.start).days
+                    if 0 <= diff <= 2:
+                        h_name = hol.get("name") or "Feriado cadastrado"
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Pela CLT (Art. 134 §3º), é vedado iniciar férias no período de 2 dias que antecede feriado ({h_name} em {h_dt.strftime('%d/%m/%Y')}). Escolha uma data anterior ou posterior.",
+                        )
+
+        emp_row = conn.execute(
+            "SELECT id, ext_id, name, absences_json FROM employees WHERE station_id = ? AND ext_id = ?",
+            (station_id, payload.employee_id),
+        ).fetchone()
+        if not emp_row:
+            raise HTTPException(status_code=404, detail="Frentista não encontrado neste posto.")
+
+        abs_list = json.loads(emp_row["absences_json"] or "[]")
+        if payload.type == "ferias":
+            for a in abs_list:
+                if a.get("type") != "ferias":
+                    continue
+                a_s = a.get("start") or ""
+                a_e = a.get("end") or a_s
+                if a_s and a_s <= end_iso and a_e >= start_iso and not (a_s == start_iso and a_e == end_iso):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Este frentista já possui férias programadas sobrepostas ({a_s} a {a_e}).",
+                    )
+
+        exists = any(
+            a.get("start") == start_iso and (a.get("end") or a.get("start")) == end_iso and a.get("type") == payload.type
+            for a in abs_list
+        )
+        if not exists:
+            abs_list.append(new_entry)
+            abs_list.sort(key=lambda a: (a.get("start") or "", a.get("end") or ""))
+            conn.execute(
+                "UPDATE employees SET absences_json = ? WHERE id = ?",
+                (json.dumps(abs_list), emp_row["id"]),
+            )
+
+        if payload.type == "ferias":
+            same_year = [
+                a for a in abs_list
+                if a.get("type") == "ferias" and str(a.get("start") or "").startswith(str(payload.start.year))
+            ]
+            durs = []
+            for a in same_year:
+                try:
+                    durs.append((date.fromisoformat(a.get("end") or a["start"]) - date.fromisoformat(a["start"])).days + 1)
+                except Exception:
+                    pass
+            if len(same_year) > 3:
+                clt_warnings.append("CLT Art. 134 §1º: férias podem ser parceladas em no máximo 3 períodos por ciclo aquisitivo.")
+            if sum(durs) > 30:
+                clt_warnings.append(f"Total de férias programadas em {payload.start.year} ({sum(durs)} dias) excede 30 dias corridos (Art. 130 CLT).")
+            if len(same_year) >= 2 and not any(d >= 14 for d in durs):
+                clt_warnings.append("CLT Art. 134 §1º: ao parcelar férias, pelo menos uma das parcelas deve ter no mínimo 14 dias corridos.")
+
+        if payload.apply_to_schedules:
+            abs_label = ABSENCE_LABELS.get(payload.type, "ATESTADO")
+            domain_shifts, domain_emps = _load_station_domain_models(conn, station_id)
+            sched_rows = conn.execute(
+                "SELECT id, start_date, num_days, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 20",
+                (station_id,),
+            ).fetchall()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for sc in sched_rows:
+                sc_start = sc["start_date"]
+                sc_end = (date.fromisoformat(sc_start) + timedelta(days=sc["num_days"] - 1)).isoformat()
+                if sc_end < start_iso or sc_start > end_iso:
+                    continue
+                res_data = json.loads(sc["result_json"])
+                summary_ids = {e.get("id") for e in res_data.get("employee_summary", [])}
+                override_days = []
+                days_updated = 0
+                affected_dates: set[str] = set()
+                for d in res_data.get("days", []):
+                    assign = dict(d.get("assignments", {}))
+                    d_iso = d["date"]
+                    if start_iso <= d_iso <= end_iso and (
+                        payload.employee_id in assign or payload.employee_id in summary_ids
+                    ):
+                        if assign.get(payload.employee_id) != abs_label:
+                            assign[payload.employee_id] = abs_label
+                            days_updated += 1
+                        affected_dates.add(d_iso)
+                    override_days.append({"date": d_iso, "assignments": assign})
+
+                if not affected_dates:
+                    continue
+
+                audited = audit_schedule_consistency(
+                    res_data, domain_shifts, domain_emps, override_days=override_days
+                )
+                audited["manual_edited"] = True
+                audited["manual_edited_by"] = user["username"]
+                audited["manual_edited_at"] = now_iso
+                to_persist = {k: v for k, v in audited.items() if k != "consistency"}
+                conn.execute(
+                    "UPDATE schedules SET result_json = ? WHERE id = ?",
+                    (json.dumps(to_persist), sc["id"]),
+                )
+                uncovered_days = sorted({
+                    iss["date_br"]
+                    for iss in audited["consistency"]["issues"]
+                    if iss.get("code") == "MIN_STAFF" and iss.get("date") in affected_dates
+                })
+                updated_schedules.append({
+                    "schedule_id": sc["id"],
+                    "start_date": sc_start,
+                    "end_date": sc_end,
+                    "days_updated": days_updated,
+                    "error_count": audited["consistency"]["error_count"],
+                    "warning_count": audited["consistency"]["warning_count"],
+                    "uncovered_days": uncovered_days,
+                })
+
+    return {
+        "ok": True,
+        "absence": new_entry,
+        "clt_warnings": clt_warnings,
+        "updated_schedules": updated_schedules,
+    }
+
+
+@app.delete("/api/stations/{station_id}/absences")
+def delete_station_absence(
+    station_id: int,
+    payload: StationAbsenceDeletePayload,
+    user: dict = Depends(get_current_user),
+):
+    check_station_access(user, station_id, write=True)
+    start_iso = payload.start.isoformat()
+    end_iso = payload.end.isoformat()
+    with get_conn() as conn:
+        emp_row = conn.execute(
+            "SELECT id, absences_json FROM employees WHERE station_id = ? AND ext_id = ?",
+            (station_id, payload.employee_id),
+        ).fetchone()
+        if not emp_row:
+            raise HTTPException(status_code=404, detail="Frentista não encontrado neste posto.")
+        abs_list = json.loads(emp_row["absences_json"] or "[]")
+        new_list = []
+        removed = False
+        for a in abs_list:
+            if (
+                not removed
+                and a.get("start") == start_iso
+                and (a.get("end") or a.get("start")) == end_iso
+                and a.get("type") == payload.type
+            ):
+                removed = True
+                continue
+            new_list.append(a)
+        if removed:
+            conn.execute(
+                "UPDATE employees SET absences_json = ? WHERE id = ?",
+                (json.dumps(new_list), emp_row["id"]),
+            )
+    return {"ok": True, "removed": removed}
 
 
 @app.post("/api/stations/{station_id}/generate")

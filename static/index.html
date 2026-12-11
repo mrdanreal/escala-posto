@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 
@@ -176,6 +176,11 @@
         <button id="nav-team" onclick="navigateTo('team')" class="nav-item hidden">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
           <span>Equipe &amp; Turnos</span>
+        </button>
+
+        <button id="nav-absences" onclick="navigateTo('absences')" class="nav-item hidden">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2zM9 15l2 2 4-4"/></svg>
+          <span>Férias &amp; Atestados</span>
         </button>
 
         <button id="nav-history" onclick="navigateTo('history')" class="nav-item">
@@ -467,11 +472,11 @@
             </div>
           </div>
 
-          <!-- ETAPA 3: FERIADOS & AUSÊNCIAS -->
+          <!-- ETAPA 3: FERIADOS & FÉRIAS / FOLGAS -->
           <div id="wizardStep-3" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
-              <h2 class="font-display text-lg font-bold text-slate-900">3. Feriados do posto e ausências no período</h2>
-              <p class="text-xs text-slate-500">Marque feriados nacionais/municipais deste posto e confira férias, atestados ou folgas solicitadas.</p>
+              <h2 class="font-display text-lg font-bold text-slate-900">3. Feriados do posto e férias / folgas no período</h2>
+              <p class="text-xs text-slate-500">Marque feriados locais e confira férias programadas (inclusive parceladas), folgas solicitadas ou afastamentos em curso que entram nesta nova escala.</p>
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -510,15 +515,15 @@
                 <div id="selectedHolidaysTags" class="flex flex-wrap gap-1.5 text-[11px]"></div>
               </div>
 
-              <!-- Ausências no Período -->
+              <!-- Férias & Folgas no Período -->
               <div class="lg:col-span-5 border border-slate-200 rounded-xl p-4 bg-white space-y-3 flex flex-col">
                 <div class="flex items-center justify-between gap-2">
                   <div>
-                    <h3 class="text-sm font-bold text-slate-900">Ausências neste Período</h3>
-                    <p class="text-[11px] text-slate-500">Férias, atestados e folgas solicitadas da equipe.</p>
+                    <h3 class="text-sm font-bold text-slate-900">Férias &amp; Folgas neste Período</h3>
+                    <p class="text-[11px] text-slate-500">Férias futuras (parceláveis) e afastamentos que invadem esta escala.</p>
                   </div>
                   <button type="button" onclick="abrirSeletorAusenciaRapida()" class="text-xs bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer shrink-0">
-                    + Lançar
+                    + Programar
                   </button>
                 </div>
                 <div id="wizAbsencesList" class="flex-1 space-y-2 max-h-72 overflow-y-auto thin-scroll text-xs"></div>
@@ -625,6 +630,9 @@
               </select>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button id="btnQuickMedicalLeave" onclick="abrirModalAtestadoRapido()" disabled class="hidden bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-40 text-red-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+                + Atestado
+              </button>
               <button id="btnToggleManualEdit" onclick="alternarEdicaoManual()" disabled class="hidden bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
                 Editar Escala
               </button>
@@ -788,7 +796,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 class="font-display text-base font-bold text-slate-900">Frentistas (<span id="empCount">0</span>)</h2>
-                  <p class="text-xs text-slate-500">Defina gênero (domingos M 2x1 / F 1x1), turno fixo e ausências.</p>
+                  <p class="text-xs text-slate-500">Cadastro estrutural da equipe (gênero, turno fixo/variável). Para programar férias ou lançar atestados, use <strong>Férias &amp; Atestados</strong>.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <input id="empSearch" type="text" oninput="renderEmployees()" placeholder="Buscar nome..."
@@ -812,6 +820,150 @@
                   </thead>
                   <tbody id="employeesBody"></tbody>
                 </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW: FÉRIAS & ATESTADOS ==================== -->
+        <section id="view-absences" class="hidden space-y-5 no-print">
+          <!-- Sub-abas conceituais: Planejamento Futuro vs Ocorrências em Curso -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 class="font-display text-base font-bold text-slate-900">Gestão Temporal de Férias, Folgas e Atestados</h2>
+              <p class="text-xs text-slate-500 mt-0.5">
+                <strong>Férias e Folgas</strong> são programadas para o futuro (alimentam novas escalas e suportam parcelamento CLT).
+                <strong>Atestados</strong> são lançados sobre a escala vigente (ou retroativos) e já atualizam o mural e a cobertura.
+              </p>
+            </div>
+            <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start shrink-0">
+              <button type="button" id="absTab-vacations" onclick="switchAbsencesTab('vacations')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer">
+                Férias &amp; Folgas (Futuro)
+              </button>
+              <button type="button" id="absTab-medical" onclick="switchAbsencesTab('medical')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
+                Atestados (Escala Vigente)
+              </button>
+            </div>
+          </div>
+
+          <!-- Painel 1: Férias (parceláveis) & Folgas Solicitadas -->
+          <div id="absPanel-vacations" class="space-y-5">
+            <div id="vacOverlapAlert"></div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
+              <!-- Formulário de Programação -->
+              <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div>
+                  <h3 class="font-display text-sm font-bold text-slate-900">Programar Férias ou Folga Solicitada</h3>
+                  <p class="text-[11px] text-slate-500 mt-0.5">CLT Art. 134 §1º: férias podem ser parceladas em até 3 períodos (ao menos 1 com &ge; 14 dias e nenhum &lt; 5 dias).</p>
+                </div>
+
+                <div class="space-y-3 text-xs">
+                  <div>
+                    <label for="vacEmpSelect" class="block font-semibold text-slate-700 mb-1">Frentista</label>
+                    <select id="vacEmpSelect" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600"></select>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="vacType" class="block font-semibold text-slate-700 mb-1">Tipo</label>
+                      <select id="vacType" onchange="updateVacDurationPreview()" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+                        <option value="ferias">Férias (parcelável)</option>
+                        <option value="folga">Folga Solicitada</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="vacNote" class="block font-semibold text-slate-700 mb-1">Parcela / Obs.</label>
+                      <input id="vacNote" placeholder="Ex.: 1ª parcela (15 dias)" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="vacStart" class="block font-semibold text-slate-700 mb-1">Início</label>
+                      <input id="vacStart" type="date" onchange="updateVacDurationPreview()" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                    </div>
+                    <div>
+                      <label for="vacEnd" class="block font-semibold text-slate-700 mb-1">Fim</label>
+                      <input id="vacEnd" type="date" onchange="updateVacDurationPreview()" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                    </div>
+                  </div>
+                  <div id="vacDurationHint" class="text-[11px] text-slate-600 min-h-[16px]"></div>
+                  <button type="button" onclick="salvarFeriasOuFolga()" class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
+                    + Salvar Programação
+                  </button>
+                </div>
+
+                <!-- Resumo de Parcelas de Férias por Frentista -->
+                <div class="pt-3 border-t border-slate-100 space-y-2">
+                  <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Resumo de Férias por Frentista</div>
+                  <div id="vacEmployeeSummary" class="space-y-1.5 max-h-60 overflow-y-auto thin-scroll text-xs"></div>
+                </div>
+              </div>
+
+              <!-- Linha do Tempo / Lista Programada -->
+              <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="font-display text-sm font-bold text-slate-900">Calendário de Férias &amp; Folgas Programadas</h3>
+                    <p class="text-[11px] text-slate-500">Entram automaticamente na geração da próxima escala e no Piloto Automático.</p>
+                  </div>
+                  <select id="vacFilterEmp" onchange="renderAbsencesView()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white outline-none focus:border-teal-600">
+                    <option value="">Todos os frentistas</option>
+                  </select>
+                </div>
+                <div id="vacScheduleList" class="space-y-2 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Painel 2: Atestados Médicos (Escala Vigente / Passado) -->
+          <div id="absPanel-medical" class="hidden space-y-5">
+            <div id="medLastActionBanner"></div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
+              <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div>
+                  <h3 class="font-display text-sm font-bold text-slate-900">Lançar Atestado Médico</h3>
+                  <p class="text-[11px] text-slate-500 mt-0.5">Registra o atestado e aplica automaticamente na escala em curso, sinalizando turnos que precisem de cobertura.</p>
+                </div>
+
+                <div class="space-y-3 text-xs">
+                  <div>
+                    <label for="medEmpSelect" class="block font-semibold text-slate-700 mb-1">Frentista</label>
+                    <select id="medEmpSelect" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600"></select>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="medStart" class="block font-semibold text-slate-700 mb-1">Data inicial</label>
+                      <input id="medStart" type="date" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                    </div>
+                    <div>
+                      <label for="medEnd" class="block font-semibold text-slate-700 mb-1">Data final</label>
+                      <input id="medEnd" type="date" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                    </div>
+                  </div>
+                  <div>
+                    <label for="medNote" class="block font-semibold text-slate-700 mb-1">Observação / CID (opcional)</label>
+                    <input id="medNote" placeholder="Ex.: Atestado 3 dias — gripe" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <label class="flex items-start gap-2.5 p-3 rounded-xl bg-red-50/70 border border-red-200 cursor-pointer">
+                    <input id="medApplyToSchedule" type="checkbox" checked class="mt-0.5 accent-red-600" />
+                    <span class="text-[11px] text-red-950">
+                      <strong>Aplicar automaticamente na escala vigente</strong><br />
+                      Substitui os turnos escalados nessas datas por <code>ATESTADO</code> e verifica na hora se algum turno ficou descoberto.
+                    </span>
+                  </label>
+                  <button type="button" onclick="lancarAtestadoMedico()" class="w-full bg-red-700 hover:bg-red-800 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
+                    + Registrar Atestado
+                  </button>
+                </div>
+              </div>
+
+              <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div>
+                  <h3 class="font-display text-sm font-bold text-slate-900">Histórico de Atestados Registrados</h3>
+                  <p class="text-[11px] text-slate-500">Atestados longos que invadem o próximo período também são respeitados automaticamente ao gerar a próxima escala.</p>
+                </div>
+                <div id="medHistoryList" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll text-xs"></div>
               </div>
             </div>
           </div>
@@ -940,6 +1092,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>
