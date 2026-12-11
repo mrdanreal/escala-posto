@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 
@@ -263,18 +263,20 @@
           <!-- KPIs do Posto -->
           <div id="ovKpiGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
 
-          <!-- Fluxo Guiado: Setup Inicial OU Próximo Passo Consecutivo -->
+          <!-- Fluxo Guiado: Setup Inicial (primeiro uso) OU Painel Operacional (posto configurado) -->
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+            <div id="ovSetupCard" class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
               <div class="flex items-center justify-between">
                 <div>
-                  <h3 class="font-display text-base font-bold text-slate-900">Sequência Recomendada de Uso</h3>
-                  <p class="text-xs text-slate-500">Siga estas etapas para manter o posto sempre em dia com a CLT 5x2.</p>
+                  <h3 class="font-display text-base font-bold text-slate-900">Configuração Inicial do Posto</h3>
+                  <p class="text-xs text-slate-500">Complete estas etapas uma única vez para começar a operar a escala CLT 5x2.</p>
                 </div>
                 <span id="ovProgressBadge" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200"></span>
               </div>
               <div id="ovChecklist" class="space-y-2.5"></div>
             </div>
+
+            <div id="ovOperationalCard" class="hidden lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4"></div>
 
             <div class="lg:col-span-5 space-y-5">
               <!-- Card de Virada de Mês -->
@@ -624,7 +626,7 @@
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button id="btnToggleManualEdit" onclick="alternarEdicaoManual()" disabled class="hidden bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
-                Editar Manualmente
+                Editar Escala
               </button>
               <button id="btnNextFromSchedule" onclick="abrirWizardNovaEscala('continue')" class="hidden bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
                 + Próximo Período
@@ -659,10 +661,10 @@
               <div class="space-y-0.5">
                 <div class="flex items-center gap-2">
                   <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-                  <span class="text-sm font-bold text-amber-950">Modo de Edição Manual ativo</span>
+                  <span class="text-sm font-bold text-amber-950">Edição Manual da Escala</span>
                   <span id="manualEditChangesBadge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-200 text-amber-950">0 alterações</span>
                 </div>
-                <p class="text-xs text-amber-900">Altere diretamente os turnos nas células da matriz abaixo. O sistema valida cobertura e regras CLT 5x2 em tempo real.</p>
+                <p class="text-xs text-amber-900">Clique em qualquer turno ou folga na tabela abaixo para alterar. O sistema valida cobertura e regras CLT 5x2 em tempo real.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button type="button" onclick="revisarConsistenciaManual(true)" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 cursor-pointer">
@@ -693,6 +695,9 @@
                 </div>
 
                 <div id="matrixFilterWrap" class="flex flex-wrap items-center gap-2">
+                  <span id="matrixEditHint" class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-semibold">
+                    Clique em qualquer célula para editar
+                  </span>
                   <select id="employeeFilter" onchange="renderScheduleMatrix()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-medium bg-white outline-none focus:border-teal-600">
                     <option value="">Todos os frentistas</option>
                   </select>
@@ -932,6 +937,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <!-- Popover de edição direta de célula na matriz da escala -->
+  <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
+
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>
