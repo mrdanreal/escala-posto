@@ -208,6 +208,136 @@ h1, h2, h3, h4, .font-display {
   animation: spin 0.7s linear infinite;
 }
 
+/* ===================== RESPONSIVIDADE HD / TELAS COMPACTAS (W7 / 1366x768 / 1280x720) ===================== */
+
+/* Garante que a sidebar nunca corte os botões inferiores em telas de baixa altura */
+#sidebar {
+  max-height: 100vh;
+}
+
+.step-sub {
+  display: block;
+}
+
+/* Telas HD padrão (1366x768, 1280x720, notebooks com escala 125%) */
+@media (max-width: 1440px), (max-height: 820px) {
+  html:not(.comfortable-ui) {
+    font-size: 14px;
+  }
+
+  html:not(.comfortable-ui) #sidebar {
+    width: 13.75rem; /* ~192-215px em vez de 256px */
+  }
+
+  html:not(.comfortable-ui) #sidebar > div:first-child {
+    padding: 0.75rem 0.875rem;
+  }
+
+  html:not(.comfortable-ui) .nav-item {
+    padding: 0.45rem 0.65rem;
+    gap: 0.55rem;
+    font-size: 0.85rem;
+  }
+
+  html:not(.comfortable-ui) #mainContent {
+    padding: 0.875rem 1rem;
+  }
+
+  html:not(.comfortable-ui) #mainColumn > header {
+    padding: 0.625rem 1rem;
+  }
+
+  html:not(.comfortable-ui) .step-pill {
+    padding: 0.45rem 0.6rem;
+    gap: 0.45rem;
+  }
+
+  html:not(.comfortable-ui) .step-num {
+    width: 1.45rem;
+    height: 1.45rem;
+    font-size: 0.7rem;
+  }
+
+  html:not(.comfortable-ui) .step-sub {
+    display: none;
+  }
+
+  html:not(.comfortable-ui) .rule-card {
+    padding: 0.75rem;
+    gap: 0.65rem;
+  }
+}
+
+/* Telas HD apertadas ou W7 com zoom 125% (ex.: 1092x614, 1024x768) */
+@media (max-width: 1180px), (max-height: 700px) {
+  html:not(.comfortable-ui) {
+    font-size: 13px;
+  }
+
+  html:not(.comfortable-ui) #sidebar {
+    width: 12.75rem;
+  }
+
+  html:not(.comfortable-ui) #mainContent {
+    padding: 0.75rem;
+  }
+
+  html:not(.comfortable-ui) #mainContent > section {
+    row-gap: 0.875rem;
+  }
+
+  html:not(.comfortable-ui) #loginView .login-hero {
+    padding: 2rem;
+  }
+}
+
+/* Modo Compacto manual ativado pelo usuário (funciona em qualquer resolução) */
+html.compact-ui {
+  font-size: 13px;
+}
+
+html.compact-ui #sidebar {
+  width: 12.75rem;
+}
+
+html.compact-ui #sidebar > div:first-child {
+  padding: 0.7rem 0.85rem;
+}
+
+html.compact-ui .nav-item {
+  padding: 0.42rem 0.6rem;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+html.compact-ui #mainContent {
+  padding: 0.75rem 0.9rem;
+}
+
+html.compact-ui #mainColumn > header {
+  padding: 0.55rem 0.9rem;
+}
+
+html.compact-ui .step-pill {
+  padding: 0.42rem 0.55rem;
+  gap: 0.4rem;
+}
+
+html.compact-ui .step-sub {
+  display: none;
+}
+
+html.compact-ui .rule-card {
+  padding: 0.7rem;
+}
+
+/* Evita truncamento excessivo em rótulos dos botões de navegação e stepper */
+.nav-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Print Mural */
 @media print {
   @page {

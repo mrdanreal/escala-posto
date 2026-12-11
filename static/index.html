@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 
@@ -210,6 +210,9 @@
             Sair
           </button>
         </div>
+        <button id="btnToggleDensity" type="button" onclick="alternarDensidadeUI()" class="w-full text-[11px] bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 py-1 px-2 rounded-lg transition cursor-pointer">
+          Visualização: Auto
+        </button>
       </div>
     </aside>
 
@@ -292,40 +295,40 @@
         <!-- ==================== VIEW: WIZARD NOVA ESCALA ==================== -->
         <section id="view-wizard" class="hidden space-y-5 no-print">
           <!-- Stepper (5 etapas) -->
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
             <button type="button" id="stepBtn-1" onclick="goWizardStep(1)" class="step-pill active">
               <span class="step-num">1</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">Período &amp; Virada</div>
-                <div class="text-[11px] text-slate-500 truncate">Datas e continuidade</div>
+                <div class="text-xs font-bold text-slate-900 leading-tight">Período &amp; Virada</div>
+                <div class="step-sub text-[11px] text-slate-500 truncate">Datas e continuidade</div>
               </div>
             </button>
             <button type="button" id="stepBtn-2" onclick="goWizardStep(2)" class="step-pill">
               <span class="step-num">2</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">Turnos &amp; Equipe</div>
-                <div class="text-[11px] text-slate-500 truncate">Horários e frentistas</div>
+                <div class="text-xs font-bold text-slate-900 leading-tight">Turnos &amp; Equipe</div>
+                <div class="step-sub text-[11px] text-slate-500 truncate">Horários e frentistas</div>
               </div>
             </button>
             <button type="button" id="stepBtn-3" onclick="goWizardStep(3)" class="step-pill">
               <span class="step-num">3</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">Feriados &amp; Ausências</div>
-                <div class="text-[11px] text-slate-500 truncate">Calendário e férias</div>
+                <div class="text-xs font-bold text-slate-900 leading-tight">Feriados &amp; Ausências</div>
+                <div class="step-sub text-[11px] text-slate-500 truncate">Calendário e férias</div>
               </div>
             </button>
             <button type="button" id="stepBtn-4" onclick="goWizardStep(4)" class="step-pill">
               <span class="step-num">4</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">Regras Legais</div>
-                <div class="text-[11px] text-slate-500 truncate">CLT 5x2, CCT e almoço</div>
+                <div class="text-xs font-bold text-slate-900 leading-tight">Regras Legais</div>
+                <div class="step-sub text-[11px] text-slate-500 truncate">CLT 5x2, CCT e almoço</div>
               </div>
             </button>
             <button type="button" id="stepBtn-5" onclick="goWizardStep(5)" class="step-pill">
               <span class="step-num">5</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">Revisão &amp; Gerar</div>
-                <div class="text-[11px] text-slate-500 truncate">Conferência final</div>
+                <div class="text-xs font-bold text-slate-900 leading-tight">Revisão &amp; Gerar</div>
+                <div class="step-sub text-[11px] text-slate-500 truncate">Conferência final</div>
               </div>
             </button>
           </div>
@@ -441,7 +444,7 @@
                       <tr class="text-left text-slate-500 border-b border-slate-200">
                         <th class="py-2 pr-2 font-semibold">Nome</th>
                         <th class="py-2 pr-2 font-semibold">Gênero</th>
-                        <th class="py-2 pr-2 font-semibold">Turno Fixo</th>
+                        <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio)">Modo / Turno</th>
                         <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos na escala anterior">Dom. ant.</th>
                         <th class="py-2 pr-2 font-semibold" title="Dias consecutivos na escala anterior">Seg. ant.</th>
                         <th class="py-2"></th>
@@ -533,15 +536,12 @@
               <p class="text-xs text-slate-500">As restrições obrigatórias (5x2, 6 dias seguidos, domingos 2x1/1x1, 11h interjornada e Súmula 110) são aplicadas automaticamente.</p>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              <label class="rule-card" id="card-ignoreFixedShift">
-                <input id="ignoreFixedShift" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
-                <div>
-                  <div class="text-sm font-bold text-slate-900">Processar sem turno fixo (Rodízio livre)</div>
-                  <p class="text-xs text-slate-500 mt-0.5">Ignora o turno fixo cadastrado nos frentistas e permite ao otimizador alternar turnos respeitando interjornada e Súmula 110.</p>
-                </div>
-              </label>
+            <div class="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
+              <span><strong>Turno Fixo vs. Turno Variável:</strong> definido individualmente por frentista na Etapa 2 (ou em Equipe &amp; Turnos).</span>
+              <button type="button" onclick="goWizardStep(2)" class="text-teal-800 font-semibold hover:underline cursor-pointer">Ajustar por frentista &rarr;</button>
+            </div>
 
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <label class="rule-card selected" id="card-prevent24hOvertime">
                 <input id="prevent24hOvertime" type="checkbox" checked onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
                 <div>
@@ -756,6 +756,9 @@
             </div>
           </div>
 
+          <!-- Quadro dinâmico de capacidade da equipe -->
+          <div id="teamCapacityBanner"></div>
+
           <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
             <!-- Turnos -->
             <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
@@ -789,7 +792,7 @@
                     <tr class="text-left text-slate-500 border-b border-slate-200">
                       <th class="py-2 pr-2 font-semibold">Nome</th>
                       <th class="py-2 pr-2 font-semibold">Gênero</th>
-                      <th class="py-2 pr-2 font-semibold">Turno Fixo</th>
+                      <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio)">Modo / Turno</th>
                       <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos trabalhados na escala anterior">Dom. ant.</th>
                       <th class="py-2 pr-2 font-semibold" title="Dias consecutivos trabalhados no fim da escala anterior">Seg. ant.</th>
                       <th class="py-2 pr-2 font-semibold">Ausências</th>
@@ -923,6 +926,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

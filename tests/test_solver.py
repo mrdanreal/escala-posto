@@ -193,3 +193,57 @@ def test_auditoria_consistencia_frentista_excluido_e_intervencao_manual():
     assert "INTERJORNADA_11H" in manual_codes
     assert "SUNDAY_STREAK" in manual_codes
     assert "WEEKLY_5X2" in manual_codes
+    assert "FIXED_SHIFT_VIOLATION" in manual_codes
+
+
+def test_equipe_inicial_6_frentistas_2_turnos_viavel():
+    shifts = _default_shifts()
+    team = [
+        EmployeeConfig("E1", "Frentista 1", "M", "Manhã"),
+        EmployeeConfig("E2", "Frentista 2", "M", "Tarde"),
+        EmployeeConfig("E3", "Frentista 3", "M", "Manhã"),
+        EmployeeConfig("E4", "Frentista 4", "M", "Tarde"),
+        EmployeeConfig("E5", "Frentista 5", "M", "Manhã"),
+        EmployeeConfig("E6", "Frentista 6", "M", "Tarde"),
+    ]
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+    audited = audit_schedule_consistency(res, shifts, team)
+    assert audited["consistency"]["status"] == "ok"
+    assert audited["consistency"]["error_count"] == 0
+
+
+def test_turno_fixo_vs_variavel_por_frentista_e_oj360():
+    shifts = [
+        ShiftConfig("Manhã", "06:00", "14:00", break_minutes=60, min_staff=1),
+        ShiftConfig("Tarde", "14:00", "22:00", break_minutes=60, min_staff=1),
+        ShiftConfig("Madrugada", "22:00", "30:00", break_minutes=60, min_staff=1),
+    ]
+    # Equipe mista: 2 fixos na Madrugada (noturno >6h), 2 fixos na Manhã, 1 fixo na Tarde, e 2 variáveis
+    team = [
+        EmployeeConfig("N1", "Noturno 1", "M", "Madrugada"),
+        EmployeeConfig("N2", "Noturno 2", "M", "Madrugada"),
+        EmployeeConfig("M1", "Manhã 1", "M", "Manhã"),
+        EmployeeConfig("M2", "Manhã 2", "M", "Manhã"),
+        EmployeeConfig("T1", "Tarde 1", "M", "Tarde"),
+        EmployeeConfig("V1", "Variável 1", "M", None),
+        EmployeeConfig("V2", "Variável 2", "M", None),
+    ]
+
+    # Sem CCT (allow_8h_revezamento_cct=False): fixos na Madrugada trabalham normalmente,
+    # e variáveis (V1, V2) cobrem Manhã/Tarde sem violar OJ 360 (nunca entram na Madrugada >6h).
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=30, allow_8h_revezamento_cct=False)
+    for d in res["days"]:
+        assert d["assignments"]["N1"] in ("Madrugada", "FOLGA")
+        assert d["assignments"]["N2"] in ("Madrugada", "FOLGA")
+        assert d["assignments"]["M1"] in ("Manhã", "FOLGA")
+        assert d["assignments"]["T1"] in ("Tarde", "FOLGA")
+        assert d["assignments"]["V1"] != "Madrugada"
+        assert d["assignments"]["V2"] != "Madrugada"
+
+    # Se manualmente alocarmos V1 na Madrugada + Manhã sem CCT, auditoria aponta OJ360_REVEZAMENTO
+    override_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    override_days[0]["assignments"]["V1"] = "Manhã"
+    override_days[2]["assignments"]["V1"] = "Madrugada"
+    audited = audit_schedule_consistency(res, shifts, team, override_days=override_days)
+    codes = {iss["code"] for iss in audited["consistency"]["issues"]}
+    assert "OJ360_REVEZAMENTO" in codes

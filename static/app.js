@@ -92,6 +92,33 @@ function legalWeeklyHoursForISO(iso) {
   return 40;
 }
 
+/* ===================== DENSIDADE DE INTERFACE (HD / W7 / COMPACTO) ===================== */
+
+function applyUIDensity(mode) {
+  const root = document.documentElement;
+  root.classList.remove("compact-ui", "comfortable-ui");
+  if (mode === "compact") root.classList.add("compact-ui");
+  else if (mode === "comfortable") root.classList.add("comfortable-ui");
+
+  const btn = document.getElementById("btnToggleDensity");
+  if (btn) {
+    const labels = { auto: "Visualização: Auto", compact: "Visualização: Compacta", comfortable: "Visualização: Ampla" };
+    btn.textContent = labels[mode] || labels.auto;
+  }
+}
+
+function initUIDensity() {
+  const saved = localStorage.getItem("escala_ui_density") || "auto";
+  applyUIDensity(saved);
+}
+
+function alternarDensidadeUI() {
+  const cur = localStorage.getItem("escala_ui_density") || "auto";
+  const next = cur === "auto" ? "compact" : cur === "compact" ? "comfortable" : "auto";
+  localStorage.setItem("escala_ui_density", next);
+  applyUIDensity(next);
+}
+
 /* ===================== TOASTS & MODAIS CUSTOMIZADOS ===================== */
 
 function showToast(message, type = "info") {
@@ -577,7 +604,7 @@ function renderOverview() {
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Turnos Ativos</div>
       <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${shifts.length} <span class="text-xs font-medium text-slate-500">turnos/dia</span></div>
-      <div class="text-xs text-slate-500 mt-1">Mínimo diário total: ${shifts.reduce((a, s) => a + (+s.min_staff || 0), 0)} posições</div>
+      <div class="text-xs text-slate-500 mt-1">Demanda diária: ${shifts.reduce((a, s) => a + (+s.min_staff || 0), 0)} frentistas/dia</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Feriados &amp; Ausências</div>
@@ -803,6 +830,39 @@ function goWizardStep(step) {
   }
 }
 
+function computeTeamCapacityAnalysis() {
+  const shiftStats = shifts.map((s) => {
+    const minStaff = Math.max(1, +s.min_staff || 1);
+    const fixedEmps = employees.filter((e) => e.fixed_shift === s.name);
+    const fixedCount = fixedEmps.length;
+    const fixedWomen = fixedEmps.filter((e) => e.gender === "F").length;
+    const recommendedForShift = Math.ceil((minStaff * 7) / 5);
+    return {
+      name: s.name,
+      minStaff,
+      fixedCount,
+      fixedWomen,
+      recommendedForShift,
+      preview: computeShiftPreview(s),
+    };
+  });
+
+  const totalDailyStaff = shiftStats.reduce((acc, s) => acc + s.minStaff, 0);
+  const recommendedTotal = shifts.length ? Math.max(1, Math.ceil((totalDailyStaff * 7) / 5)) : 0;
+  const variableCount = employees.filter((e) => !e.fixed_shift).length;
+  const fixedTotalCount = employees.length - variableCount;
+  const shortfallTotal = Math.max(0, recommendedTotal - employees.length);
+
+  return {
+    shiftStats,
+    totalDailyStaff,
+    recommendedTotal,
+    variableCount,
+    fixedTotalCount,
+    shortfallTotal,
+  };
+}
+
 function validateTeamSetup(checkRules = false) {
   const errors = [];
   const warnings = [];
@@ -837,91 +897,142 @@ function validateTeamSetup(checkRules = false) {
     }
   }
 
-  const ignoreFixed = checkRules ? document.getElementById("ignoreFixedShift")?.checked : false;
-  if (!ignoreFixed && seenShiftNames.size > 0) {
+  if (seenShiftNames.size > 0) {
     for (const emp of employees) {
       if (emp.fixed_shift && !seenShiftNames.has(emp.fixed_shift)) {
-        errors.push(`Frentista "${emp.name}" aponta para turno fixo inexistente ("${emp.fixed_shift}").`);
+        errors.push(`Frentista "${emp.name}" está em turno fixo inexistente ("${emp.fixed_shift}").`);
       }
     }
   }
 
+  const cap = computeTeamCapacityAnalysis();
   if (shifts.length && employees.length) {
-    const minRequired = shifts.reduce((acc, s) => acc + Math.max(1, +s.min_staff || 1), 0);
-    const recommended = Math.ceil((minRequired * 7) / 5);
-    if (employees.length < recommended) {
+    if (cap.shortfallTotal > 0) {
       warnings.push(
-        `Atenção à capacidade: o mínimo diário soma ${minRequired} posições; na escala 5x2 geralmente são necessários pelo menos ${recommended} frentistas disponíveis.`
+        `Equipe insuficiente para a escala 5x2: você tem ${employees.length} frentista(s) cadastrado(s), mas são necessários pelo menos ${cap.recommendedTotal} para cobrir ${cap.totalDailyStaff} frentistas trabalhando por dia (faltam ${cap.shortfallTotal}).`
       );
     }
-    if (!ignoreFixed) {
-      const rotCount = employees.filter((e) => !e.fixed_shift).length;
-      for (const s of shifts) {
-        const fixedCount = employees.filter((e) => e.fixed_shift === s.name).length;
-        if (fixedCount + rotCount < (+s.min_staff || 1)) {
+
+    for (const st of cap.shiftStats) {
+      const availableForShift = st.fixedCount + cap.variableCount;
+      if (availableForShift < st.minStaff) {
+        warnings.push(
+          `Turno "${st.name}": exige ${st.minStaff} frentista(s) por dia, mas só dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${cap.variableCount} em turno variável).`
+        );
+      } else if (availableForShift < st.recommendedForShift) {
+        warnings.push(
+          `Turno "${st.name}": precisa de ${st.minStaff} frentista(s)/dia (mínimo recomendado: ${st.recommendedForShift} cadastrados para cobrir folgas 5x2), mas hoje dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${cap.variableCount} variável(is)).`
+        );
+      } else if (st.minStaff >= 2 && cap.variableCount === 0 && st.fixedCount === st.recommendedForShift && st.fixedWomen > 0) {
+        const sunCapacity = (st.fixedCount - st.fixedWomen) * (2 / 3) + st.fixedWomen * 0.5;
+        if (sunCapacity < st.minStaff - 0.01) {
           warnings.push(
-            `Turno "${s.name}" exige ${s.min_staff}/dia, mas possui apenas ${fixedCount} fixo(s) e ${rotCount} em rodízio.`
+            `Turno "${st.name}" (rodízio de domingos): com ${st.fixedCount} fixos incluindo ${st.fixedWomen} mulher(es) (regra 1x1 nos domingos), pode faltar cobertura em algum domingo. Considere +1 frentista ou colocar alguém em turno variável.`
           );
         }
       }
     }
+
+    const hasNightLongShift = cap.shiftStats.some((st) => st.preview.valid && st.preview.nightMin > 0 && st.preview.compMin > 360.01);
+    const allow8hRev = checkRules ? document.getElementById("allow8hRevezamento")?.checked : false;
+    if (cap.variableCount > 0 && shifts.length >= 2 && hasNightLongShift && !allow8hRev) {
+      warnings.push(
+        `Turno variável com horário noturno: sem autorização em CCT (OJ 360 TST na Etapa 4), os ${cap.variableCount} frentista(s) em turno variável não poderão ser alocados em turnos noturnos acima de 6h.`
+      );
+    }
+
     if (checkRules) {
       const allow30 = document.getElementById("allow30Break")?.checked;
-      for (const s of shifts) {
-        const prev = computeShiftPreview(s);
-        if (prev.valid && prev.warnBreak && !allow30) {
+      for (const st of cap.shiftStats) {
+        if (st.preview.valid && st.preview.warnBreak && !allow30) {
           warnings.push(
-            `Turno "${s.name}" tem mais de 6h com intervalo menor que 60 min — ative "Permitir intervalo de 30 min (CCT / ACT)" na Etapa 4 ou aumente o intervalo.`
+            `Turno "${st.name}" tem mais de 6h com intervalo menor que 60 min — ative "Permitir intervalo de 30 min (CCT / ACT)" na Etapa 4 ou aumente o intervalo.`
           );
         }
       }
     }
   }
 
-  return { errors, warnings };
+  return { errors, warnings, capacity: cap };
 }
 
-function renderWizardTeamStatusBanner() {
-  const el = document.getElementById("wizTeamStatusBanner");
-  if (!el) return;
-  const { errors, warnings } = validateTeamSetup(false);
+function buildTeamStatusBannerHtml() {
+  const { errors, warnings, capacity: cap } = validateTeamSetup(false);
+  const shiftSummaryParts = cap.shiftStats.map((s) => `${esc(s.name)} (${s.minStaff}/dia)`);
+  const demandLine = cap.shiftStats.length
+    ? `Demanda diária: ${shiftSummaryParts.join(" + ")} = <strong>${cap.totalDailyStaff} frentista${cap.totalDailyStaff === 1 ? "" : "s"} trabalhando por dia</strong>.`
+    : "Nenhum turno cadastrado.";
+  const targetLine = cap.recommendedTotal
+    ? `Para manter ${cap.totalDailyStaff} frentista${cap.totalDailyStaff === 1 ? "" : "s"}/dia com 2 folgas semanais por pessoa (escala 5x2), são necessários pelo menos <strong>${cap.recommendedTotal} frentistas cadastrados</strong>.`
+    : "";
+
   if (!employees.length) {
-    el.innerHTML = `
-      <div class="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="space-y-0.5">
-          <div class="text-xs font-bold uppercase tracking-wider text-amber-900">Primeiro acesso deste posto</div>
-          <p class="text-xs sm:text-sm text-amber-950">Este posto ainda não tem frentistas cadastrados. Revise os turnos padrão ao lado e adicione sua equipe aqui para continuar.</p>
+    const createCount = cap.recommendedTotal || 6;
+    return `
+      <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="space-y-1 text-xs text-amber-950">
+          <div class="font-bold uppercase tracking-wider text-amber-900">Primeiro acesso deste posto</div>
+          <div>${demandLine}</div>
+          ${targetLine ? `<div>${targetLine}</div>` : ""}
+          <div class="text-amber-800">Crie a equipe inicial completa em 1 clique e depois edite os nomes, gêneros e turnos como preferir.</div>
         </div>
-        <button type="button" onclick="addEmployee()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer shrink-0">
-          + Adicionar Primeiro Frentista
-        </button>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onclick="criarEquipeInicialRecomendada()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer">
+            + Criar Equipe Inicial (${createCount} frentistas)
+          </button>
+          <button type="button" onclick="addEmployee()" class="bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg transition cursor-pointer">
+            + Apenas 1
+          </button>
+        </div>
       </div>
     `;
-    return;
   }
+
   if (errors.length) {
-    el.innerHTML = `
-      <div class="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800 space-y-1">
+    return `
+      <div class="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-900 space-y-1">
         <div class="font-bold">Corrija antes de avançar:</div>
         ${errors.map((e) => `<div>• ${esc(e)}</div>`).join("")}
       </div>
     `;
-    return;
   }
+
   if (warnings.length) {
-    el.innerHTML = `
-      <div class="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1">
-        <div class="font-bold">Cadastro preenchido (${shifts.length} turno(s) • ${employees.length} frentista(s)), com observações:</div>
-        ${warnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}
+    const completeBtn =
+      cap.shortfallTotal > 0
+        ? `<button type="button" onclick="completarEquipeRecomendada()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition cursor-pointer shrink-0">+ Completar até ${cap.recommendedTotal} frentistas</button>`
+        : "";
+    return `
+      <div class="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="space-y-0.5">
+            <div class="font-bold text-amber-900">Resumo de capacidade (${shifts.length} turno(s) • ${employees.length} frentista(s): ${cap.fixedTotalCount} fixo(s), ${cap.variableCount} variável(is))</div>
+            <div>${demandLine}</div>
+            ${targetLine ? `<div>${targetLine}</div>` : ""}
+          </div>
+          ${completeBtn}
+        </div>
+        <div class="pt-1.5 border-t border-amber-200/80 space-y-1 text-amber-900">
+          ${warnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}
+        </div>
       </div>
     `;
-    return;
   }
-  el.innerHTML = `
-    <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
-      <span><strong>Turnos e equipe prontos:</strong> ${shifts.length} turno(s) e ${employees.length} frentista(s) cadastrados.${teamDirty ? " Há alterações pendentes (serão salvas ao avançar)." : " Se nada mudou, avance direto para a Etapa 3."}</span>
+
+  return `
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs text-emerald-950 space-y-0.5">
+      <div class="font-bold text-emerald-900">Turnos e equipe prontos (${shifts.length} turno(s) • ${employees.length} frentista(s): ${cap.fixedTotalCount} fixo(s), ${cap.variableCount} variável(is))</div>
+      <div>${demandLine} Equipe suficiente para fechar a escala 5x2.${teamDirty ? " Há alterações pendentes (serão salvas ao avançar)." : ""}</div>
     </div>
   `;
+}
+
+function renderWizardTeamStatusBanner() {
+  const html = buildTeamStatusBannerHtml();
+  const wizEl = document.getElementById("wizTeamStatusBanner");
+  if (wizEl) wizEl.innerHTML = html;
+  const teamEl = document.getElementById("teamCapacityBanner");
+  if (teamEl) teamEl.innerHTML = html;
 }
 
 async function avancarDeTurnosEquipe() {
@@ -952,7 +1063,6 @@ function showWizardError(msg) {
 
 function syncRuleCardStyles() {
   const map = [
-    ["ignoreFixedShift", "card-ignoreFixedShift"],
     ["prevent24hOvertime", "card-prevent24hOvertime"],
     ["preferLunchBackup", "card-preferLunchBackup"],
     ["compensateHolidays", "card-compensateHolidays"],
@@ -1297,7 +1407,7 @@ function abrirSeletorAusenciaRapida() {
       <div class="space-y-3">
         <label class="block text-xs font-semibold text-slate-700">Selecione o frentista</label>
         <select id="quickAbsEmp" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600">
-          ${employees.map((e, idx) => `<option value="${idx}">${esc(e.name)} (${e.gender} • ${esc(e.fixed_shift || "Rodízio")})</option>`).join("")}
+          ${employees.map((e, idx) => `<option value="${idx}">${esc(e.name)} (${e.gender} • ${esc(e.fixed_shift || "Variável")})</option>`).join("")}
         </select>
       </div>
     `,
@@ -1322,6 +1432,8 @@ function renderWizardReview() {
   const absItems = getAbsencesOverlappingPeriod();
   const men = employees.filter((e) => e.gender === "M").length;
   const women = employees.filter((e) => e.gender === "F").length;
+  const fixedCnt = employees.filter((e) => !!e.fixed_shift).length;
+  const varCnt = employees.length - fixedCnt;
 
   document.getElementById("wizReviewSummary").innerHTML = `
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
@@ -1342,7 +1454,7 @@ function renderWizardReview() {
       </div>
       <div class="font-display text-base font-bold text-slate-900">${shifts.length} turno(s) • ${employees.length} frentistas</div>
       <div class="text-xs text-slate-600">${men}H (2x1) • ${women}M (1x1)</div>
-      <div class="text-xs text-slate-600">Modo: <strong>${document.getElementById("ignoreFixedShift").checked ? "Rodízio livre" : "Respeitando turno fixo"}</strong></div>
+      <div class="text-xs text-slate-600">Turnos: <strong>${fixedCnt} fixo(s)</strong> • <strong>${varCnt} variável(is)</strong></div>
     </div>
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
       <div class="flex items-center justify-between gap-2">
@@ -1398,7 +1510,7 @@ async function gerarEscala() {
         holidays: holidaysPayloadArray(),
         shifts,
         employees,
-        ignore_fixed_shift: document.getElementById("ignoreFixedShift").checked,
+        ignore_fixed_shift: false,
         prevent_24h_window_overtime: document.getElementById("prevent24hOvertime").checked,
         allow_30min_break_cct: document.getElementById("allow30Break").checked,
         allow_8h_revezamento_cct: document.getElementById("allow8hRevezamento").checked,
@@ -2056,15 +2168,15 @@ function updateTeamDirtyUI() {
   if (badge) badge.classList.toggle("hidden", !teamDirty);
   const men = employees.filter((e) => e.gender === "M").length;
   const women = employees.filter((e) => e.gender === "F").length;
+  const fixedCnt = employees.filter((e) => !!e.fixed_shift).length;
+  const varCnt = employees.length - fixedCnt;
   const stats = document.getElementById("teamStatsLine");
-  if (stats) stats.textContent = `${shifts.length} turno(s) • ${employees.length} frentista(s) (${men}H / ${women}M)`;
+  if (stats) stats.textContent = `${shifts.length} turno(s) • ${employees.length} frentista(s) (${men}H / ${women}M • ${fixedCnt} fixo, ${varCnt} variável)`;
   const wizShiftCnt = document.getElementById("wizShiftCount");
   if (wizShiftCnt) wizShiftCnt.textContent = shifts.length;
   const wizEmpCnt = document.getElementById("wizEmpCount");
   if (wizEmpCnt) wizEmpCnt.textContent = employees.length;
-  if (currentView === "wizard" && currentWizardStep === 2) {
-    renderWizardTeamStatusBanner();
-  }
+  renderWizardTeamStatusBanner();
 }
 
 function renameShift(idx, rawName) {
@@ -2113,8 +2225,20 @@ function removeShift(idx) {
   renderShifts();
   renderEmployees();
   if (affected > 0) {
-    showToast(`Turno "${removed.name}" removido. ${affected} frentista(s) passaram para Rodízio.`, "info");
+    showToast(`Turno "${removed.name}" removido. ${affected} frentista(s) passaram para Turno Variável.`, "info");
   }
+}
+
+function setEmployeeShiftMode(idx, mode) {
+  const emp = employees[idx];
+  if (!emp) return;
+  if (mode === "variable") {
+    emp.fixed_shift = null;
+  } else {
+    emp.fixed_shift = emp.fixed_shift && shifts.some((s) => s.name === emp.fixed_shift) ? emp.fixed_shift : shifts[0]?.name || null;
+  }
+  markTeamDirty();
+  renderEmployees();
 }
 
 function updateEmpConsecutive(idx, rawVal) {
@@ -2149,8 +2273,8 @@ function buildShiftCardsHtml() {
               <input type="number" min="0" class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${s.break_minutes}" onchange="updateShiftNumber(${idx}, 'break_minutes', this.value, 0)" />
             </div>
             <div class="col-span-2">
-              <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Mín.</label>
-              <input type="number" min="1" class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${s.min_staff}" onchange="updateShiftNumber(${idx}, 'min_staff', this.value, 1)" />
+              <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5" title="Quantidade mínima de frentistas trabalhando neste turno por dia">Mín./dia</label>
+              <input type="number" min="1" title="Frentistas trabalhando neste turno por dia" class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${s.min_staff}" onchange="updateShiftNumber(${idx}, 'min_staff', this.value, 1)" />
             </div>
           </div>
           <div class="flex items-center justify-between text-[11px]">
@@ -2197,10 +2321,20 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
           </select>
         </td>
         <td class="py-1.5 pr-2">
-          <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].fixed_shift = this.value || null; markTeamDirty();">
-            <option value="" ${!e.fixed_shift ? "selected" : ""}>Rodízio</option>
-            ${shifts.map((s) => `<option value="${esc(s.name)}" ${e.fixed_shift === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
-          </select>
+          <div class="flex items-center gap-1">
+            <select class="border border-slate-300 rounded-lg px-1.5 py-1 text-[11px] font-semibold ${e.fixed_shift ? "bg-teal-50 text-teal-900 border-teal-300" : "bg-amber-50 text-amber-900 border-amber-300"}"
+              onchange="setEmployeeShiftMode(${idx}, this.value)" title="Fixo: trabalha sempre no turno escolhido. Variável: pode alternar turnos respeitando CLT.">
+              <option value="fixed" ${e.fixed_shift ? "selected" : ""}>Fixo</option>
+              <option value="variable" ${!e.fixed_shift ? "selected" : ""}>Variável</option>
+            </select>
+            ${
+              e.fixed_shift
+                ? `<select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-[11px]" onchange="employees[${idx}].fixed_shift = this.value; markTeamDirty();">
+                    ${shifts.map((s) => `<option value="${esc(s.name)}" ${e.fixed_shift === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
+                  </select>`
+                : `<span class="text-[11px] text-slate-500 italic px-1">Qualquer</span>`
+            }
+          </div>
         </td>
         <td class="py-1.5 pr-2">
           <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].prev_sundays_streak=+this.value; markTeamDirty();">
@@ -2266,19 +2400,85 @@ function addShift() {
   renderEmployees();
 }
 
-function addEmployee() {
+function pickLeastCoveredShiftName() {
+  if (!shifts.length) return null;
+  let bestShift = shifts[0].name;
+  let bestScore = Infinity;
+  for (const s of shifts) {
+    const fixedCnt = employees.filter((e) => e.fixed_shift === s.name).length;
+    const target = Math.ceil((Math.max(1, +s.min_staff || 1) * 7) / 5);
+    const ratio = fixedCnt / target;
+    if (ratio < bestScore) {
+      bestScore = ratio;
+      bestShift = s.name;
+    }
+  }
+  return bestShift;
+}
+
+function addEmployee(preferredShift = undefined) {
   const n = employees.length + 1;
+  const shiftChoice = preferredShift !== undefined ? preferredShift : pickLeastCoveredShiftName();
   employees.push({
-    id: `E${Date.now()}_${n}`,
+    id: `E${Date.now()}_${n}_${Math.floor(Math.random() * 1000)}`,
     name: `Frentista ${n}`,
     gender: "M",
-    fixed_shift: shifts[0]?.name || null,
+    fixed_shift: shiftChoice,
     prev_sundays_streak: 0,
     prev_consecutive_days: 0,
     absences: [],
   });
   markTeamDirty();
   renderEmployees();
+}
+
+function criarEquipeInicialRecomendada() {
+  if (!shifts.length) {
+    shifts.push(
+      { name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2 },
+      { name: "Tarde", start_hhmm: "13:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2 }
+    );
+  }
+  const cap = computeTeamCapacityAnalysis();
+  const target = Math.max(1, cap.recommendedTotal);
+  const toAdd = Math.max(0, target - employees.length);
+  for (let i = 0; i < toAdd; i++) {
+    const n = employees.length + 1;
+    employees.push({
+      id: `E${Date.now()}_${n}_${i}`,
+      name: `Frentista ${n}`,
+      gender: "M",
+      fixed_shift: pickLeastCoveredShiftName(),
+      prev_sundays_streak: 0,
+      prev_consecutive_days: 0,
+      absences: [],
+    });
+  }
+  markTeamDirty();
+  renderShifts();
+  renderEmployees();
+  showToast(`Equipe inicial criada com ${employees.length} frentistas distribuídos nos ${shifts.length} turno(s).`, "success");
+}
+
+function completarEquipeRecomendada() {
+  const cap = computeTeamCapacityAnalysis();
+  const toAdd = cap.shortfallTotal;
+  if (toAdd <= 0) return;
+  for (let i = 0; i < toAdd; i++) {
+    const n = employees.length + 1;
+    employees.push({
+      id: `E${Date.now()}_${n}_${i}`,
+      name: `Frentista ${n}`,
+      gender: "M",
+      fixed_shift: pickLeastCoveredShiftName(),
+      prev_sundays_streak: 0,
+      prev_consecutive_days: 0,
+      absences: [],
+    });
+  }
+  markTeamDirty();
+  renderEmployees();
+  showToast(`${toAdd} frentista(s) adicionado(s) para atingir o mínimo recomendado da escala 5x2.`, "success");
 }
 
 async function salvarCadastroPosto() {
@@ -2724,4 +2924,5 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+initUIDensity();
 init();
