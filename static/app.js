@@ -292,6 +292,7 @@ function toggleMobileSidebar(open) {
 function navigateTo(view) {
   if ((view === "wizard" || view === "team") && !canEditCurrent()) view = "schedule";
   if (view === "admin" && !isAdminUser()) view = "overview";
+  closeCellEditPopover();
   currentView = view;
   toggleMobileSidebar(false);
 
@@ -486,6 +487,7 @@ async function trocarPosto() {
   manualDraftDays = null;
   manualPreviewResult = null;
   consistencyPanelOpen = false;
+  closeCellEditPopover();
   clearWizardError();
 
   const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
@@ -618,80 +620,174 @@ function renderOverview() {
     </div>
   `;
 
-  // Checklist guiado de setup + operação contínua
-  const hasManager = adminUsers.some((u) => u.role === "gerente" && (u.station_id === currentStationId || u.station_id === null));
-  const steps = [
-    {
-      done: true,
-      title: "1. Posto cadastrado",
-      desc: `${stObj.name}${stObj.code ? ` (${stObj.code})` : ""} configurado no sistema.`,
-      actionLabel: isAdminUser() ? "Gerenciar postos" : null,
-      action: () => navigateTo("admin"),
-    },
-    {
-      done: shifts.length > 0 && shifts.every((s) => computeShiftPreview(s).valid),
-      title: "2. Turnos de trabalho definidos",
-      desc: shifts.length ? `${shifts.length} turno(s) ativo(s): ${shifts.map((s) => `${s.name} (${s.start_hhmm}-${s.end_hhmm})`).join(", ")}.` : "Cadastre ao menos 1 turno com horários e mínimo de frentistas.",
-      actionLabel: canEditCurrent() ? "Ajustar turnos" : null,
-      action: () => navigateTo("team"),
-    },
-    {
-      done: employees.length >= Math.max(2, shifts.reduce((a, s) => a + (+s.min_staff || 0), 0)),
-      title: "3. Equipe de frentistas pronta",
-      desc: `${employees.length} frentista(s) cadastrado(s) (${menCount}H / ${womenCount}M).`,
-      actionLabel: canEditCurrent() ? "Gerenciar equipe" : null,
-      action: () => navigateTo("team"),
-    },
-  ];
+  const isSetupComplete = shifts.length > 0 && employees.length > 0 && stationHistory.length > 0;
+  const setupCard = document.getElementById("ovSetupCard");
+  const opCard = document.getElementById("ovOperationalCard");
+  const latestCons = latestScheduleRoster?.consistency;
 
-  if (isAdminUser()) {
+  if (setupCard) setupCard.classList.toggle("hidden", isSetupComplete);
+  if (opCard) opCard.classList.toggle("hidden", !isSetupComplete);
+
+  if (isSetupComplete && opCard && latest) {
+    const errC = latestCons?.error_count || 0;
+    const warnC = latestCons?.warning_count || 0;
+    const statusBadge =
+      errC > 0
+        ? `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-red-100 text-red-800 border border-red-200">${errC} inconsistência(s)</span>`
+        : warnC > 0
+          ? `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-200">${warnC} alerta(s)</span>`
+          : `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">Conforme CLT 5x2</span>`;
+
+    const absInPeriod = [];
+    const absTypeLabels = { ferias: "Férias", atestado: "Atestado", folga: "Folga Solic." };
+    for (const emp of employees) {
+      for (const a of emp.absences || []) {
+        if (a.start <= latest.end_date && a.end >= latest.start_date) {
+          absInPeriod.push({ empName: emp.name, ...a });
+        }
+      }
+    }
+
+    const recentRows = stationHistory.slice(0, 3).map((h) => {
+      const endISO = addDaysISO(h.start_date, h.num_days - 1);
+      return `
+        <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-xs">
+          <div>
+            <span class="font-bold text-slate-900">${formatBR(h.start_date)} a ${formatBR(endISO)}</span>
+            <span class="text-slate-500 ml-1.5">(${h.num_days}d • ${esc(h.created_by)})</span>
+          </div>
+          <button type="button" onclick="abrirEscalaSalva(${h.id}, true)" class="text-teal-700 hover:text-teal-900 font-semibold cursor-pointer shrink-0">Abrir &rarr;</button>
+        </div>
+      `;
+    });
+
+    opCard.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="font-display text-base font-bold text-slate-900">Operação da Escala Vigente</h3>
+          <p class="text-xs text-slate-500">Período atual: <strong>${formatBR(latest.start_date)} a ${formatBR(latest.end_date)}</strong> (${latest.num_days} dias)</p>
+        </div>
+        ${statusBadge}
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <button type="button" onclick="navigateTo('schedule')" class="flex flex-col items-start gap-1 p-3.5 rounded-xl border border-teal-200 bg-teal-50/60 hover:bg-teal-50 text-left transition cursor-pointer">
+          <span class="text-xs font-bold text-teal-900">Mural &amp; Edição Direta</span>
+          <span class="text-[11px] text-teal-800/80">Clique em qualquer turno na matriz para ajustar e validar CLT.</span>
+        </button>
+        ${
+          canEditCurrent()
+            ? `<button type="button" onclick="navigateTo('team')" class="flex flex-col items-start gap-1 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100 text-left transition cursor-pointer">
+                <span class="text-xs font-bold text-slate-900">Equipe &amp; Ausências</span>
+                <span class="text-[11px] text-slate-600">Gerenciar ${employees.length} frentista(s), férias e atestados.</span>
+              </button>`
+            : ""
+        }
+        <button type="button" onclick="navigateTo('history')" class="flex flex-col items-start gap-1 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100 text-left transition cursor-pointer">
+          <span class="text-xs font-bold text-slate-900">Histórico (${stationHistory.length})</span>
+          <span class="text-[11px] text-slate-600">Consultar, comparar ou reimprimir escalas anteriores.</span>
+        </button>
+      </div>
+
+      ${
+        absInPeriod.length
+          ? `<div class="space-y-1.5">
+              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Ausências na escala vigente (${absInPeriod.length})</div>
+              <div class="space-y-1.5">
+                ${absInPeriod
+                  .slice(0, 4)
+                  .map(
+                    (a) => `<div class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                      <span><strong>${esc(a.empName)}</strong> — ${absTypeLabels[a.type] || esc(a.type)}</span>
+                      <span class="text-[11px] text-amber-800">${formatBR(a.start)} a ${formatBR(a.end)}</span>
+                    </div>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
+
+      <div class="space-y-1.5 pt-1">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Escalas recentes</div>
+        <div class="space-y-1.5">${recentRows.join("")}</div>
+      </div>
+    `;
+  } else {
+    // Checklist guiado apenas durante a configuração inicial do posto
+    const hasManager = adminUsers.some((u) => u.role === "gerente" && (u.station_id === currentStationId || u.station_id === null));
+    const steps = [
+      {
+        done: true,
+        title: "1. Posto cadastrado",
+        desc: `${stObj.name}${stObj.code ? ` (${stObj.code})` : ""} configurado no sistema.`,
+        actionLabel: isAdminUser() ? "Gerenciar postos" : null,
+        action: () => navigateTo("admin"),
+      },
+      {
+        done: shifts.length > 0 && shifts.every((s) => computeShiftPreview(s).valid),
+        title: "2. Turnos de trabalho definidos",
+        desc: shifts.length ? `${shifts.length} turno(s) ativo(s): ${shifts.map((s) => `${s.name} (${s.start_hhmm}-${s.end_hhmm})`).join(", ")}.` : "Cadastre ao menos 1 turno com horários e mínimo de frentistas.",
+        actionLabel: canEditCurrent() ? "Ajustar turnos" : null,
+        action: () => navigateTo("team"),
+      },
+      {
+        done: employees.length >= Math.max(2, shifts.reduce((a, s) => a + (+s.min_staff || 0), 0)),
+        title: "3. Equipe de frentistas pronta",
+        desc: `${employees.length} frentista(s) cadastrado(s) (${menCount}H / ${womenCount}M).`,
+        actionLabel: canEditCurrent() ? "Gerenciar equipe" : null,
+        action: () => navigateTo("team"),
+      },
+    ];
+
+    if (isAdminUser()) {
+      steps.push({
+        done: hasManager,
+        title: "4. Acesso de gerente / equipe (opcional)",
+        desc: hasManager ? "Já existe gerente vinculado para operar este posto." : "Crie um usuário Gerente para delegar a geração mensal de escalas deste posto.",
+        actionLabel: "Postos & Usuários",
+        action: () => navigateTo("admin"),
+      });
+    }
+
     steps.push({
-      done: hasManager,
-      title: "4. Acesso de gerente / equipe (opcional)",
-      desc: hasManager ? "Já existe gerente vinculado para operar este posto." : "Crie um usuário Gerente para delegar a geração mensal de escalas deste posto.",
-      actionLabel: "Postos & Usuários",
-      action: () => navigateTo("admin"),
+      done: stationHistory.length > 0,
+      title: `${steps.length + 1}. Gerar e publicar a escala no mural`,
+      desc: latest ? `Escala vigente salva até ${formatBR(latest.end_date)}. Pronta para impressão e CSV.` : "Use o assistente de 5 etapas (incluindo turnos e equipe) para gerar sua primeira escala legal 5x2.",
+      actionLabel: canEditCurrent() ? (latest ? "Gerar próximo mês" : "Iniciar assistente") : "Ver mural",
+      action: () => (canEditCurrent() ? abrirWizardNovaEscala(latest ? "continue" : "fresh") : navigateTo("schedule")),
+    });
+
+    const doneCount = steps.filter((s) => s.done).length;
+    document.getElementById("ovProgressBadge").textContent = `${doneCount}/${steps.length} concluídas`;
+
+    const checklistEl = document.getElementById("ovChecklist");
+    checklistEl.innerHTML = steps
+      .map(
+        (st, idx) => `
+        <div class="flex items-start justify-between gap-3 p-3.5 rounded-xl border ${st.done ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200 bg-slate-50/60"}">
+          <div class="flex items-start gap-3">
+            <div class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${st.done ? "bg-emerald-600 text-white" : "bg-white border border-slate-300 text-slate-500 text-xs font-bold"}">
+              ${st.done ? `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>` : idx + 1}
+            </div>
+            <div>
+              <div class="text-sm font-bold text-slate-900">${esc(st.title)}</div>
+              <p class="text-xs text-slate-600 mt-0.5">${esc(st.desc)}</p>
+            </div>
+          </div>
+          ${st.actionLabel ? `<button type="button" data-step-idx="${idx}" class="ov-step-btn text-xs font-semibold text-teal-700 hover:text-teal-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg shrink-0 cursor-pointer">${esc(st.actionLabel)}</button>` : ""}
+        </div>
+      `
+      )
+      .join("");
+
+    checklistEl.querySelectorAll(".ov-step-btn").forEach((btn) => {
+      btn.onclick = () => steps[+btn.dataset.stepIdx].action();
     });
   }
 
-  steps.push({
-    done: stationHistory.length > 0,
-    title: `${steps.length + 1}. Gerar e publicar a escala no mural`,
-    desc: latest ? `Escala vigente salva até ${formatBR(latest.end_date)}. Pronta para impressão e CSV.` : "Use o assistente de 5 etapas (incluindo turnos e equipe) para gerar sua primeira escala legal 5x2.",
-    actionLabel: canEditCurrent() ? (latest ? "Gerar próximo mês" : "Iniciar assistente") : "Ver mural",
-    action: () => (canEditCurrent() ? abrirWizardNovaEscala(latest ? "continue" : "fresh") : navigateTo("schedule")),
-  });
-
-  const doneCount = steps.filter((s) => s.done).length;
-  document.getElementById("ovProgressBadge").textContent = `${doneCount}/${steps.length} concluídas`;
-
-  const checklistEl = document.getElementById("ovChecklist");
-  checklistEl.innerHTML = steps
-    .map(
-      (st, idx) => `
-      <div class="flex items-start justify-between gap-3 p-3.5 rounded-xl border ${st.done ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200 bg-slate-50/60"}">
-        <div class="flex items-start gap-3">
-          <div class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${st.done ? "bg-emerald-600 text-white" : "bg-white border border-slate-300 text-slate-500 text-xs font-bold"}">
-            ${st.done ? `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>` : idx + 1}
-          </div>
-          <div>
-            <div class="text-sm font-bold text-slate-900">${esc(st.title)}</div>
-            <p class="text-xs text-slate-600 mt-0.5">${esc(st.desc)}</p>
-          </div>
-        </div>
-        ${st.actionLabel ? `<button type="button" data-step-idx="${idx}" class="ov-step-btn text-xs font-semibold text-teal-700 hover:text-teal-900 bg-white border border-slate-200 px-3 py-1.5 rounded-lg shrink-0 cursor-pointer">${esc(st.actionLabel)}</button>` : ""}
-      </div>
-    `
-    )
-    .join("");
-
-  checklistEl.querySelectorAll(".ov-step-btn").forEach((btn) => {
-    btn.onclick = () => steps[+btn.dataset.stepIdx].action();
-  });
-
   // Card de Virada Consecutiva / Alerta de Consistência
   const nextCard = document.getElementById("ovNextCycleCard");
-  const latestCons = latestScheduleRoster?.consistency;
   const consistencyWarnHtml =
     latest && latestCons && latestCons.error_count > 0
       ? `
@@ -1654,6 +1750,7 @@ async function abrirEscalaSalva(id, switchToView = false) {
   manualEditMode = false;
   manualDraftDays = null;
   manualPreviewResult = null;
+  closeCellEditPopover();
   lastResult = await res.json();
   consistencyPanelOpen = (lastResult?.consistency?.error_count || 0) > 0;
   renderSchedulePicker();
@@ -1700,13 +1797,21 @@ function syncManualEditUI() {
   const bar = document.getElementById("manualEditBar");
   const btn = document.getElementById("btnToggleManualEdit");
   const badge = document.getElementById("manualEditChangesBadge");
+  const hint = document.getElementById("matrixEditHint");
+  const editable = canEditCurrent() && !!lastResult && !!activeScheduleId;
+
   if (bar) bar.classList.toggle("hidden", !manualEditMode);
+  if (hint) hint.classList.toggle("hidden", !editable);
   if (btn) {
-    btn.disabled = !lastResult || !activeScheduleId;
-    btn.textContent = manualEditMode ? "Sair da Edição Manual" : "Editar Manualmente";
-    btn.className = manualEditMode
-      ? "bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer"
-      : "bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer";
+    if (!canEditCurrent()) {
+      btn.classList.add("hidden");
+    } else {
+      btn.disabled = !lastResult || !activeScheduleId;
+      btn.textContent = manualEditMode ? "Cancelar Edição" : "Editar Escala";
+      btn.className = manualEditMode
+        ? "bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer"
+        : "bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer";
+    }
   }
   if (badge) {
     const n = countManualDiffs();
@@ -1714,25 +1819,111 @@ function syncManualEditUI() {
   }
 }
 
-function alternarEdicaoManual() {
-  if (!canEditCurrent() || !lastResult || !activeScheduleId) return;
-  if (manualEditMode) {
-    cancelarEdicaoManual();
-    return;
+function closeCellEditPopover() {
+  const pop = document.getElementById("cellEditPopover");
+  if (pop) {
+    pop.classList.add("hidden");
+    pop.innerHTML = "";
   }
+}
+
+function ensureManualEditStarted() {
+  if (manualEditMode && manualDraftDays && manualPreviewResult) return;
   manualEditMode = true;
   manualDraftDays = (lastResult.days || []).map((d) => ({
     date: d.date,
     assignments: { ...(d.assignments || {}) },
   }));
   manualPreviewResult = JSON.parse(JSON.stringify(lastResult));
+}
+
+function openCellEditPopover(ev, dayIdx, empId) {
+  ev.stopPropagation();
+  if (!canEditCurrent() || !lastResult || !activeScheduleId) return;
+  const data = getActiveDisplayResult();
+  const day = data?.days?.[dayIdx];
+  const emp = data?.employee_summary?.find((e) => e.id === empId);
+  if (!day || !emp) return;
+
+  const currentVal =
+    manualEditMode && manualDraftDays?.[dayIdx]
+      ? manualDraftDays[dayIdx].assignments[empId] || "FOLGA"
+      : day.assignments[empId] || "FOLGA";
+  const shiftCols = Object.keys(data.days[0]?.shift_counts || {});
+  const allOptions = getShiftOptionsForManualEdit(data);
+  const options = allOptions.includes(currentVal) ? allOptions : [currentVal, ...allOptions];
+
+  const pop = document.getElementById("cellEditPopover");
+  if (!pop) return;
+
+  pop.innerHTML = `
+    <div class="px-2 py-1.5 border-b border-slate-100 mb-1">
+      <div class="text-xs font-bold text-slate-900 truncate">${esc(emp.name)}</div>
+      <div class="text-[11px] text-slate-500">${esc(day.date_br)} (${esc(day.weekday)})</div>
+    </div>
+    <div class="space-y-1 max-h-64 overflow-y-auto thin-scroll">
+      ${options
+        .map((opt) => {
+          const isCur = opt === currentVal;
+          const badgeCls = getShiftBadgeClass(opt, shiftCols);
+          return `
+            <button type="button" data-opt="${esc(opt)}"
+              class="cell-pop-opt w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition cursor-pointer ${isCur ? "bg-slate-100 font-bold" : "hover:bg-slate-50 font-medium"}">
+              <span class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] ${badgeCls}">${esc(opt)}</span>
+              ${isCur ? `<span class="text-[10px] font-bold text-teal-700">Atual</span>` : ""}
+            </button>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+
+  pop.querySelectorAll(".cell-pop-opt").forEach((btn) => {
+    btn.onclick = () => applyDirectCellEdit(dayIdx, empId, btn.dataset.opt);
+  });
+
+  pop.classList.remove("hidden");
+  const rect = ev.currentTarget.getBoundingClientRect();
+  const popW = pop.offsetWidth || 208;
+  const popH = pop.offsetHeight || 240;
+  let left = rect.left;
+  if (left + popW > window.innerWidth - 12) left = Math.max(12, window.innerWidth - popW - 12);
+  let top = rect.bottom + 6;
+  if (top + popH > window.innerHeight - 12) top = Math.max(12, rect.top - popH - 6);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function applyDirectCellEdit(dayIdx, empId, newVal) {
+  closeCellEditPopover();
+  if (!canEditCurrent() || !lastResult || !activeScheduleId) return;
+  const currentVal =
+    manualEditMode && manualDraftDays?.[dayIdx]
+      ? manualDraftDays[dayIdx].assignments[empId] || "FOLGA"
+      : lastResult.days?.[dayIdx]?.assignments?.[empId] || "FOLGA";
+  if (newVal === currentVal) return;
+
+  ensureManualEditStarted();
+  onManualCellChange(dayIdx, empId, newVal);
+  renderScheduleMatrix();
+}
+
+function alternarEdicaoManual() {
+  closeCellEditPopover();
+  if (!canEditCurrent() || !lastResult || !activeScheduleId) return;
+  if (manualEditMode) {
+    cancelarEdicaoManual();
+    return;
+  }
+  ensureManualEditStarted();
   if (currentScheduleSubtab !== "matrix") switchScheduleSubtab("matrix");
   syncManualEditUI();
   renderResult(manualPreviewResult, true);
-  showToast("Modo de edição manual ativado. Altere qualquer célula e revise a consistência.", "info");
+  showToast("Clique em qualquer turno ou folga na tabela para alterar. Salve ao concluir.", "info");
 }
 
 function cancelarEdicaoManual() {
+  closeCellEditPopover();
   if (manualValidateTimer) {
     clearTimeout(manualValidateTimer);
     manualValidateTimer = null;
@@ -1746,9 +1937,15 @@ function cancelarEdicaoManual() {
 
 function onManualCellChange(dayIdx, empId, newVal) {
   if (!manualEditMode || !manualDraftDays || !manualDraftDays[dayIdx]) return;
+  const prevVal = manualDraftDays[dayIdx].assignments[empId];
   manualDraftDays[dayIdx].assignments[empId] = newVal;
   if (manualPreviewResult?.days?.[dayIdx]) {
     manualPreviewResult.days[dayIdx].assignments[empId] = newVal;
+    const sc = manualPreviewResult.days[dayIdx].shift_counts;
+    if (sc) {
+      if (prevVal && Object.prototype.hasOwnProperty.call(sc, prevVal)) sc[prevVal] = Math.max(0, (sc[prevVal] || 0) - 1);
+      if (newVal && Object.prototype.hasOwnProperty.call(sc, newVal)) sc[newVal] = (sc[newVal] || 0) + 1;
+    }
   }
   syncManualEditUI();
   if (manualValidateTimer) clearTimeout(manualValidateTimer);
@@ -2075,7 +2272,6 @@ function renderScheduleMatrix() {
   const selectedEmpId = document.getElementById("employeeFilter").value;
   const empCols = selectedEmpId ? data.employee_summary.filter((e) => e.id === selectedEmpId) : data.employee_summary;
   const shiftCols = Object.keys(data.days[0]?.shift_counts || {});
-  const manualOptions = manualEditMode ? getShiftOptionsForManualEdit(data) : [];
 
   // Index issues by cell (date|empId) and by shift count cell (date|shift)
   const cellIssueMap = new Map();
@@ -2124,18 +2320,20 @@ function renderScheduleMatrix() {
       const isEdited = manualEditMode && origVal !== undefined && origVal !== val;
       const issueTitle = cellIssues.map((i) => i.message).join(" | ") || (isRemovedWork ? `${emp.name} foi excluído do cadastro do posto.` : "");
 
-      if (manualEditMode) {
-        const ring = hasErr || isRemovedWork ? "ring-2 ring-red-500" : isEdited ? "ring-2 ring-amber-400" : hasWarn ? "ring-2 ring-amber-300" : "";
-        const opts = manualOptions.includes(val) ? manualOptions : [val, ...manualOptions];
-        html += `<td class="p-1">
-          <select title="${esc(issueTitle)}" onchange="onManualCellChange(${dIdx}, '${esc(emp.id)}', this.value)"
-            class="px-1.5 py-1 rounded-md font-semibold text-[11px] cursor-pointer outline-none ${badge} ${ring}">
-            ${opts.map((opt) => `<option value="${esc(opt)}" ${opt === val ? "selected" : ""}>${esc(opt)}</option>`).join("")}
-          </select>
-        </td>`;
+      const canDirectEdit = canEditCurrent() && !!activeScheduleId;
+      const ring = hasErr || isRemovedWork
+        ? "ring-2 ring-red-500"
+        : isEdited
+          ? "ring-2 ring-amber-400"
+          : hasWarn
+            ? "ring-2 ring-amber-300"
+            : "";
+      const cellTitle = issueTitle || (canDirectEdit ? "Clique para alterar o turno ou folga" : "");
+
+      if (canDirectEdit) {
+        html += `<td class="p-1.5"><button type="button" onclick="openCellEditPopover(event, ${dIdx}, '${esc(emp.id)}')" title="${esc(cellTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:ring-2 hover:ring-teal-500/70 transition ${badge} ${ring}">${esc(val)}</button></td>`;
       } else {
-        const ring = hasErr || isRemovedWork ? "ring-2 ring-red-500" : hasWarn ? "ring-2 ring-amber-400" : "";
-        html += `<td class="p-1.5"><span title="${esc(issueTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap ${badge} ${ring}">${esc(val)}</span></td>`;
+        html += `<td class="p-1.5"><span title="${esc(cellTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap ${badge} ${ring}">${esc(val)}</span></td>`;
       }
     }
 
@@ -3071,9 +3269,13 @@ function confirmarExcluirUsuario(id) {
   });
 }
 
-// Fechar modais com ESC
+// Fechar modais e popover com ESC ou clique fora
+document.addEventListener("click", () => {
+  closeCellEditPopover();
+});
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    closeCellEditPopover();
     closeGenericModal();
     if (!document.getElementById("absenceModal").classList.contains("hidden")) {
       fecharModalAusencias();
