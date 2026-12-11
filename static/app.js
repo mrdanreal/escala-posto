@@ -290,13 +290,13 @@ function toggleMobileSidebar(open) {
 }
 
 function navigateTo(view) {
-  if ((view === "wizard" || view === "team") && !canEditCurrent()) view = "schedule";
+  if ((view === "wizard" || view === "team" || view === "absences") && !canEditCurrent()) view = "schedule";
   if (view === "admin" && !isAdminUser()) view = "overview";
   closeCellEditPopover();
   currentView = view;
   toggleMobileSidebar(false);
 
-  const views = ["overview", "wizard", "schedule", "team", "history", "admin"];
+  const views = ["overview", "wizard", "schedule", "absences", "team", "history", "admin"];
   for (const v of views) {
     const el = document.getElementById(`view-${v}`);
     if (el) el.classList.toggle("hidden", v !== view);
@@ -312,7 +312,8 @@ function navigateTo(view) {
     overview: ["Início & Fluxo", `Resumo operacional e próximos passos • ${stName}`],
     wizard: ["Nova Escala", `Assistente passo a passo CLT 5x2 • ${stName}`],
     schedule: ["Escala & Mural", `Visualização, auditoria legal, impressão e CSV • ${stName}`],
-    team: ["Equipe & Turnos", `Cadastro de turnos, frentistas e ausências • ${stName}`],
+    absences: ["Férias & Atestados", `Férias parceláveis futuras e atestados na escala vigente • ${stName}`],
+    team: ["Equipe & Turnos", `Cadastro estrutural de turnos e frentistas • ${stName}`],
     history: ["Histórico de Escalas", `Escalas salvas e viradas consecutivas • ${stName}`],
     admin: ["Postos & Usuários", "Administração da rede multi-posto e perfis de acesso"],
   };
@@ -333,6 +334,7 @@ function navigateTo(view) {
   }
 
   if (view === "overview") renderOverview();
+  if (view === "absences") renderAbsencesView();
   if (view === "history") renderHistoryTable();
   if (view === "team") {
     renderShifts();
@@ -364,9 +366,11 @@ async function init() {
   const canEdit = canEditCurrent();
   const isAdmin = isAdminUser();
   document.getElementById("nav-wizard").classList.toggle("hidden", !canEdit);
+  document.getElementById("nav-absences")?.classList.toggle("hidden", !canEdit);
   document.getElementById("nav-team").classList.toggle("hidden", !canEdit);
   document.getElementById("navAdminSection").classList.toggle("hidden", !isAdmin);
   document.getElementById("btnNextFromSchedule").classList.toggle("hidden", !canEdit);
+  document.getElementById("btnQuickMedicalLeave")?.classList.toggle("hidden", !canEdit);
   document.getElementById("btnToggleManualEdit").classList.toggle("hidden", !canEdit);
   document.getElementById("btnNewFromHistory").classList.toggle("hidden", !canEdit);
   const ovManageBtn = document.getElementById("ovManageTeamBtn");
@@ -677,9 +681,9 @@ function renderOverview() {
         </button>
         ${
           canEditCurrent()
-            ? `<button type="button" onclick="navigateTo('team')" class="flex flex-col items-start gap-1 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100 text-left transition cursor-pointer">
-                <span class="text-xs font-bold text-slate-900">Equipe &amp; Ausências</span>
-                <span class="text-[11px] text-slate-600">Gerenciar ${employees.length} frentista(s), férias e atestados.</span>
+            ? `<button type="button" onclick="navigateTo('absences')" class="flex flex-col items-start gap-1 p-3.5 rounded-xl border border-amber-200 bg-amber-50/50 hover:bg-amber-50 text-left transition cursor-pointer">
+                <span class="text-xs font-bold text-slate-900">Férias &amp; Atestados</span>
+                <span class="text-[11px] text-slate-600">Programar férias parceladas futuras ou lançar atestado na escala vigente.</span>
               </button>`
             : ""
         }
@@ -1796,12 +1800,21 @@ function countManualDiffs() {
 function syncManualEditUI() {
   const bar = document.getElementById("manualEditBar");
   const btn = document.getElementById("btnToggleManualEdit");
+  const medBtn = document.getElementById("btnQuickMedicalLeave");
   const badge = document.getElementById("manualEditChangesBadge");
   const hint = document.getElementById("matrixEditHint");
   const editable = canEditCurrent() && !!lastResult && !!activeScheduleId;
 
   if (bar) bar.classList.toggle("hidden", !manualEditMode);
   if (hint) hint.classList.toggle("hidden", !editable);
+  if (medBtn) {
+    if (!canEditCurrent()) {
+      medBtn.classList.add("hidden");
+    } else {
+      medBtn.classList.remove("hidden");
+      medBtn.disabled = !lastResult || !activeScheduleId;
+    }
+  }
   if (btn) {
     if (!canEditCurrent()) {
       btn.classList.add("hidden");
@@ -2644,8 +2657,8 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
       const absCount = (e.absences || []).length;
       const absCell = includeAbsencesCol
         ? `<td class="py-1.5 pr-2">
-            <button type="button" onclick="abrirModalAusencias(${idx})" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
-              Ausências (${absCount})
+            <button type="button" onclick="abrirFeriasParaFrentista('${esc(e.id)}')" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
+              Férias / Atest. (${absCount})
             </button>
           </td>`
         : "";
@@ -2910,9 +2923,11 @@ function renderModalAusencias() {
         .join("");
 }
 
-function adicionarAusencia() {
+async function adicionarAusencia() {
   const start = document.getElementById("absStart").value;
   const end = document.getElementById("absEnd").value || start;
+  const type = document.getElementById("absType").value;
+  const note = document.getElementById("absNote").value.trim();
   if (!start) {
     showToast("Informe a data inicial da ausência.", "warning");
     return;
@@ -2922,16 +2937,589 @@ function adicionarAusencia() {
     return;
   }
   const emp = employees[editingAbsenceEmpIdx];
+  if (!emp) return;
+
+  if (currentStationId && emp.id && !teamDirty) {
+    const res = await fetch(`/api/stations/${currentStationId}/absences`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        employee_id: emp.id,
+        start,
+        end,
+        type,
+        note,
+        apply_to_schedules: type === "atestado",
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Não foi possível salvar a ausência (regra CLT).", "error", 5500);
+      return;
+    }
+    await refreshStationConfigKeepView();
+    renderModalAusencias();
+    renderWizardAbsences();
+    if (data.clt_warnings?.length) {
+      showToast(`Salvo com alerta CLT: ${data.clt_warnings[0]}`, "warning", 5500);
+    } else {
+      showToast("Ausência registrada e salva no posto.", "success");
+    }
+    return;
+  }
+
+  if (type === "ferias" && diffCalendarDaysISO(start, end) < 5) {
+    showToast("Pela CLT (Art. 134 §1º), nenhuma parcela de férias pode ter menos de 5 dias corridos.", "error", 5500);
+    return;
+  }
   emp.absences = emp.absences || [];
-  emp.absences.push({
-    start,
-    end,
-    type: document.getElementById("absType").value,
-    note: document.getElementById("absNote").value.trim(),
-  });
+  emp.absences.push({ start, end, type, note });
   markTeamDirty();
   renderModalAusencias();
   showToast("Ausência adicionada. Lembre-se de salvar a equipe ou gerar a escala.", "info");
+}
+
+/* ===================== VIEW: FÉRIAS & ATESTADOS ===================== */
+
+let currentAbsencesTab = "vacations";
+
+function diffCalendarDaysISO(startIso, endIso) {
+  if (!startIso || !endIso) return 0;
+  const a = new Date(`${startIso}T12:00:00`);
+  const b = new Date(`${endIso}T12:00:00`);
+  return Math.round((b - a) / 86400000) + 1;
+}
+
+async function refreshStationConfigKeepView() {
+  if (!currentStationId) return;
+  const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
+  if (!res.ok) return;
+  const data = await res.json();
+  shifts = data.shifts || [];
+  employees = (data.employees || []).map((e) => ({ ...e, absences: e.absences || [] }));
+  stationHistory = data.history || [];
+  latestScheduleRoster = data.latest_schedule_roster || null;
+  teamDirty = false;
+  updateTeamDirtyUI();
+  renderEmployees();
+  renderOverview();
+  if (activeScheduleId) {
+    await abrirEscalaSalva(activeScheduleId, false);
+  }
+}
+
+function switchAbsencesTab(tab) {
+  currentAbsencesTab = tab === "medical" ? "medical" : "vacations";
+  const isVac = currentAbsencesTab === "vacations";
+  const vacTab = document.getElementById("absTab-vacations");
+  const medTab = document.getElementById("absTab-medical");
+  const vacPanel = document.getElementById("absPanel-vacations");
+  const medPanel = document.getElementById("absPanel-medical");
+
+  if (vacTab) {
+    vacTab.className = isVac
+      ? "px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer"
+      : "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer";
+  }
+  if (medTab) {
+    medTab.className = !isVac
+      ? "px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer"
+      : "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer";
+  }
+  if (vacPanel) vacPanel.classList.toggle("hidden", !isVac);
+  if (medPanel) medPanel.classList.toggle("hidden", isVac);
+  renderAbsencesView();
+}
+
+function abrirFeriasParaFrentista(empId) {
+  currentAbsencesTab = "vacations";
+  navigateTo("absences");
+  const sel = document.getElementById("vacEmpSelect");
+  const flt = document.getElementById("vacFilterEmp");
+  if (sel && employees.some((e) => e.id === empId)) sel.value = empId;
+  if (flt && employees.some((e) => e.id === empId)) flt.value = empId;
+  renderAbsencesView();
+}
+
+function findHolidayProximityForVacation(startIso) {
+  if (!startIso) return null;
+  for (const [hIso, hName] of selectedHolidays.entries()) {
+    const diff = diffCalendarDaysISO(startIso, hIso) - 1;
+    if (diff >= 0 && diff <= 2) {
+      return { date: hIso, name: hName || "Feriado cadastrado", diff };
+    }
+  }
+  return null;
+}
+
+function findOverlappingSchedules(startIso, endIso) {
+  if (!startIso || !endIso) return [];
+  return stationHistory.filter((h) => {
+    const hEnd = addDaysISO(h.start_date, h.num_days - 1);
+    return h.start_date <= endIso && hEnd >= startIso;
+  });
+}
+
+function updateVacDurationPreview() {
+  const start = document.getElementById("vacStart")?.value || "";
+  const end = document.getElementById("vacEnd")?.value || start;
+  const type = document.getElementById("vacType")?.value || "ferias";
+  const empId = document.getElementById("vacEmpSelect")?.value || "";
+  const hintEl = document.getElementById("vacDurationHint");
+  const overlapEl = document.getElementById("vacOverlapAlert");
+  if (!hintEl) return;
+
+  if (!start || !end) {
+    hintEl.innerHTML = "";
+    if (overlapEl) overlapEl.innerHTML = "";
+    return;
+  }
+  if (end < start) {
+    hintEl.innerHTML = `<span class="text-red-700 font-semibold">Data final deve ser maior ou igual à data inicial.</span>`;
+    return;
+  }
+
+  const days = diffCalendarDaysISO(start, end);
+  const msgs = [];
+
+  if (type === "ferias") {
+    if (days < 5) {
+      msgs.push(`<span class="text-red-700 font-semibold">CLT Art. 134 §1º: parcela de ${days} dia(s) inválida (mínimo 5 dias corridos).</span>`);
+    } else {
+      msgs.push(`<span class="text-teal-800 font-semibold">${days} dias corridos de férias</span>`);
+    }
+    const holHit = findHolidayProximityForVacation(start);
+    if (holHit) {
+      msgs.push(`<span class="text-red-700 font-semibold">CLT Art. 134 §3º: vedado iniciar férias nos 2 dias anteriores a feriado (${esc(holHit.name)} em ${formatBR(holHit.date)}).</span>`);
+    }
+    const emp = employees.find((e) => e.id === empId);
+    if (emp) {
+      const yr = start.slice(0, 4);
+      const existing = (emp.absences || []).filter((a) => a.type === "ferias" && String(a.start || "").startsWith(yr));
+      const newCount = existing.length + 1;
+      const allDurs = [...existing.map((a) => diffCalendarDaysISO(a.start, a.end || a.start)), days];
+      const totalD = allDurs.reduce((s, d) => s + d, 0);
+      if (newCount > 3) {
+        msgs.push(`<span class="text-amber-800 font-semibold">Atenção CLT Art. 134 §1º: esta seria a ${newCount}ª parcela em ${yr} (limite legal: 3 parcelas).</span>`);
+      } else if (newCount >= 2 && !allDurs.some((d) => d >= 14)) {
+        msgs.push(`<span class="text-amber-800 font-semibold">Atenção CLT Art. 134 §1º: ao parcelar, ao menos uma parcela deve ter &ge; 14 dias corridos.</span>`);
+      }
+      if (totalD > 30) {
+        msgs.push(`<span class="text-amber-800 font-semibold">Total no ano chegaria a ${totalD} dias (acima de 30 dias — Art. 130 CLT).</span>`);
+      }
+    }
+  } else {
+    msgs.push(`<span class="text-slate-700 font-semibold">${days} dia(s) de folga solicitada</span>`);
+  }
+
+  hintEl.innerHTML = msgs.join("<br />");
+
+  if (overlapEl) {
+    const overlapping = findOverlappingSchedules(start, end);
+    if (overlapping.length) {
+      const h = overlapping[0];
+      const hEnd = addDaysISO(h.start_date, h.num_days - 1);
+      overlapEl.innerHTML = `
+        <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <strong>Atenção:</strong> o período selecionado (${formatBR(start)} a ${formatBR(end)}) coincide com a escala já salva de <strong>${formatBR(h.start_date)} a ${formatBR(hEnd)}</strong>.
+            <div class="text-[11px] text-amber-800 mt-0.5">Marque abaixo se deseja também atualizar a escala vigente (caso contrário, o auditor CLT sinalizará conflito até ajustar).</div>
+          </div>
+          <label class="inline-flex items-center gap-2 shrink-0 font-semibold cursor-pointer bg-white px-3 py-1.5 rounded-lg border border-amber-300">
+            <input id="vacApplyOverlap" type="checkbox" checked class="accent-amber-600" />
+            Aplicar na escala salva
+          </label>
+        </div>
+      `;
+    } else {
+      overlapEl.innerHTML = "";
+    }
+  }
+}
+
+function renderAbsencesView() {
+  const vacEmpSel = document.getElementById("vacEmpSelect");
+  const vacFilter = document.getElementById("vacFilterEmp");
+  const medEmpSel = document.getElementById("medEmpSelect");
+  if (!vacEmpSel || !medEmpSel) return;
+
+  const prevVacEmp = vacEmpSel.value;
+  const prevFilter = vacFilter ? vacFilter.value : "";
+  const prevMedEmp = medEmpSel.value;
+
+  const empOptions = employees
+    .map((e) => `<option value="${esc(e.id)}">${esc(e.name)} (${e.gender} • ${esc(e.fixed_shift || "Variável")})</option>`)
+    .join("");
+  vacEmpSel.innerHTML = empOptions || `<option value="">Nenhum frentista cadastrado</option>`;
+  medEmpSel.innerHTML = empOptions || `<option value="">Nenhum frentista cadastrado</option>`;
+  if (vacFilter) {
+    vacFilter.innerHTML = `<option value="">Todos os frentistas</option>${employees.map((e) => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join("")}`;
+    if (prevFilter && employees.some((e) => e.id === prevFilter)) vacFilter.value = prevFilter;
+  }
+  if (prevVacEmp && employees.some((e) => e.id === prevVacEmp)) vacEmpSel.value = prevVacEmp;
+  if (prevMedEmp && employees.some((e) => e.id === prevMedEmp)) medEmpSel.value = prevMedEmp;
+
+  const latest = getLatestScheduleMeta();
+  const vacStartEl = document.getElementById("vacStart");
+  const vacEndEl = document.getElementById("vacEnd");
+  if (vacStartEl && !vacStartEl.value) {
+    const defStart = latest ? latest.next_start_date : (document.getElementById("startDate")?.value || toISODateLocal(new Date()));
+    vacStartEl.value = defStart;
+    if (vacEndEl && !vacEndEl.value) vacEndEl.value = addDaysISO(defStart, 14);
+  }
+  const medStartEl = document.getElementById("medStart");
+  const medEndEl = document.getElementById("medEnd");
+  if (medStartEl && !medStartEl.value) {
+    const todayIso = toISODateLocal(new Date());
+    const defMed = latest && (todayIso < latest.start_date || todayIso > latest.end_date) ? latest.start_date : todayIso;
+    medStartEl.value = defMed;
+    if (medEndEl && !medEndEl.value) medEndEl.value = defMed;
+  }
+
+  vacEmpSel.onchange = updateVacDurationPreview;
+  updateVacDurationPreview();
+  renderVacationSummaryAndList();
+  renderMedicalHistoryList();
+}
+
+function renderVacationSummaryAndList() {
+  const sumEl = document.getElementById("vacEmployeeSummary");
+  const listEl = document.getElementById("vacScheduleList");
+  const filterEmp = document.getElementById("vacFilterEmp")?.value || "";
+  if (!sumEl || !listEl) return;
+
+  if (!employees.length) {
+    sumEl.innerHTML = `<div class="text-slate-400 text-center py-3">Nenhum frentista cadastrado.</div>`;
+    listEl.innerHTML = `<div class="text-slate-400 text-center py-8">Cadastre a equipe primeiro em Equipe &amp; Turnos.</div>`;
+    return;
+  }
+
+  sumEl.innerHTML = employees
+    .map((e) => {
+      const vacs = (e.absences || []).filter((a) => a.type === "ferias");
+      const totalDays = vacs.reduce((acc, a) => acc + diffCalendarDaysISO(a.start, a.end || a.start), 0);
+      const count = vacs.length;
+      const has14 = vacs.some((a) => diffCalendarDaysISO(a.start, a.end || a.start) >= 14);
+      const statusPill =
+        count === 0
+          ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">Sem férias</span>`
+          : count > 3 || totalDays > 30 || (count >= 2 && !has14)
+            ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold">${count} parc. • ${totalDays}d (revisar CLT)</span>`
+            : `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">${count} parc. • ${totalDays}/30d</span>`;
+      return `
+        <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80">
+          <span class="font-medium text-slate-800 truncate">${esc(e.name)}</span>
+          ${statusPill}
+        </div>
+      `;
+    })
+    .join("");
+
+  const items = [];
+  for (const e of employees) {
+    if (filterEmp && e.id !== filterEmp) continue;
+    for (const a of e.absences || []) {
+      if (a.type === "ferias" || a.type === "folga") {
+        items.push({ empId: e.id, empName: e.name, ...a, end: a.end || a.start });
+      }
+    }
+  }
+  items.sort((a, b) => a.start.localeCompare(b.start));
+
+  if (!items.length) {
+    listEl.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">Nenhuma férias ou folga futura programada${filterEmp ? " para este frentista" : ""}.<br /><span class="text-[11px] text-slate-400">Use o formulário ao lado para agendar férias (inclusive parceladas em até 3 períodos CLT).</span></div>`;
+    return;
+  }
+
+  const latest = getLatestScheduleMeta();
+  listEl.innerHTML = items
+    .map((it) => {
+      const days = diffCalendarDaysISO(it.start, it.end);
+      const isFerias = it.type === "ferias";
+      const badge = isFerias
+        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">FÉRIAS (${days}d)</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">FOLGA SOLIC. (${days}d)</span>`;
+      const timingTag =
+        latest && it.end < latest.start_date
+          ? `<span class="text-[10px] text-slate-400">Passado</span>`
+          : latest && it.start <= latest.end_date && it.end >= latest.start_date
+            ? `<span class="text-[10px] font-semibold text-amber-700">Escala vigente</span>`
+            : `<span class="text-[10px] font-semibold text-teal-700">Próxima(s) escala(s)</span>`;
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-50">
+          <div class="space-y-0.5 min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <strong class="text-slate-900">${esc(it.empName)}</strong>
+              ${badge}
+              ${timingTag}
+            </div>
+            <div class="text-slate-600">${formatBR(it.start)} a ${formatBR(it.end)} ${it.note ? `• <span class="text-slate-500">${esc(it.note)}</span>` : ""}</div>
+          </div>
+          <button type="button" onclick="removerAusenciaPersistida('${esc(it.empId)}','${esc(it.start)}','${esc(it.end)}','${esc(it.type)}','${esc(it.empName)}')"
+            class="text-xs font-semibold text-red-600 hover:text-red-800 px-2.5 py-1 rounded-lg hover:bg-red-50 cursor-pointer shrink-0">
+            Remover
+          </button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderMedicalHistoryList() {
+  const listEl = document.getElementById("medHistoryList");
+  if (!listEl) return;
+
+  const items = [];
+  for (const e of employees) {
+    for (const a of e.absences || []) {
+      if (a.type === "atestado") {
+        items.push({ empId: e.id, empName: e.name, ...a, end: a.end || a.start });
+      }
+    }
+  }
+  items.sort((a, b) => b.start.localeCompare(a.start));
+
+  if (!items.length) {
+    listEl.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">Nenhum atestado médico registrado neste posto ainda.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = items
+    .map((it) => {
+      const days = diffCalendarDaysISO(it.start, it.end);
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-red-200/80 bg-red-50/40">
+          <div class="space-y-0.5 min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <strong class="text-slate-900">${esc(it.empName)}</strong>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800">ATESTADO (${days}d)</span>
+            </div>
+            <div class="text-slate-600">${formatBR(it.start)} a ${formatBR(it.end)} ${it.note ? `• <span class="text-slate-500">${esc(it.note)}</span>` : ""}</div>
+          </div>
+          <button type="button" onclick="removerAusenciaPersistida('${esc(it.empId)}','${esc(it.start)}','${esc(it.end)}','atestado','${esc(it.empName)}')"
+            class="text-xs font-semibold text-red-600 hover:text-red-800 px-2.5 py-1 rounded-lg hover:bg-red-100/70 cursor-pointer shrink-0">
+            Remover
+          </button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function salvarFeriasOuFolga() {
+  const empId = document.getElementById("vacEmpSelect")?.value;
+  const type = document.getElementById("vacType")?.value || "ferias";
+  const start = document.getElementById("vacStart")?.value;
+  const end = document.getElementById("vacEnd")?.value || start;
+  const note = (document.getElementById("vacNote")?.value || "").trim();
+  const applyOverlap = !!document.getElementById("vacApplyOverlap")?.checked;
+
+  if (!empId) {
+    showToast("Selecione um frentista.", "warning");
+    return;
+  }
+  if (!start || !end || end < start) {
+    showToast("Informe um período válido (data final >= inicial).", "warning");
+    return;
+  }
+
+  const res = await fetch(`/api/stations/${currentStationId}/absences`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      employee_id: empId,
+      start,
+      end,
+      type,
+      note,
+      apply_to_schedules: applyOverlap,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || "Não foi possível salvar programação (verifique regras CLT).", "error", 6000);
+    return;
+  }
+
+  document.getElementById("vacNote").value = "";
+  await refreshStationConfigKeepView();
+  renderAbsencesView();
+
+  if (data.clt_warnings?.length) {
+    showToast(`Programação salva com alerta CLT: ${data.clt_warnings[0]}`, "warning", 6000);
+  } else {
+    showToast(`${type === "ferias" ? "Férias programadas" : "Folga solicitada salva"} com sucesso.`, "success");
+  }
+}
+
+async function lancarAtestadoMedico() {
+  const empId = document.getElementById("medEmpSelect")?.value;
+  const start = document.getElementById("medStart")?.value;
+  const end = document.getElementById("medEnd")?.value || start;
+  const note = (document.getElementById("medNote")?.value || "").trim();
+  const applyToSchedules = !!document.getElementById("medApplyToSchedule")?.checked;
+
+  if (!empId) {
+    showToast("Selecione o frentista.", "warning");
+    return;
+  }
+  if (!start || !end || end < start) {
+    showToast("Informe um período válido para o atestado.", "warning");
+    return;
+  }
+
+  const res = await fetch(`/api/stations/${currentStationId}/absences`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      employee_id: empId,
+      start,
+      end,
+      type: "atestado",
+      note,
+      apply_to_schedules: applyToSchedules,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || "Erro ao registrar atestado.", "error");
+    return;
+  }
+
+  document.getElementById("medNote").value = "";
+  await refreshStationConfigKeepView();
+  renderAbsencesView();
+
+  const bannerEl = document.getElementById("medLastActionBanner");
+  const updated = data.updated_schedules || [];
+  if (bannerEl) {
+    if (updated.length) {
+      const sc = updated[0];
+      const uncov = sc.uncovered_days || [];
+      bannerEl.innerHTML = `
+        <div class="rounded-2xl border ${uncov.length ? "border-red-300 bg-red-50 text-red-950" : "border-emerald-300 bg-emerald-50 text-emerald-950"} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="space-y-1 text-xs">
+            <div class="font-bold text-sm">Atestado aplicado na escala vigente (${sc.days_updated} dia(s) atualizado(s))</div>
+            ${
+              uncov.length
+                ? `<div><strong>${uncov.length} turno(s) ficaram abaixo do mínimo:</strong> ${uncov.map((u) => `${esc(u.date_br)} (${esc(u.shift)})`).join(", ")}. Abra o mural e clique na célula para cobrir respeitando CLT.</div>`
+                : `<div>Cobertura mínima e regras CLT preservadas na escala vigente.</div>`
+            }
+          </div>
+          <button type="button" onclick="abrirEscalaSalva(${sc.schedule_id}, true)" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-4 py-2 rounded-xl cursor-pointer shrink-0">
+            Abrir Escala &amp; Cobrir Furos &rarr;
+          </button>
+        </div>
+      `;
+    } else {
+      bannerEl.innerHTML = `
+        <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+          Atestado registrado no histórico (${formatBR(start)} a ${formatBR(end)}). Nenhuma escala salva cobria essas datas — se invadir um período futuro, será respeitado automaticamente ao gerar a próxima escala.
+        </div>
+      `;
+    }
+  }
+  showToast("Atestado médico registrado com sucesso.", "success");
+}
+
+async function removerAusenciaPersistida(empId, start, end, type, empName) {
+  if (!confirm(`Remover este registro (${formatBR(start)} a ${formatBR(end)}) de ${empName}?`)) return;
+  const res = await fetch(`/api/stations/${currentStationId}/absences`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ employee_id: empId, start, end, type }),
+  });
+  if (!res.ok) {
+    showToast("Erro ao remover ausência.", "error");
+    return;
+  }
+  await refreshStationConfigKeepView();
+  renderAbsencesView();
+  showToast("Registro removido.", "info");
+}
+
+function abrirModalAtestadoRapido() {
+  if (!employees.length || !lastResult || !activeScheduleId) {
+    showToast("Abra uma escala salva para lançar um atestado rápido.", "warning");
+    return;
+  }
+  const days = lastResult.days || [];
+  const todayIso = toISODateLocal(new Date());
+  const firstIso = days[0]?.date || todayIso;
+  const lastIso = days[days.length - 1]?.date || todayIso;
+  const defIso = todayIso >= firstIso && todayIso <= lastIso ? todayIso : firstIso;
+
+  openGenericModal({
+    title: "Lançar Atestado na Escala Vigente",
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-500">Substitui os dias escalados por <strong>ATESTADO</strong>, recalcula a auditoria CLT e indica na hora quais turnos precisam de cobertura.</p>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Frentista</label>
+          <select id="qMedEmp" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+            ${employees.map((e) => `<option value="${esc(e.id)}">${esc(e.name)} (${e.gender} • ${esc(e.fixed_shift || "Variável")})</option>`).join("")}
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Início</label>
+            <input id="qMedStart" type="date" value="${defIso}" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Fim</label>
+            <input id="qMedEnd" type="date" value="${defIso}" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Observação (opcional)</label>
+          <input id="qMedNote" placeholder="Ex.: Atestado 2 dias" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaveQuickMed" class="px-4 py-2 rounded-lg text-xs font-semibold bg-red-700 hover:bg-red-800 text-white cursor-pointer">Aplicar Atestado</button>
+    `,
+  });
+
+  document.getElementById("btnSaveQuickMed").onclick = async () => {
+    const empId = document.getElementById("qMedEmp").value;
+    const start = document.getElementById("qMedStart").value;
+    const end = document.getElementById("qMedEnd").value || start;
+    const note = document.getElementById("qMedNote").value.trim();
+    if (!start || end < start) {
+      showToast("Informe um período válido.", "warning");
+      return;
+    }
+    const res = await fetch(`/api/stations/${currentStationId}/absences`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        employee_id: empId,
+        start,
+        end,
+        type: "atestado",
+        note,
+        apply_to_schedules: true,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Erro ao aplicar atestado.", "error");
+      return;
+    }
+    closeGenericModal();
+    await refreshStationConfigKeepView();
+    const sc = (data.updated_schedules || []).find((u) => u.schedule_id === activeScheduleId) || data.updated_schedules?.[0];
+    const uncov = sc?.uncovered_days || [];
+    if (uncov.length) {
+      consistencyPanelOpen = true;
+      renderSchedule(lastResult);
+      showToast(`Atestado aplicado! ${uncov.length} turno(s) abaixo do mínimo — clique na célula do mural para cobrir.`, "warning", 6500);
+    } else {
+      showToast("Atestado aplicado na escala vigente e validado na CLT.", "success");
+    }
+  };
 }
 
 /* ===================== VIEW: HISTÓRICO ===================== */

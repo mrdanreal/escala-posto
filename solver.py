@@ -269,8 +269,8 @@ def generate_schedule(
             avail = len(week_days) - u_total
 
             if len(week_days) == 7:
-                max_work = min(avail, 5)
-                min_work = max(0, 5 - u_total) if u_af > 0 else min(avail, 5)
+                max_work = min(avail, max(0, 5 - u_af))
+                min_work = min(max_work, max(0, 5 - u_total)) if u_af > 0 else min(avail, 5)
                 if compensate_holidays_in_scale and hol_in_week:
                     worked_hol = sum(worked_day[e_idx, d] for d in hol_in_week)
                     model.Add(sum(worked_day[e_idx, d] for d in week_days) <= max_work - worked_hol)
@@ -279,16 +279,20 @@ def generate_schedule(
                     model.Add(sum(worked_day[e_idx, d] for d in week_days) >= min_work)
                     model.Add(sum(worked_day[e_idx, d] for d in week_days) <= max_work)
 
+                eff_weekly_limit_units = (
+                    int(weekly_limit_units * max(0, 5 - u_af) // 5) if u_af > 0 else weekly_limit_units
+                )
                 model.Add(
                     sum(
                         work[e_idx, d, s_idx] * shift_metrics[s_idx]["units"]
                         for d in week_days
                         for s_idx in range(len(shifts))
-                    ) <= weekly_limit_units
+                    ) <= eff_weekly_limit_units
                 )
             else:
-                model.Add(sum(worked_day[e_idx, d] for d in week_days) <= min(avail, 5))
-                model.Add(sum(worked_day[e_idx, d] for d in week_days) >= max(0, len(week_days) - 2 - u_total))
+                max_work = min(avail, max(0, 5 - u_af))
+                model.Add(sum(worked_day[e_idx, d] for d in week_days) <= max_work)
+                model.Add(sum(worked_day[e_idx, d] for d in week_days) >= max(0, min(max_work, len(week_days) - 2 - u_total)))
 
     # 3. Máximo 6 dias seguidos
     for e_idx, emp in enumerate(employees):
@@ -723,10 +727,39 @@ def audit_schedule_consistency(
         consec_flagged_streak = False
         worked_shifts_set: set[str] = set()
 
+        # Build registered ferias/atestado map for this employee
+        emp_obj = current_emp_by_id.get(eid)
+        emp_mandatory_absences: dict[str, str] = {}
+        if emp_obj:
+            for ab in emp_obj.absences:
+                ab_t = ab.get("type", "")
+                if ab_t in ("ferias", "atestado"):
+                    try:
+                        s_dt = date.fromisoformat(ab["start"])
+                        e_dt = date.fromisoformat(ab.get("end", ab["start"]))
+                        cur = s_dt
+                        while cur <= e_dt:
+                            emp_mandatory_absences[cur.isoformat()] = ab_t
+                            cur += timedelta(days=1)
+                    except Exception:
+                        pass
+
         for d_idx in range(num_days):
             val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
             iso = rebuilt_days[d_idx]["date"]
             dt_br = rebuilt_days[d_idx]["date_br"]
+            if val not in non_work_set and iso in emp_mandatory_absences:
+                ab_lbl = ABSENCE_LABELS[emp_mandatory_absences[iso]]
+                issues.append({
+                    "severity": "error",
+                    "code": "ABSENCE_CONFLICT",
+                    "date": iso,
+                    "date_br": dt_br,
+                    "employee_id": eid,
+                    "employee_name": r["name"],
+                    "shift": val,
+                    "message": f"{r['name']} está escalado no turno '{val}' em {dt_br}, mas possui {ab_lbl} registrado(a) nesta data (vedado pela CLT).",
+                })
             if val in ABSENCE_LABELS.values():
                 abs_days += 1
             if val not in non_work_set:
@@ -877,43 +910,77 @@ def audit_schedule_consistency(
                             "message": f"{r['name']} tem apenas {round(rest_dsr / 60, 1)}h de descanso no DSR entre {rebuilt_days[d_idx]['date_br']} ('{v1}') e {rebuilt_days[d_idx + 2]['date_br']} ('{v2}') — mínimo 35h (Súmula 110 TST).",
                         })
 
-        # Weekly 5x2 & weekly hours cap
+        # Weekly 5x2 & weekly hours cap (com abatimento proporcional de FÉRIAS e ATESTADO)
         max_week_h = 0.0
         for _, week_days in weeks.items():
             w_worked = 0
             w_units = 0
+            w_ferias = 0
+            w_atestado = 0
             for d_idx in week_days:
                 val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
+                if val == ABSENCE_LABELS["ferias"]:
+                    w_ferias += 1
+                elif val == ABSENCE_LABELS["atestado"]:
+                    w_atestado += 1
                 if val not in non_work_set:
                     w_worked += 1
                     if val in shift_metrics_map:
                         w_units += shift_metrics_map[val]["units"]
+            w_abated = w_ferias + w_atestado
             w_hours = round(w_units / (60 * 7), 2)
             max_week_h = max(max_week_h, w_hours)
             if r["active"]:
                 w_start_br = rebuilt_days[week_days[0]]["date_br"]
                 w_end_br = rebuilt_days[week_days[-1]]["date_br"]
-                if len(week_days) == 7 and w_worked > 5:
+                if len(week_days) == 7:
+                    max_allowed_days = max(0, 5 - w_abated)
+                    if w_abated > 0 and w_worked > 0 and (w_worked + w_abated) >= 7:
+                        issues.append({
+                            "severity": "error",
+                            "code": "NO_WEEKLY_DSR",
+                            "date": rebuilt_days[week_days[0]]["date"],
+                            "date_br": w_start_br,
+                            "employee_id": eid,
+                            "employee_name": r["name"],
+                            "shift": None,
+                            "message": f"{r['name']} fica sem nenhum dia de folga/DSR na semana de {w_start_br} a {w_end_br} ({w_worked} trabalhado(s) + {w_abated} férias/atestado — Art. 67 CLT / Lei 605/49).",
+                        })
+                    elif w_worked > max_allowed_days:
+                        if w_abated > 0:
+                            issues.append({
+                                "severity": "error" if w_ferias > 0 else "warning",
+                                "code": "WEEKLY_5X2_ABATED",
+                                "date": rebuilt_days[week_days[0]]["date"],
+                                "date_br": w_start_br,
+                                "employee_id": eid,
+                                "employee_name": r["name"],
+                                "shift": None,
+                                "message": f"{r['name']} trabalha {w_worked} dia(s) com {w_abated} dia(s) de férias/atestado na semana de {w_start_br} a {w_end_br} — acima do limite abatido ({max_allowed_days} dia(s) no regime 5x2).",
+                            })
+                        else:
+                            issues.append({
+                                "severity": "error",
+                                "code": "WEEKLY_5X2",
+                                "date": rebuilt_days[week_days[0]]["date"],
+                                "date_br": w_start_br,
+                                "employee_id": eid,
+                                "employee_name": r["name"],
+                                "shift": None,
+                                "message": f"{r['name']} trabalha {w_worked} dias na semana de {w_start_br} a {w_end_br} — excede a escala 5x2 (máx. 5 dias).",
+                            })
+                eff_weekly_cap = round(weekly_cap * max(0, 5 - w_abated) / 5.0, 2) if (len(week_days) == 7 and w_abated > 0) else weekly_cap
+                if w_hours > eff_weekly_cap + 0.05:
+                    cap_note = f"{eff_weekly_cap}h/sem abatido por férias/atestado" if w_abated > 0 else f"{weekly_cap}h/sem"
                     issues.append({
-                        "severity": "error",
-                        "code": "WEEKLY_5X2",
-                        "date": rebuilt_days[week_days[0]]["date"],
-                        "date_br": w_start_br,
-                        "employee_id": eid,
-                        "employee_name": r["name"],
-                        "shift": None,
-                        "message": f"{r['name']} trabalha {w_worked} dias na semana de {w_start_br} a {w_end_br} — excede a escala 5x2 (máx. 5 dias).",
-                    })
-                if w_hours > weekly_cap + 0.05:
-                    issues.append({
-                        "severity": "error",
+                        "severity": "error" if (w_abated == 0 or w_ferias > 0 or (w_worked + w_abated) >= 7) else "warning",
                         "code": "WEEKLY_HOURS_CAP",
                         "date": rebuilt_days[week_days[0]]["date"],
                         "date_br": w_start_br,
                         "employee_id": eid,
                         "employee_name": r["name"],
                         "shift": None,
-                        "message": f"{r['name']} soma {w_hours}h na semana de {w_start_br} a {w_end_br} — acima do teto EC 141 ({weekly_cap}h/sem).",
+                        "message": f"{r['name']} soma {w_hours}h na semana de {w_start_br} a {w_end_br} — acima do teto EC 141 ({cap_note}).",
                     })
 
         emp_summary.append({
