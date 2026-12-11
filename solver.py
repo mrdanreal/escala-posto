@@ -168,12 +168,13 @@ def generate_schedule(
 
     shift_metrics = [compute_shift_metrics(s.start_min, s.end_min, s.break_minutes) for s in shifts]
     has_night_work = any(m["night_min"] > 0 for m in shift_metrics)
-    has_rotation = ignore_fixed_shift or any(e.fixed_shift is None for e in employees)
+    variable_indices = [
+        e_idx for e_idx, emp in enumerate(employees) if ignore_fixed_shift or emp.fixed_shift is None
+    ]
+    has_rotation = len(variable_indices) > 0
     weekly_h = legal_weekly_hours_for_date(start_date)
 
-    if has_rotation and len(shifts) >= 2 and has_night_work and not allow_8h_revezamento_cct:
-        max_daily_min = 360
-    elif weekly_h == 42.0 and allow_8h24_transition:
+    if weekly_h == 42.0 and allow_8h24_transition:
         max_daily_min = 504
     else:
         max_daily_min = 480
@@ -187,8 +188,38 @@ def generate_schedule(
         if metrics["computed_min"] > max_daily_min + 0.01:
             raise ValueError(
                 f"Turno '{s.name}' tem {metrics['computed_min']/60:.2f}h computadas, acima do teto diário "
-                f"de {max_daily_min/60:.2f}h (verifique redução noturna ou revezamento OJ 360)."
+                f"de {max_daily_min/60:.2f}h (verifique redução noturna)."
             )
+
+    # OJ 360 TST aplicada POR FRENTISTA em turno variável (não bloqueia frentistas em turno fixo):
+    # Sem CCT, frentista variável não pode alternar com turno noturno acima de 6h computadas.
+    blocked_night_for_variable: set[int] = set()
+    if has_rotation and len(shifts) >= 2 and has_night_work and not allow_8h_revezamento_cct:
+        long_night_shifts = {
+            s_idx for s_idx, m in enumerate(shift_metrics)
+            if m["night_min"] > 0 and m["computed_min"] > 360 + 0.01
+        }
+        non_night_shifts = [s_idx for s_idx, m in enumerate(shift_metrics) if m["night_min"] == 0]
+        if long_night_shifts:
+            if not non_night_shifts:
+                var_names = ", ".join(employees[i].name for i in variable_indices[:4])
+                raise ValueError(
+                    f"Frentista(s) em turno variável ({var_names}) não podem revezar em turnos noturnos acima de 6h "
+                    "sem autorização em CCT (OJ 360 TST). Ative a opção de CCT ou defina turno fixo para esses frentistas."
+                )
+            # Se algum turno noturno >6h não tem nenhum frentista fixo suficiente, falha com mensagem clara em vez de INFEASIBLE genérico
+            for s_idx in long_night_shifts:
+                s_obj = shifts[s_idx]
+                fixed_on_s = sum(
+                    1 for e_idx, emp in enumerate(employees)
+                    if e_idx not in variable_indices and emp.fixed_shift == s_obj.name
+                )
+                if fixed_on_s < s_obj.min_staff:
+                    raise ValueError(
+                        f"Turno noturno '{s_obj.name}' ({shift_metrics[s_idx]['computed_min']/60:.2f}h) exige frentistas em turno fixo "
+                        "ou autorização em CCT (OJ 360 TST) para receber frentistas em turno variável."
+                    )
+            blocked_night_for_variable = long_night_shifts
 
     holiday_set = set(holidays or [])
     h_names = holiday_names or {}
@@ -213,6 +244,9 @@ def generate_schedule(
                 for s_idx in range(len(shifts)):
                     if s_idx != f_idx:
                         model.Add(work[e_idx, d, s_idx] == 0)
+            elif e_idx in variable_indices and blocked_night_for_variable:
+                for s_idx in blocked_night_for_variable:
+                    model.Add(work[e_idx, d, s_idx] == 0)
 
     # 1. Cobertura mínima por turno
     for d in range(num_days):
@@ -438,7 +472,7 @@ def generate_schedule(
             "id": emp.id,
             "name": emp.name,
             "gender": emp.gender,
-            "fixed_shift": "Sem turno fixo" if ignore_fixed_shift else (emp.fixed_shift or "Rodízio"),
+            "fixed_shift": "Variável" if (ignore_fixed_shift or not emp.fixed_shift) else emp.fixed_shift,
             "days_worked": total_days,
             "days_off": num_days - total_days - abs_days,
             "absence_days": abs_days,
@@ -455,6 +489,7 @@ def generate_schedule(
         "num_days": num_days,
         "lunch_alert_days": lunch_alerts,
         "shift_switches_total": shift_switches_total,
+        "allow_8h_revezamento_cct": allow_8h_revezamento_cct,
         "shifts_snapshot": [
             {
                 "name": s.name,
@@ -537,7 +572,8 @@ def audit_schedule_consistency(
             "id": eid,
             "name": cur.name if cur else s["name"],
             "gender": cur.gender if cur else s.get("gender", "M"),
-            "fixed_shift": (cur.fixed_shift or "Rodízio") if cur else s.get("fixed_shift", "Rodízio"),
+            "fixed_shift": (cur.fixed_shift or "Variável") if cur else s.get("fixed_shift", "Variável"),
+            "raw_fixed_shift": cur.fixed_shift if cur else None,
             "active": cur is not None,
             "absences": cur.absences if cur else [],
         })
@@ -550,7 +586,8 @@ def audit_schedule_consistency(
                     "id": emp.id,
                     "name": emp.name,
                     "gender": emp.gender,
-                    "fixed_shift": emp.fixed_shift or "Rodízio",
+                    "fixed_shift": emp.fixed_shift or "Variável",
+                    "raw_fixed_shift": emp.fixed_shift,
                     "active": True,
                     "absences": emp.absences,
                 })
@@ -600,6 +637,17 @@ def audit_schedule_consistency(
             shift_counts[val] += 1
             if r["active"]:
                 active_shift_counts[val] += 1
+                if r["raw_fixed_shift"] and val != r["raw_fixed_shift"]:
+                    issues.append({
+                        "severity": "warning",
+                        "code": "FIXED_SHIFT_VIOLATION",
+                        "date": iso,
+                        "date_br": dt_br,
+                        "employee_id": eid,
+                        "employee_name": r["name"],
+                        "shift": val,
+                        "message": f"{r['name']} tem turno fixo '{r['raw_fixed_shift']}', mas está alocado em '{val}' no dia {dt_br}.",
+                    })
 
             # Check conflict with registered absences on active employees
             if r["active"] and r["absences"]:
@@ -673,6 +721,7 @@ def audit_schedule_consistency(
         max_consec = 0
         last_shift = None
         consec_flagged_streak = False
+        worked_shifts_set: set[str] = set()
 
         for d_idx in range(num_days):
             val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
@@ -681,6 +730,7 @@ def audit_schedule_consistency(
             if val in ABSENCE_LABELS.values():
                 abs_days += 1
             if val not in non_work_set:
+                worked_shifts_set.add(val)
                 if last_shift is not None and val != last_shift:
                     switches += 1
                 last_shift = val
@@ -710,6 +760,26 @@ def audit_schedule_consistency(
                 consec_flagged_streak = False
 
         shift_switches_total += switches
+
+        # OJ 360 TST check per employee (revezamento com turno noturno >6h sem CCT)
+        if r["active"] and len(worked_shifts_set) >= 2 and not schedule_data.get("allow_8h_revezamento_cct", False):
+            has_night_used = any(
+                val in shift_metrics_map and shift_metrics_map[val]["night_min"] > 0 for val in worked_shifts_set
+            )
+            has_over_6h_used = any(
+                val in shift_metrics_map and shift_metrics_map[val]["computed_min"] > 360 + 0.01 for val in worked_shifts_set
+            )
+            if has_night_used and has_over_6h_used:
+                issues.append({
+                    "severity": "warning",
+                    "code": "OJ360_REVEZAMENTO",
+                    "date": None,
+                    "date_br": None,
+                    "employee_id": eid,
+                    "employee_name": r["name"],
+                    "shift": None,
+                    "message": f"{r['name']} alternou entre múltiplos turnos incluindo horário noturno acima de 6h ({', '.join(sorted(worked_shifts_set))}) — OJ 360 TST exige autorização em CCT/ACT.",
+                })
 
         if not r["active"] and total_days > 0:
             missing_employees.append({
