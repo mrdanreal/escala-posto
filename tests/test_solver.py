@@ -1,7 +1,7 @@
 from datetime import date
 import pytest
 
-from solver import EmployeeConfig, ShiftConfig, generate_schedule
+from solver import EmployeeConfig, ShiftConfig, audit_schedule_consistency, generate_schedule
 
 
 def _default_shifts():
@@ -121,3 +121,75 @@ def test_reducao_noturna_ec141_2027():
     for s in res["employee_summary"]:
         assert s["night_hours"] > 0
         assert s["max_weekly_hours"] <= 40.0
+
+
+def test_validacoes_turnos_duplicados_nomes_vazios_e_min_staff():
+    team = _default_team()
+    with pytest.raises(ValueError, match="duplicados"):
+        generate_schedule(
+            team,
+            [
+                ShiftConfig("Manhã", "05:00", "13:00", break_minutes=60, min_staff=1),
+                ShiftConfig("Manhã", "13:00", "21:00", break_minutes=60, min_staff=1),
+            ],
+            date(2026, 12, 21),
+            num_days=30,
+        )
+
+    with pytest.raises(ValueError, match="nome preenchido"):
+        generate_schedule(
+            team,
+            [ShiftConfig("   ", "05:00", "13:00", break_minutes=60, min_staff=1)],
+            date(2026, 12, 21),
+            num_days=30,
+        )
+
+    with pytest.raises(ValueError, match="mínimo 1 frentista"):
+        generate_schedule(
+            team,
+            [ShiftConfig("Manhã", "05:00", "13:00", break_minutes=60, min_staff=0)],
+            date(2026, 12, 21),
+            num_days=30,
+        )
+
+    bad_team = [EmployeeConfig("E1", "  ", "M", "Manhã")]
+    with pytest.raises(ValueError, match="frentistas precisam ter nome"):
+        generate_schedule(bad_team, _default_shifts(), date(2026, 12, 21), num_days=30)
+
+
+def test_auditoria_consistencia_frentista_excluido_e_intervencao_manual():
+    shifts = _default_shifts()
+    team = _default_team()
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=30)
+
+    clean_audit = audit_schedule_consistency(res, shifts, team)
+    assert clean_audit["consistency"]["status"] == "ok"
+    assert clean_audit["consistency"]["error_count"] == 0
+
+    # Exclui Carlos (E1) da equipe ativa -> auditoria deve apontar MISSING_EMPLOYEE
+    team_without_e1 = [e for e in team if e.id != "E1"]
+    removed_audit = audit_schedule_consistency(res, shifts, team_without_e1)
+    assert removed_audit["consistency"]["status"] == "error"
+    codes = {iss["code"] for iss in removed_audit["consistency"]["issues"]}
+    assert "MISSING_EMPLOYEE" in codes
+    assert any(m["id"] == "E1" for m in removed_audit["consistency"]["missing_employees"])
+
+    # Intervenção manual violando 6 dias seguidos, 5x2, interjornada 11h (Tarde -> Manhã) e 2 domingos seguidos para mulher (E3)
+    override_days = []
+    for d in res["days"]:
+        assign = dict(d["assignments"])
+        override_days.append({"date": d["date"], "assignments": assign})
+
+    # Força E3 (mulher) trabalhando 7 dias seguidos (seg..dom) + Tarde->Manhã no dia 1->2 + 2 domingos seguidos
+    for idx in range(7):
+        override_days[idx]["assignments"]["E3"] = "Tarde" if idx == 0 else "Manhã"
+    # Também trabalha o segundo domingo (dia 13)
+    override_days[13]["assignments"]["E3"] = "Manhã"
+
+    manual_audit = audit_schedule_consistency(res, shifts, team, override_days=override_days)
+    assert manual_audit["consistency"]["status"] == "error"
+    manual_codes = {iss["code"] for iss in manual_audit["consistency"]["issues"]}
+    assert "MAX_CONSECUTIVE" in manual_codes
+    assert "INTERJORNADA_11H" in manual_codes
+    assert "SUNDAY_STREAK" in manual_codes
+    assert "WEEKLY_5X2" in manual_codes
