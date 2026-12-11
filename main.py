@@ -67,6 +67,8 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    elif request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
@@ -283,8 +285,8 @@ class ShiftPayload(BaseModel):
     name: str
     start_hhmm: str
     end_hhmm: str
-    break_minutes: int = 60
-    min_staff: int = 2
+    break_minutes: int = Field(60, ge=0, le=240)
+    min_staff: int = Field(2, ge=1, le=50)
 
 
 class EmployeePayload(BaseModel):
