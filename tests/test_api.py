@@ -296,3 +296,49 @@ def test_novo_posto_consistencia_e_edicao_manual(tmp_path):
     assert client.post("/api/login", json={"username": "leitor_manual", "password": "user1234"}).status_code == 200
     assert client.post(f"/api/schedules/{sched_id}/validate", json={"days": override_days}).status_code == 403
     assert client.put(f"/api/schedules/{sched_id}", json={"days": override_days}).status_code == 403
+
+
+def test_shift_payload_bounds_and_static_cache_headers(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert r_root.headers.get("cache-control") == "no-cache"
+
+    r_js = client.get("/static/app.js")
+    assert r_js.status_code == 200
+    assert r_js.headers.get("cache-control") == "no-cache"
+
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # min_staff fora do intervalo (0 ou > 50) e break_minutes fora (negativo ou > 240) -> HTTP 422
+    assert (
+        client.put(
+            "/api/stations/1/config",
+            json={
+                "shifts": [{"name": "Manhã", "start_hhmm": "05:00", "end_hhmm": "13:00", "break_minutes": 60, "min_staff": 0}],
+                "employees": [],
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            "/api/stations/1/config",
+            json={
+                "shifts": [{"name": "Manhã", "start_hhmm": "05:00", "end_hhmm": "13:00", "break_minutes": 60, "min_staff": 51}],
+                "employees": [],
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            "/api/stations/1/config",
+            json={
+                "shifts": [{"name": "Manhã", "start_hhmm": "05:00", "end_hhmm": "13:00", "break_minutes": 300, "min_staff": 2}],
+                "employees": [],
+            },
+        ).status_code
+        == 422
+    )
