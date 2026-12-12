@@ -1484,7 +1484,8 @@ def _format_change_lines(changes: list[dict], limit: int = 8) -> str:
 
 
 def _is_urgent_change(iso: str) -> bool:
-    return date.fromisoformat(iso) < _today_local() + timedelta(hours=MIN_NOTICE_HOURS)
+    now_local = datetime.combine(_today_local(), datetime.now(LOCAL_TZ).time())
+    return datetime.combine(date.fromisoformat(iso), datetime.min.time()) < now_local + timedelta(hours=MIN_NOTICE_HOURS)
 
 
 def _mark_urgency(affected: list[dict]) -> list[dict]:

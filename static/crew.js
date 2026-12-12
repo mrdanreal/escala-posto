@@ -22,7 +22,7 @@ function formatBR(iso) {
 function formatDateTimeBR(iso) {
   if (!iso) return "";
   const dt = new Date(iso);
-  return dt.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return dt.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
 }
 
 function showToast(msg, type = "info") {
@@ -97,7 +97,8 @@ function renderHeader() {
   document.getElementById("crewName").textContent = d.employee.name;
   document.getElementById("crewMeta").textContent = [d.employee.fixed_shift ? `Turno: ${d.employee.fixed_shift}` : "Turno variável", d.employee.cpf_masked ? `CPF ${d.employee.cpf_masked}` : ""].filter(Boolean).join(" • ");
   const allDays = d.schedules.flatMap((s) => s.days);
-  const next = allDays.find((x) => x.date >= d.today && x.is_work);
+  const nowHHMM = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/Sao_Paulo" });
+  const next = allDays.find((x) => x.is_work && (x.date > d.today || (x.date === d.today && x.start_hhmm > nowHHMM)));
   const todayDay = allDays.find((x) => x.date === d.today);
   document.getElementById("crewNext").innerHTML = `
     <div class="grid grid-cols-2 gap-2">
