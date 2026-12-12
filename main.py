@@ -1,9 +1,17 @@
 import base64
+import csv
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
+import re
+import secrets
+import socket
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Union
 
@@ -13,7 +21,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from database import get_app_secret, get_conn, hash_password, init_db, verify_password
-from solver import ABSENCE_LABELS, EmployeeConfig, ShiftConfig, audit_schedule_consistency, generate_schedule
+from solver import (
+    ABSENCE_LABELS,
+    LEGAL_RULESET_VERSION,
+    EmployeeConfig,
+    ShiftConfig,
+    audit_schedule_consistency,
+    compute_schedule_legal_hash,
+    generate_schedule,
+)
 
 init_db()
 app = FastAPI(title="Escala Legal 5x2 - Multi-Posto")
@@ -221,7 +237,7 @@ def _normalize_holidays_from_db(raw_json: Optional[str]) -> list[dict]:
 def compute_carryover_for_station(station_id: int, target_start_date: date) -> dict:
     with get_conn() as conn:
         emps = conn.execute(
-            "SELECT ext_id AS id, name FROM employees WHERE station_id = ?", (station_id,)
+            "SELECT ext_id AS id, name, cpf, registration_code FROM employees WHERE station_id = ?", (station_id,)
         ).fetchall()
         scheds = conn.execute(
             "SELECT id, start_date, num_days, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 15",
@@ -245,14 +261,26 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
         return {"found": False, "carryover": {}}
 
     _, res = chosen_sched
-    name_to_old_id = {s["name"]: s["id"] for s in res.get("employee_summary", [])}
+    summary_list = res.get("employee_summary", [])
+    cpf_to_old_id = {s["cpf"]: s["id"] for s in summary_list if s.get("cpf")}
+    reg_to_old_id = {s["registration_code"]: s["id"] for s in summary_list if s.get("registration_code")}
+    name_to_old_id = {s["name"]: s["id"] for s in summary_list}
     sundays_before = [d for d in days_before if d.get("is_sunday")]
 
     carryover = {}
     for emp in emps:
         emp_id = emp["id"]
-        lookup_id = emp_id
-        if days_before and lookup_id not in days_before[0].get("assignments", {}):
+        emp_cpf = (emp["cpf"] or "").strip()
+        emp_reg = (emp["registration_code"] or "").strip()
+        # Prioriza chave forte de integração (CPF -> Matrícula -> ID interno -> Nome)
+        lookup_id = None
+        if emp_cpf and emp_cpf in cpf_to_old_id:
+            lookup_id = cpf_to_old_id[emp_cpf]
+        elif emp_reg and emp_reg in reg_to_old_id:
+            lookup_id = reg_to_old_id[emp_reg]
+        elif days_before and emp_id in days_before[0].get("assignments", {}):
+            lookup_id = emp_id
+        else:
             lookup_id = name_to_old_id.get(emp["name"], emp_id)
 
         consec = 0
@@ -340,6 +368,17 @@ class EmployeePayload(BaseModel):
     prev_sundays_streak: int = Field(0, ge=0, le=2)
     prev_consecutive_days: int = Field(0, ge=0, le=6)
     absences: list[AbsencePayload] = []
+    registration_code: str = Field("", max_length=40)
+    cpf: str = Field("", max_length=20)
+
+
+class StationIntegrationsPayload(BaseModel):
+    billing_status: str = Field("trial", pattern="^(trial|active|past_due|suspended)$")
+    webhook_url: str = Field("", max_length=500)
+    emails: list[str] = []
+    auto_send: bool = False
+    rotate_api_token: bool = False
+    rotate_webhook_secret: bool = False
 
 
 class StationConfigPayload(BaseModel):
@@ -449,10 +488,210 @@ def change_password(payload: ChangePasswordPayload, user: dict = Depends(get_cur
     return {"ok": True}
 
 
+def _is_valid_cpf_digits(digits: str) -> bool:
+    if len(digits) != 11 or not digits.isdigit():
+        return False
+    if digits == digits[0] * 11:
+        return False
+    nums = [int(ch) for ch in digits]
+    s1 = sum(nums[i] * (10 - i) for i in range(9))
+    d1 = (s1 * 10) % 11
+    if d1 == 10:
+        d1 = 0
+    if nums[9] != d1:
+        return False
+    s2 = sum(nums[i] * (11 - i) for i in range(10))
+    d2 = (s2 * 10) % 11
+    if d2 == 10:
+        d2 = 0
+    return nums[10] == d2
+
+
+def _normalize_cpf(raw: str) -> str:
+    cleaned = re.sub(r"\D+", "", (raw or "").strip())
+    if not cleaned:
+        return ""
+    if not _is_valid_cpf_digits(cleaned):
+        raise HTTPException(
+            status_code=400,
+            detail=f"CPF inválido ('{raw}'): informe um CPF válido de 11 dígitos (com dígitos verificadores corretos) ou deixe em branco.",
+        )
+    return cleaned
+
+
+def _format_cpf_masked(cpf_digits: str) -> str:
+    if len(cpf_digits) != 11:
+        return ""
+    return f"•••.{cpf_digits[3:6]}.{cpf_digits[6:9]}-••"
+
+
+def _resolve_integration_key(station_id: int, emp_id: str, cpf: str, reg_code: str) -> tuple[str, str]:
+    """Retorna (integration_key, key_source) priorizando CPF (eSocial), depois Matrícula, depois ID local."""
+    if cpf:
+        return f"cpf:{cpf}", "cpf"
+    if reg_code:
+        return f"mat:{reg_code}", "registration_code"
+    return f"local:{station_id}:{emp_id}", "local_id"
+
+
+def _compute_integration_readiness(station_id: int, emp_summary: list[dict]) -> dict:
+    active = [e for e in emp_summary if e.get("active", True)]
+    total = len(active)
+    with_cpf = sum(1 for e in active if e.get("cpf"))
+    with_reg = sum(1 for e in active if e.get("registration_code"))
+    with_external = sum(1 for e in active if e.get("cpf") or e.get("registration_code"))
+    missing = [
+        {"id": e["id"], "name": e["name"]}
+        for e in active
+        if not e.get("cpf") and not e.get("registration_code")
+    ]
+    return {
+        "ready": total > 0 and len(missing) == 0,
+        "cpf_complete": total > 0 and with_cpf == total,
+        "total_active_employees": total,
+        "with_cpf": with_cpf,
+        "with_registration_code": with_reg,
+        "with_external_id": with_external,
+        "missing_external_id_count": len(missing),
+        "missing_external_id": missing,
+    }
+
+
+def _mask_secret(secret: str) -> str:
+    if not secret:
+        return ""
+    if len(secret) <= 8:
+        return "••••"
+    return f"{secret[:4]}••••{secret[-4:]}"
+
+
+def _is_forbidden_ip_address(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return True
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def _validate_webhook_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("https", "http"):
+        raise HTTPException(status_code=400, detail="URL de webhook deve começar com https:// (ou http://).")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise HTTPException(status_code=400, detail="URL de webhook não pode apontar para endereços locais/internos.")
+    try:
+        ipaddress.ip_address(host)
+        is_ip_literal = True
+    except ValueError:
+        is_ip_literal = False
+    if is_ip_literal and _is_forbidden_ip_address(host):
+        raise HTTPException(status_code=400, detail="URL de webhook não pode apontar para IP privado ou loopback.")
+    return url
+
+
+def _dispatch_webhook(url: str, secret: str, event: str, payload: dict) -> dict:
+    """Envia payload JSON assinado com HMAC-SHA256 para o webhook do posto (protegido contra SSRF)."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not infos:
+            return {"sent": False, "http_status": None, "error": "DNS não resolvido para o destino."}
+        for info in infos:
+            ip_str = info[4][0]
+            if _is_forbidden_ip_address(ip_str):
+                return {"sent": False, "http_status": None, "error": "Destino bloqueado (IP interno/privado)."}
+    except Exception as exc:
+        return {"sent": False, "http_status": None, "error": f"Falha ao resolver destino: {exc}"}
+
+    body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "EscalaLegal-Webhook/1.0",
+        "X-EscalaLegal-Event": event,
+    }
+    if secret:
+        sig = hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+        headers["X-EscalaLegal-Signature"] = f"sha256={sig}"
+
+    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return {"sent": True, "http_status": int(resp.status), "error": None}
+    except urllib.error.HTTPError as exc:
+        return {"sent": False, "http_status": int(exc.code), "error": f"HTTP {exc.code}"}
+    except Exception as exc:
+        return {"sent": False, "http_status": None, "error": str(exc)}
+
+
+def _enrich_employee_integration_fields(station_id: int, items: list[dict]) -> list[dict]:
+    enriched = []
+    for item in items:
+        cpf_digits = str(item.get("cpf") or "")
+        reg_code = str(item.get("registration_code") or "")
+        ikey, isrc = _resolve_integration_key(station_id, str(item.get("id") or ""), cpf_digits, reg_code)
+        enriched.append({
+            **item,
+            "cpf_masked": _format_cpf_masked(cpf_digits),
+            "integration_key": ikey,
+            "integration_key_source": isrc,
+        })
+    return enriched
+
+
+def _attach_schedule_metadata(audited: dict, row, station_id: int) -> dict:
+    computed_hash = compute_schedule_legal_hash(station_id, audited)
+    sched_status = (row["status"] if row is not None and "status" in row.keys() and row["status"] else "draft")
+    stored_hash = (row["legal_hash"] if row is not None and "legal_hash" in row.keys() and row["legal_hash"] else "")
+    published_at = row["published_at"] if row is not None and "published_at" in row.keys() else None
+    published_by = row["published_by"] if row is not None and "published_by" in row.keys() else None
+    integrity_valid = (
+        bool(stored_hash) and hmac.compare_digest(stored_hash, computed_hash)
+        if sched_status == "published"
+        else None
+    )
+    emp_summary = _enrich_employee_integration_fields(station_id, audited.get("employee_summary", []))
+    payroll_by_comp = []
+    for comp in audited.get("payroll_by_competence", []):
+        payroll_by_comp.append({
+            **comp,
+            "employees": _enrich_employee_integration_fields(station_id, comp.get("employees", [])),
+        })
+    return {
+        **audited,
+        "employee_summary": emp_summary,
+        "payroll_by_competence": payroll_by_comp,
+        "integration_readiness": _compute_integration_readiness(station_id, emp_summary),
+        "schedule_id": row["id"] if row is not None else None,
+        "schedule_status": sched_status,
+        "published_at": published_at,
+        "published_by": published_by,
+        "legal_hash": stored_hash,
+        "computed_legal_hash": computed_hash,
+        "integrity_valid": integrity_valid,
+    }
+
+
 @app.get("/api/stations")
 def list_stations(user: dict = Depends(get_current_user)):
     query = """
         SELECT s.id, s.name, s.code, s.created_at,
+               s.billing_status,
+               s.integration_auto_send,
+               CASE WHEN s.integration_webhook_url != '' THEN 1 ELSE 0 END AS has_webhook,
+               CASE WHEN s.integration_api_token != '' THEN 1 ELSE 0 END AS has_api_token,
                (SELECT COUNT(*) FROM employees e WHERE e.station_id = s.id) AS emp_count,
                (SELECT COUNT(*) FROM schedules sc WHERE sc.station_id = s.id) AS schedule_count
         FROM stations s
@@ -517,7 +756,7 @@ def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig
         (station_id,),
     ).fetchall()
     emp_rows = conn.execute(
-        "SELECT ext_id AS id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json FROM employees WHERE station_id = ? ORDER BY id",
+        "SELECT ext_id AS id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
         (station_id,),
     ).fetchall()
 
@@ -532,6 +771,8 @@ def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig
     for e in emp_rows:
         ed = dict(e)
         ed["absences"] = json.loads(ed.pop("absences_json", "[]") or "[]")
+        ed["registration_code"] = ed.get("registration_code") or ""
+        ed["cpf"] = ed.get("cpf") or ""
         try:
             domain_emps.append(EmployeeConfig(**ed))
         except Exception:
@@ -544,7 +785,7 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=False)
     with get_conn() as conn:
         st_row = conn.execute(
-            "SELECT holidays_json, default_start_date, default_num_days FROM stations WHERE id = ?",
+            "SELECT holidays_json, default_start_date, default_num_days, billing_status, integration_auto_send FROM stations WHERE id = ?",
             (station_id,),
         ).fetchone()
         if not st_row:
@@ -556,11 +797,11 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
             (station_id,),
         ).fetchall()
         emps = conn.execute(
-            "SELECT ext_id AS id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json FROM employees WHERE station_id = ? ORDER BY id",
+            "SELECT ext_id AS id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
             (station_id,),
         ).fetchall()
         history = conn.execute(
-            "SELECT id, start_date, num_days, created_by, created_at FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 20",
+            "SELECT id, start_date, num_days, status, published_at, published_by, legal_hash, created_by, created_at FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 20",
             (station_id,),
         ).fetchall()
 
@@ -608,6 +849,8 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
         "holidays": holidays,
         "default_start_date": st_row["default_start_date"],
         "default_num_days": st_row["default_num_days"],
+        "billing_status": st_row["billing_status"] or "trial",
+        "integration_auto_send": bool(st_row["integration_auto_send"]),
         "shifts": [dict(s) for s in shifts],
         "employees": employees_out,
         "history": [dict(h) for h in history],
@@ -642,6 +885,44 @@ def save_station_holidays(station_id: int, payload: StationHolidaysPayload, user
 @app.put("/api/stations/{station_id}/config")
 def save_station_config(station_id: int, payload: StationConfigPayload, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
+    normalized_emps = []
+    seen_cpfs: dict[str, str] = {}
+    seen_regs: dict[str, str] = {}
+    for e in payload.employees:
+        cpf_norm = _normalize_cpf(e.cpf)
+        reg_code = (e.registration_code or "").strip()
+        if cpf_norm:
+            if cpf_norm in seen_cpfs:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"CPF duplicado neste posto: '{e.name}' e '{seen_cpfs[cpf_norm]}' possuem o mesmo CPF ({_format_cpf_masked(cpf_norm)}).",
+                )
+            seen_cpfs[cpf_norm] = e.name
+        if reg_code:
+            reg_key = reg_code.lower()
+            if reg_key in seen_regs:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Matrícula duplicada neste posto: '{e.name}' e '{seen_regs[reg_key]}' possuem a matrícula '{reg_code}'.",
+                )
+            seen_regs[reg_key] = e.name
+        normalized_emps.append(
+            (
+                station_id,
+                e.id,
+                e.name,
+                e.gender.upper(),
+                e.fixed_shift,
+                e.prev_sundays_streak,
+                e.prev_consecutive_days,
+                json.dumps([
+                    {"start": a.start.isoformat(), "end": a.end.isoformat(), "type": a.type, "note": a.note}
+                    for a in e.absences
+                ]),
+                reg_code,
+                cpf_norm,
+            )
+        )
     with get_conn() as conn:
         conn.execute("DELETE FROM shifts WHERE station_id = ?", (station_id,))
         conn.execute("DELETE FROM employees WHERE station_id = ?", (station_id,))
@@ -650,23 +931,8 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
             [(station_id, s.name, s.start_hhmm, s.end_hhmm, s.break_minutes, s.min_staff) for s in payload.shifts],
         )
         conn.executemany(
-            "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    station_id,
-                    e.id,
-                    e.name,
-                    e.gender.upper(),
-                    e.fixed_shift,
-                    e.prev_sundays_streak,
-                    e.prev_consecutive_days,
-                    json.dumps([
-                        {"start": a.start.isoformat(), "end": a.end.isoformat(), "type": a.type, "note": a.note}
-                        for a in e.absences
-                    ]),
-                )
-                for e in payload.employees
-            ],
+            "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json, registration_code, cpf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            normalized_emps,
         )
     return {"ok": True}
 
@@ -692,6 +958,7 @@ def create_station_absence(
     }
     clt_warnings: list[str] = []
     updated_schedules = []
+    skipped_published_schedules = []
 
     if payload.type == "ferias" and duration_days < 5:
         raise HTTPException(
@@ -772,7 +1039,7 @@ def create_station_absence(
             abs_label = ABSENCE_LABELS.get(payload.type, "ATESTADO")
             domain_shifts, domain_emps = _load_station_domain_models(conn, station_id)
             sched_rows = conn.execute(
-                "SELECT id, start_date, num_days, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 20",
+                "SELECT id, start_date, num_days, status, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 20",
                 (station_id,),
             ).fetchall()
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -780,6 +1047,13 @@ def create_station_absence(
                 sc_start = sc["start_date"]
                 sc_end = (date.fromisoformat(sc_start) + timedelta(days=sc["num_days"] - 1)).isoformat()
                 if sc_end < start_iso or sc_start > end_iso:
+                    continue
+                if (sc["status"] or "draft") == "published":
+                    skipped_published_schedules.append({
+                        "schedule_id": sc["id"],
+                        "start_date": sc_start,
+                        "end_date": sc_end,
+                    })
                     continue
                 res_data = json.loads(sc["result_json"])
                 summary_ids = {e.get("id") for e in res_data.get("employee_summary", [])}
@@ -834,6 +1108,7 @@ def create_station_absence(
         "absence": new_entry,
         "clt_warnings": clt_warnings,
         "updated_schedules": updated_schedules,
+        "skipped_published_schedules": skipped_published_schedules,
     }
 
 
@@ -902,6 +1177,8 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
                     {"start": a.start.isoformat(), "end": a.end.isoformat(), "type": a.type, "note": a.note}
                     for a in e.absences
                 ],
+                registration_code=(e.registration_code or "").strip(),
+                cpf=_normalize_cpf(e.cpf),
             )
             for e in req.employees
         ]
@@ -923,10 +1200,11 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    saved_row = None
     if req.save_to_history:
         with get_conn() as conn:
-            conn.execute(
-                "INSERT INTO schedules (station_id, start_date, num_days, holidays_json, result_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            cur = conn.execute(
+                "INSERT INTO schedules (station_id, start_date, num_days, holidays_json, result_json, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)",
                 (
                     station_id,
                     req.start_date.isoformat(),
@@ -937,7 +1215,25 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
-    return audit_schedule_consistency(result, shifts, employees)
+            saved_row = conn.execute("SELECT * FROM schedules WHERE id = ?", (cur.lastrowid,)).fetchone()
+    audited = audit_schedule_consistency(result, shifts, employees)
+    return _attach_schedule_metadata(audited, saved_row, station_id)
+
+
+def _resolve_audited_schedule(row, domain_shifts: list[ShiftConfig], domain_emps: list[EmployeeConfig]) -> dict:
+    """Para escalas publicadas/congeladas com snapshot, preserva a auditoria sob a lei da época (tempus regit actum)."""
+    raw_data = json.loads(row["result_json"])
+    if (row["status"] or "draft") == "published" and isinstance(raw_data.get("published_snapshot"), dict):
+        snap = dict(raw_data["published_snapshot"])
+        snap_ver = (snap.get("legal_report") or {}).get("ruleset_version") or snap.get("legal_ruleset_version") or LEGAL_RULESET_VERSION
+        snap["legal_ruleset_version"] = snap_ver
+        snap["current_engine_ruleset_version"] = LEGAL_RULESET_VERSION
+        snap["ruleset_superseded"] = snap_ver != LEGAL_RULESET_VERSION
+        return snap
+    audited = audit_schedule_consistency(raw_data, domain_shifts, domain_emps)
+    audited["current_engine_ruleset_version"] = LEGAL_RULESET_VERSION
+    audited["ruleset_superseded"] = False
+    return audited
 
 
 @app.get("/api/schedules/{schedule_id}")
@@ -948,7 +1244,8 @@ def get_saved_schedule(schedule_id: int, user: dict = Depends(get_current_user))
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=False)
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
-    return audit_schedule_consistency(json.loads(row["result_json"]), domain_shifts, domain_emps)
+    audited = _resolve_audited_schedule(row, domain_shifts, domain_emps)
+    return _attach_schedule_metadata(audited, row, row["station_id"])
 
 
 @app.post("/api/schedules/{schedule_id}/validate")
@@ -964,9 +1261,10 @@ def validate_manual_schedule(
         check_station_access(user, row["station_id"], write=True)
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
     override_days = [d.model_dump() for d in payload.days]
-    return audit_schedule_consistency(
+    audited = audit_schedule_consistency(
         json.loads(row["result_json"]), domain_shifts, domain_emps, override_days=override_days
     )
+    return _attach_schedule_metadata(audited, row, row["station_id"])
 
 
 @app.put("/api/schedules/{schedule_id}")
@@ -980,6 +1278,11 @@ def update_saved_schedule(
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
+        if (row["status"] or "draft") == "published":
+            raise HTTPException(
+                status_code=409,
+                detail="Escala publicada e congelada com assinatura SHA-256. Reabra para rascunho antes de editar.",
+            )
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
         override_days = [d.model_dump() for d in payload.days]
         audited = audit_schedule_consistency(
@@ -993,7 +1296,8 @@ def update_saved_schedule(
             "UPDATE schedules SET result_json = ? WHERE id = ?",
             (json.dumps(to_persist), schedule_id),
         )
-    return audited
+        refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+    return _attach_schedule_metadata(audited, refreshed, row["station_id"])
 
 
 @app.delete("/api/schedules/{schedule_id}")
@@ -1007,22 +1311,51 @@ def delete_saved_schedule(schedule_id: int, user: dict = Depends(get_current_use
     return {"ok": True}
 
 
-@app.get("/api/schedules/{schedule_id}/export.json")
-def export_schedule_integration_json(schedule_id: int, user: dict = Depends(get_current_user)):
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Escala não encontrada.")
-        check_station_access(user, row["station_id"], write=False)
-        st_row = conn.execute("SELECT id, name, code FROM stations WHERE id = ?", (row["station_id"],)).fetchone()
-        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
-    audited = audit_schedule_consistency(json.loads(row["result_json"]), domain_shifts, domain_emps)
+def _build_export_json_payload(
+    row,
+    st_row,
+    domain_shifts: list[ShiftConfig],
+    domain_emps: list[EmployeeConfig],
+    competence: Optional[str] = None,
+) -> dict:
+    audited_raw = _resolve_audited_schedule(row, domain_shifts, domain_emps)
+    audited = _attach_schedule_metadata(audited_raw, row, row["station_id"])
+
+    daily_days = audited.get("days", [])
+    payroll_summary = audited.get("employee_summary", [])
+    if competence:
+        comp_clean = competence.strip()
+        comp_match = next(
+            (c for c in audited.get("payroll_by_competence", []) if c["competence"] == comp_clean),
+            None,
+        )
+        if not comp_match:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Competência '{comp_clean}' não encontrada nesta escala. Disponíveis: {', '.join(audited.get('competences', []))}.",
+            )
+        payroll_summary = comp_match["employees"]
+        daily_days = [d for d in daily_days if str(d.get("date", "")).startswith(comp_clean)]
+
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "exported_at": datetime.now(timezone.utc).isoformat(),
-        "station": {"id": st_row["id"], "name": st_row["name"], "code": st_row["code"]} if st_row else {"id": row["station_id"]},
+        "competence_filter": competence.strip() if competence else None,
+        "competences": audited.get("competences", []),
+        "station": {
+            "id": st_row["id"],
+            "name": st_row["name"],
+            "code": st_row["code"],
+            "billing_status": st_row["billing_status"] if "billing_status" in st_row.keys() else "trial",
+        } if st_row else {"id": row["station_id"]},
         "schedule": {
             "id": row["id"],
+            "status": audited["schedule_status"],
+            "published_at": audited["published_at"],
+            "published_by": audited["published_by"],
+            "legal_hash": audited["legal_hash"],
+            "computed_legal_hash": audited["computed_legal_hash"],
+            "integrity_valid": audited["integrity_valid"],
             "start_date": row["start_date"],
             "end_date": audited["days"][-1]["date"] if audited.get("days") else row["start_date"],
             "num_days": row["num_days"],
@@ -1030,6 +1363,7 @@ def export_schedule_integration_json(schedule_id: int, user: dict = Depends(get_
             "created_at": row["created_at"],
             "legal_weekly_cap_hours": audited.get("legal_weekly_cap"),
         },
+        "integration_readiness": audited["integration_readiness"],
         "shifts": [
             {
                 "name": s.name,
@@ -1040,7 +1374,8 @@ def export_schedule_integration_json(schedule_id: int, user: dict = Depends(get_
             }
             for s in domain_shifts
         ],
-        "payroll_audit_summary": audited.get("employee_summary", []),
+        "payroll_audit_summary": payroll_summary,
+        "payroll_by_competence": audited.get("payroll_by_competence", []),
         "legal_report": audited.get("legal_report"),
         "consistency": audited.get("consistency"),
         "daily_assignments": [
@@ -1053,9 +1388,466 @@ def export_schedule_integration_json(schedule_id: int, user: dict = Depends(get_
                 "assignments": d.get("assignments", {}),
                 "shift_counts": d.get("shift_counts", {}),
             }
-            for d in audited.get("days", [])
+            for d in daily_days
         ],
     }
+
+
+@app.post("/api/schedules/{schedule_id}/publish")
+def publish_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=True)
+        st_row = conn.execute(
+            "SELECT id, name, code, billing_status, integration_webhook_url, integration_webhook_secret, integration_emails_json, integration_auto_send FROM stations WHERE id = ?",
+            (row["station_id"],),
+        ).fetchone()
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+        audited = audit_schedule_consistency(json.loads(row["result_json"]), domain_shifts, domain_emps)
+        if audited["consistency"]["error_count"] > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Não é possível publicar/congelar uma escala com {audited['consistency']['error_count']} erro(s) trabalhista(s) ou operacional(is). Corrija antes de publicar.",
+            )
+        legal_hash = compute_schedule_legal_hash(row["station_id"], audited)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        to_persist = {k: v for k, v in audited.items() if k != "consistency"}
+        to_persist["published_snapshot"] = {
+            **audited,
+            "legal_ruleset_version": (audited.get("legal_report") or {}).get("ruleset_version") or LEGAL_RULESET_VERSION,
+        }
+        conn.execute(
+            "UPDATE schedules SET result_json = ?, status = 'published', published_at = ?, published_by = ?, legal_hash = ? WHERE id = ?",
+            (json.dumps(to_persist), now_iso, user["username"], legal_hash, schedule_id),
+        )
+        refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+
+    enriched = _attach_schedule_metadata(audited, refreshed, row["station_id"])
+
+    # Envio automático de webhook / fila de e-mails exclusivo para postos pagantes ativos
+    integration_dispatch: dict = {"eligible": False, "reason": "Posto não pagante ou envio automático desativado."}
+    if st_row and (st_row["billing_status"] or "trial") == "active" and bool(st_row["integration_auto_send"]):
+        emails = json.loads(st_row["integration_emails_json"] or "[]")
+        webhook_url = (st_row["integration_webhook_url"] or "").strip()
+        webhook_result = None
+        if webhook_url:
+            export_payload = _build_export_json_payload(refreshed, st_row, domain_shifts, domain_emps)
+            webhook_result = _dispatch_webhook(
+                webhook_url,
+                st_row["integration_webhook_secret"] or "",
+                "schedule.published",
+                export_payload,
+            )
+        integration_dispatch = {
+            "eligible": True,
+            "billing_status": "active",
+            "webhook_configured": bool(webhook_url),
+            "webhook_result": webhook_result,
+            "auto_email_targets": emails,
+        }
+
+    return {
+        **enriched,
+        "integration_dispatch": integration_dispatch,
+    }
+
+
+@app.post("/api/schedules/{schedule_id}/reopen")
+def reopen_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=True)
+        raw_res = json.loads(row["result_json"])
+        raw_res.pop("published_snapshot", None)
+        conn.execute(
+            "UPDATE schedules SET result_json = ?, status = 'draft', published_at = NULL, published_by = NULL, legal_hash = '' WHERE id = ?",
+            (json.dumps(raw_res), schedule_id),
+        )
+        refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    audited = audit_schedule_consistency(json.loads(refreshed["result_json"]), domain_shifts, domain_emps)
+    return _attach_schedule_metadata(audited, refreshed, row["station_id"])
+
+
+@app.get("/api/schedules/{schedule_id}/export.json")
+def export_schedule_integration_json(
+    schedule_id: int,
+    competence: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=False)
+        st_row = conn.execute(
+            "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
+            (row["station_id"],),
+        ).fetchone()
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    return _build_export_json_payload(row, st_row, domain_shifts, domain_emps, competence=competence)
+
+
+@app.get("/api/schedules/{schedule_id}/export-payroll.csv")
+def export_schedule_payroll_csv(
+    schedule_id: int,
+    competence: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=False)
+        st_row = conn.execute(
+            "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
+            (row["station_id"],),
+        ).fetchone()
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    payload = _build_export_json_payload(row, st_row, domain_shifts, domain_emps, competence=competence)
+    comp_label = competence.strip() if competence else f"{payload['schedule']['start_date']}_a_{payload['schedule']['end_date']}"
+    station_name = payload["station"].get("name", f"Posto {row['station_id']}")
+    sched_status = payload["schedule"]["status"]
+    legal_hash = payload["schedule"]["legal_hash"] or payload["schedule"]["computed_legal_hash"]
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow([
+        "posto",
+        "competencia",
+        "chave_integracao",
+        "matricula",
+        "cpf",
+        "nome",
+        "genero",
+        "turno_padrao",
+        "dias_trabalhados",
+        "folgas_dsr",
+        "ferias_dias",
+        "atestado_dias",
+        "folga_solic_dias",
+        "domingos_trab",
+        "feriados_100",
+        "horas_noturnas_52m30s",
+        "max_horas_semana",
+        "trocas_turno",
+        "conforme_clt",
+        "status_escala",
+        "hash_laudo_sha256",
+    ])
+    for emp in payload["payroll_audit_summary"]:
+        conforme = emp.get("conforme_clt")
+        if conforme is None:
+            conforme = (payload["consistency"]["error_count"] == 0)
+        writer.writerow([
+            station_name,
+            comp_label,
+            emp.get("integration_key", ""),
+            emp.get("registration_code", ""),
+            emp.get("cpf", ""),
+            emp.get("name", ""),
+            emp.get("gender", ""),
+            emp.get("fixed_shift", ""),
+            emp.get("days_worked", 0),
+            emp.get("days_off", 0),
+            emp.get("vacation_days", 0),
+            emp.get("medical_leave_days", 0),
+            emp.get("requested_off_days", 0),
+            emp.get("sundays_worked", 0),
+            emp.get("holidays_worked", 0),
+            f"{float(emp.get('night_hours', 0.0)):.2f}",
+            f"{float(emp.get('max_weekly_hours', 0.0)):.2f}",
+            emp.get("shift_switches", 0),
+            "SIM" if conforme else "NAO",
+            "PUBLICADA" if sched_status == "published" else "RASCUNHO",
+            legal_hash,
+        ])
+
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    safe_comp = re.sub(r"[^0-9A-Za-z_-]+", "-", comp_label)
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="folha-escala-{schedule_id}-{safe_comp}.csv"'},
+    )
+
+
+@app.get("/api/schedules/{schedule_id}/export-rep.csv")
+def export_schedule_rep_csv(
+    schedule_id: int,
+    competence: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=False)
+        st_row = conn.execute(
+            "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
+            (row["station_id"],),
+        ).fetchone()
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    payload = _build_export_json_payload(row, st_row, domain_shifts, domain_emps, competence=competence)
+    comp_label = competence.strip() if competence else f"{payload['schedule']['start_date']}_a_{payload['schedule']['end_date']}"
+    shift_by_name = {s["name"]: s for s in payload["shifts"]}
+    sched_status = "PUBLICADA" if payload["schedule"]["status"] == "published" else "RASCUNHO"
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow([
+        "data",
+        "dia_semana",
+        "chave_integracao",
+        "matricula",
+        "cpf",
+        "nome",
+        "tipo_dia",
+        "turno",
+        "entrada",
+        "saida",
+        "intervalo_min",
+        "eh_feriado",
+        "feriado_nome",
+        "status_escala",
+    ])
+    for day in payload["daily_assignments"]:
+        assigns = day.get("assignments", {})
+        for emp in payload["payroll_audit_summary"]:
+            val = assigns.get(emp["id"], "FOLGA")
+            if val == "FOLGA":
+                day_type = "DSR_FOLGA"
+                shift_info = None
+            elif val in ABSENCE_LABELS.values():
+                day_type = val
+                shift_info = None
+            else:
+                day_type = "TRABALHO"
+                shift_info = shift_by_name.get(val)
+            writer.writerow([
+                day["date"],
+                day.get("weekday", ""),
+                emp.get("integration_key", ""),
+                emp.get("registration_code", ""),
+                emp.get("cpf", ""),
+                emp.get("name", ""),
+                day_type,
+                val if shift_info else "",
+                shift_info["start_hhmm"] if shift_info else "",
+                shift_info["end_hhmm"] if shift_info else "",
+                shift_info["break_minutes"] if shift_info else 0,
+                "SIM" if day.get("is_holiday") else "NAO",
+                day.get("holiday_name", ""),
+                sched_status,
+            ])
+
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    safe_comp = re.sub(r"[^0-9A-Za-z_-]+", "-", comp_label)
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="ponto-rep-escala-{schedule_id}-{safe_comp}.csv"'},
+    )
+
+
+@app.get("/api/stations/{station_id}/integrations")
+def get_station_integrations(station_id: int, user: dict = Depends(require_admin)):
+    with get_conn() as conn:
+        st_row = conn.execute(
+            """
+            SELECT id, name, code, billing_status, integration_webhook_url,
+                   integration_webhook_secret, integration_api_token,
+                   integration_emails_json, integration_auto_send
+            FROM stations WHERE id = ?
+            """,
+            (station_id,),
+        ).fetchone()
+        if not st_row:
+            raise HTTPException(status_code=404, detail="Posto não encontrado.")
+        _, domain_emps = _load_station_domain_models(conn, station_id)
+    billing_status = st_row["billing_status"] or "trial"
+    emp_summary_stub = [
+        {"id": e.id, "name": e.name, "cpf": e.cpf, "registration_code": e.registration_code, "active": True}
+        for e in domain_emps
+    ]
+    return {
+        "station_id": st_row["id"],
+        "station_name": st_row["name"],
+        "billing_status": billing_status,
+        "is_paid": billing_status == "active",
+        "webhook_url": st_row["integration_webhook_url"] or "",
+        "has_webhook_secret": bool(st_row["integration_webhook_secret"]),
+        "webhook_secret_preview": _mask_secret(st_row["integration_webhook_secret"] or ""),
+        "has_api_token": bool(st_row["integration_api_token"]),
+        "api_token_preview": _mask_secret(st_row["integration_api_token"] or ""),
+        "emails": json.loads(st_row["integration_emails_json"] or "[]"),
+        "auto_send": bool(st_row["integration_auto_send"]) and billing_status == "active",
+        "pull_endpoint": f"/api/integrations/stations/{station_id}/latest-export.json",
+        "integration_readiness": _compute_integration_readiness(station_id, emp_summary_stub),
+    }
+
+
+@app.put("/api/stations/{station_id}/integrations")
+def update_station_integrations(
+    station_id: int,
+    payload: StationIntegrationsPayload,
+    user: dict = Depends(require_admin),
+):
+    webhook_url = _validate_webhook_url(payload.webhook_url)
+    cleaned_emails: list[str] = []
+    for raw_em in payload.emails:
+        em = raw_em.strip().lower()
+        if not em:
+            continue
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", em):
+            raise HTTPException(status_code=400, detail=f"E-mail inválido para integração: '{raw_em}'.")
+        if em not in cleaned_emails:
+            cleaned_emails.append(em)
+
+    if payload.auto_send and payload.billing_status != "active":
+        raise HTTPException(
+            status_code=402,
+            detail="Envio automático de webhooks, e-mails e interfaces está disponível apenas para postos pagantes ativos (status 'active').",
+        )
+    if (payload.rotate_api_token or payload.rotate_webhook_secret) and payload.billing_status != "active":
+        raise HTTPException(
+            status_code=402,
+            detail="Geração de API Token e segredo HMAC de integração requer posto pagante ativo (status 'active').",
+        )
+
+    with get_conn() as conn:
+        st_row = conn.execute(
+            "SELECT id, integration_webhook_secret, integration_api_token FROM stations WHERE id = ?",
+            (station_id,),
+        ).fetchone()
+        if not st_row:
+            raise HTTPException(status_code=404, detail="Posto não encontrado.")
+
+        api_token = st_row["integration_api_token"] or ""
+        plain_api_token = None
+        if payload.billing_status == "active" and (payload.rotate_api_token or not api_token):
+            api_token = "el_" + secrets.token_urlsafe(30)
+            plain_api_token = api_token
+
+        webhook_secret = st_row["integration_webhook_secret"] or ""
+        plain_webhook_secret = None
+        if payload.billing_status == "active" and (
+            payload.rotate_webhook_secret or (webhook_url and not webhook_secret)
+        ):
+            webhook_secret = "whsec_" + secrets.token_hex(24)
+            plain_webhook_secret = webhook_secret
+
+        effective_auto_send = 1 if (payload.auto_send and payload.billing_status == "active") else 0
+        conn.execute(
+            """
+            UPDATE stations
+            SET billing_status = ?,
+                integration_webhook_url = ?,
+                integration_webhook_secret = ?,
+                integration_api_token = ?,
+                integration_emails_json = ?,
+                integration_auto_send = ?
+            WHERE id = ?
+            """,
+            (
+                payload.billing_status,
+                webhook_url,
+                webhook_secret,
+                api_token,
+                json.dumps(cleaned_emails),
+                effective_auto_send,
+                station_id,
+            ),
+        )
+
+    resp = get_station_integrations(station_id, user)
+    if plain_api_token:
+        resp["plain_api_token"] = plain_api_token
+    if plain_webhook_secret:
+        resp["plain_webhook_secret"] = plain_webhook_secret
+    return resp
+
+
+@app.post("/api/stations/{station_id}/integrations/test-webhook")
+def test_station_webhook(station_id: int, user: dict = Depends(require_admin)):
+    with get_conn() as conn:
+        st_row = conn.execute(
+            "SELECT id, name, code, billing_status, integration_webhook_url, integration_webhook_secret FROM stations WHERE id = ?",
+            (station_id,),
+        ).fetchone()
+        if not st_row:
+            raise HTTPException(status_code=404, detail="Posto não encontrado.")
+    if (st_row["billing_status"] or "trial") != "active":
+        raise HTTPException(
+            status_code=402,
+            detail="Disparo de webhook está bloqueado: recurso exclusivo para postos pagantes ativos.",
+        )
+    webhook_url = (st_row["integration_webhook_url"] or "").strip()
+    if not webhook_url:
+        raise HTTPException(status_code=400, detail="Configure e salve uma URL de webhook antes de testar.")
+    test_payload = {
+        "schema_version": "1.1",
+        "event": "integration.test",
+        "sent_at": datetime.now(timezone.utc).isoformat(),
+        "station": {"id": st_row["id"], "name": st_row["name"], "code": st_row["code"]},
+        "message": "Teste de conectividade assinado HMAC-SHA256 do Escala Legal.",
+    }
+    delivery = _dispatch_webhook(
+        webhook_url,
+        st_row["integration_webhook_secret"] or "",
+        "integration.test",
+        test_payload,
+    )
+    return {"ok": delivery["sent"], "delivery": delivery}
+
+
+@app.get("/api/integrations/stations/{station_id}/latest-export.json")
+def external_pull_latest_export(
+    station_id: int,
+    request: Request,
+    competence: Optional[str] = None,
+    published_only: bool = False,
+):
+    auth_header = request.headers.get("authorization") or ""
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Informe o header Authorization: Bearer <API_TOKEN>.")
+    provided_token = auth_header[7:].strip()
+    if not provided_token:
+        raise HTTPException(status_code=401, detail="API Token ausente.")
+
+    with get_conn() as conn:
+        st_row = conn.execute(
+            "SELECT id, name, code, billing_status, integration_api_token FROM stations WHERE id = ?",
+            (station_id,),
+        ).fetchone()
+        if not st_row:
+            raise HTTPException(status_code=404, detail="Posto não encontrado.")
+        expected_token = st_row["integration_api_token"] or ""
+        if not expected_token or not hmac.compare_digest(provided_token, expected_token):
+            raise HTTPException(status_code=401, detail="API Token inválido para este posto.")
+        if (st_row["billing_status"] or "trial") != "active":
+            raise HTTPException(
+                status_code=402,
+                detail="Integração API bloqueada: posto não está com assinatura pagante ativa.",
+            )
+        row = conn.execute(
+            "SELECT * FROM schedules WHERE station_id = ? AND status = 'published' ORDER BY id DESC LIMIT 1",
+            (station_id,),
+        ).fetchone()
+        if not row and not published_only:
+            row = conn.execute(
+                "SELECT * FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 1",
+                (station_id,),
+            ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nenhuma escala encontrada para este posto.")
+        domain_shifts, domain_emps = _load_station_domain_models(conn, station_id)
+
+    return _build_export_json_payload(row, st_row, domain_shifts, domain_emps, competence=competence)
 
 
 @app.get("/api/users")

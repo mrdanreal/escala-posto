@@ -502,7 +502,7 @@ def test_gerente_multi_posto_e_exportacao_json_laudo(tmp_path):
     exp = client.get(f"/api/schedules/{sched_id}/export.json")
     assert exp.status_code == 200
     body = exp.json()
-    assert body["schema_version"] == "1.0"
+    assert body["schema_version"] == "1.1"
     assert body["legal_report"]["rules_total"] == 10
     assert len(body["payroll_audit_summary"]) == len(cfg1["employees"])
     assert len(body["daily_assignments"]) == 30
@@ -519,3 +519,262 @@ def test_gerente_multi_posto_e_exportacao_json_laudo(tmp_path):
     assert vis_ids2 == sorted([st2_id, st3_id])
     assert client.get("/api/stations/1/config").status_code == 403
     assert client.get(f"/api/stations/{st3_id}/config").status_code == 200
+
+
+def test_cpf_mod11_unicidade_chave_integracao_e_carryover(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    cfg = client.get("/api/stations/1/config").json()
+    emps = cfg["employees"]
+
+    # 1) CPF com dígito verificador inválido -> HTTP 400
+    bad_emps = [dict(e) for e in emps]
+    bad_emps[0]["cpf"] = "123.456.789-00"
+    r_bad = client.put("/api/stations/1/config", json={"shifts": cfg["shifts"], "employees": bad_emps})
+    assert r_bad.status_code == 400
+
+    # 2) CPF com dígitos repetidos -> HTTP 400
+    rep_emps = [dict(e) for e in emps]
+    rep_emps[0]["cpf"] = "111.111.111-11"
+    assert client.put("/api/stations/1/config", json={"shifts": cfg["shifts"], "employees": rep_emps}).status_code == 400
+
+    # 3) CPF duplicado no mesmo posto -> HTTP 400
+    dup_emps = [dict(e) for e in emps]
+    dup_emps[0]["cpf"] = "529.982.247-25"
+    dup_emps[1]["cpf"] = "52998224725"
+    r_dup = client.put("/api/stations/1/config", json={"shifts": cfg["shifts"], "employees": dup_emps})
+    assert r_dup.status_code == 400
+    assert "duplicado" in r_dup.json()["detail"].lower()
+
+    # 4) CPF válido no 1º, só matrícula no 2º, vazio nos demais (zero fricção!) -> HTTP 200
+    good_emps = [dict(e) for e in emps]
+    good_emps[0]["cpf"] = "529.982.247-25"
+    good_emps[0]["registration_code"] = "F-101"
+    good_emps[1]["cpf"] = ""
+    good_emps[1]["registration_code"] = "F-102"
+    r_ok = client.put("/api/stations/1/config", json={"shifts": cfg["shifts"], "employees": good_emps})
+    assert r_ok.status_code == 200
+
+    # Gera escala e verifica chaves de integração + LGPD masking + readiness
+    r_gen = client.post(
+        "/api/stations/1/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": [],
+            "shifts": cfg["shifts"],
+            "employees": good_emps,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    gen_data = r_gen.json()
+    e0 = next(e for e in gen_data["employee_summary"] if e["id"] == good_emps[0]["id"])
+    e1 = next(e for e in gen_data["employee_summary"] if e["id"] == good_emps[1]["id"])
+    e2 = next(e for e in gen_data["employee_summary"] if e["id"] == good_emps[2]["id"])
+    assert e0["cpf"] == "52998224725"
+    assert e0["cpf_masked"] == "•••.982.247-••"
+    assert e0["integration_key"] == "cpf:52998224725"
+    assert e1["integration_key"] == "mat:F-102"
+    assert e2["integration_key"].startswith("local:1:")
+    assert gen_data["integration_readiness"]["with_cpf"] == 1
+    assert gen_data["integration_readiness"]["with_registration_code"] == 2
+    assert gen_data["integration_readiness"]["ready"] is False
+
+    # Carryover continua casando por CPF mesmo se o frentista for renomeado e mudar ext_id
+    renamed_emps = [dict(e) for e in good_emps]
+    renamed_emps[0]["id"] = "E_NEW_ID"
+    renamed_emps[0]["name"] = "João Renomeado Completo"
+    assert client.put("/api/stations/1/config", json={"shifts": cfg["shifts"], "employees": renamed_emps}).status_code == 200
+    co = client.get("/api/stations/1/carryover?start_date=2027-01-20").json()
+    assert co["found"] is True
+    assert "E_NEW_ID" in co["carryover"]
+
+
+def test_exportacoes_folha_rep_por_competencia_e_congelamento_tempus_regit_actum(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    cfg = client.get("/api/stations/1/config").json()
+    emps = [dict(e) for e in cfg["employees"]]
+    emps[0]["cpf"] = "52998224725"
+    emps[0]["registration_code"] = "MAT-01"
+    r_gen = client.post(
+        "/api/stations/1/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 35,
+            "holidays": [{"date": "2026-12-25", "name": "Natal"}],
+            "shifts": cfg["shifts"],
+            "employees": emps,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    sched_id = r_gen.json()["schedule_id"]
+    assert r_gen.json()["schedule_status"] == "draft"
+
+    # CSV Folha filtrado pela competência 2026-12
+    r_pay = client.get(f"/api/schedules/{sched_id}/export-payroll.csv?competence=2026-12")
+    assert r_pay.status_code == 200
+    pay_text = r_pay.content.decode("utf-8-sig")
+    assert "chave_integracao;matricula;cpf;nome" in pay_text
+    assert "2026-12;cpf:52998224725;MAT-01;52998224725" in pay_text
+
+    # CSV Ponto REP-P filtrado pela competência 2026-12 (11 dias x num_emps + header)
+    r_rep = client.get(f"/api/schedules/{sched_id}/export-rep.csv?competence=2026-12")
+    assert r_rep.status_code == 200
+    rep_lines = [ln for ln in r_rep.content.decode("utf-8-sig").splitlines() if ln.strip()]
+    assert len(rep_lines) == 1 + 11 * len(emps)
+    assert "data;dia_semana;chave_integracao;matricula;cpf;nome;tipo_dia;turno;entrada;saida;intervalo_min" in rep_lines[0]
+
+    # Publica & Congela com assinatura SHA-256
+    r_pub = client.post(f"/api/schedules/{sched_id}/publish")
+    assert r_pub.status_code == 200
+    pub_body = r_pub.json()
+    assert pub_body["schedule_status"] == "published"
+    assert len(pub_body["legal_hash"]) == 64
+    assert pub_body["integrity_valid"] is True
+
+    # Edição manual em escala publicada deve ser bloqueada com HTTP 409
+    override = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in pub_body["days"]]
+    r_edit_blocked = client.put(f"/api/schedules/{sched_id}", json={"days": override})
+    assert r_edit_blocked.status_code == 409
+
+    # Tempus regit actum: mesmo que um frentista saia da equipe depois, a escala publicada permanece íntegra
+    trimmed = emps[:-1]
+    assert client.put("/api/stations/1/config", json={"shifts": cfg["shifts"], "employees": trimmed}).status_code == 200
+    r_after = client.get(f"/api/schedules/{sched_id}")
+    assert r_after.status_code == 200
+    assert r_after.json()["integrity_valid"] is True
+    assert r_after.json()["consistency"]["error_count"] == 0
+
+    # Reabre para rascunho -> volta a auditar ao vivo (detecta frentista removido) e impede republicação com erro (HTTP 400)
+    r_reopen = client.post(f"/api/schedules/{sched_id}/reopen")
+    assert r_reopen.status_code == 200
+    assert r_reopen.json()["schedule_status"] == "draft"
+    assert r_reopen.json()["consistency"]["error_count"] > 0
+    r_pub_fail = client.post(f"/api/schedules/{sched_id}/publish")
+    assert r_pub_fail.status_code == 400
+
+
+def test_integracoes_pagas_gate_402_webhook_hmac_e_api_token(tmp_path, monkeypatch):
+    _, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # Status inicial é trial
+    r_get = client.get("/api/stations/1/integrations")
+    assert r_get.status_code == 200
+    assert r_get.json()["billing_status"] == "trial"
+    assert r_get.json()["is_paid"] is False
+
+    # Tentar habilitar envio automático ou rotacionar token em posto trial -> HTTP 402
+    r_402 = client.put(
+        "/api/stations/1/integrations",
+        json={
+            "billing_status": "trial",
+            "webhook_url": "https://api.contabilidade.exemplo.com/hook",
+            "emails": ["folha@contabilidade.com.br"],
+            "auto_send": True,
+        },
+    )
+    assert r_402.status_code == 402
+    assert client.post("/api/stations/1/integrations/test-webhook").status_code == 402
+
+    # Proteção SSRF bloqueia localhost / IP privado
+    r_ssrf = client.put(
+        "/api/stations/1/integrations",
+        json={
+            "billing_status": "active",
+            "webhook_url": "http://127.0.0.1:8000/internal",
+            "emails": [],
+            "auto_send": False,
+        },
+    )
+    assert r_ssrf.status_code == 400
+
+    # Ativa posto como pagante (billing_status = 'active') -> gera API Token e segredo HMAC
+    r_act = client.put(
+        "/api/stations/1/integrations",
+        json={
+            "billing_status": "active",
+            "webhook_url": "https://api.contabilidade.exemplo.com/hook",
+            "emails": ["folha@contabilidade.com.br"],
+            "auto_send": True,
+            "rotate_api_token": True,
+            "rotate_webhook_secret": True,
+        },
+    )
+    assert r_act.status_code == 200
+    act_data = r_act.json()
+    assert act_data["is_paid"] is True
+    assert act_data["auto_send"] is True
+    api_token = act_data["plain_api_token"]
+    wh_secret = act_data["plain_webhook_secret"]
+    assert api_token.startswith("el_")
+    assert wh_secret.startswith("whsec_")
+
+    # Mock do envio HTTP do webhook para validar disparo assinado no publish
+    sent_calls = []
+
+    def fake_dispatch(url, secret, event, payload):
+        sent_calls.append({"url": url, "secret": secret, "event": event, "schedule_id": payload["schedule"]["id"]})
+        return {"sent": True, "http_status": 200, "error": None}
+
+    monkeypatch.setattr(main_mod, "_dispatch_webhook", fake_dispatch)
+
+    cfg = client.get("/api/stations/1/config").json()
+    r_gen = client.post(
+        "/api/stations/1/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": [],
+            "shifts": cfg["shifts"],
+            "employees": cfg["employees"],
+            "save_to_history": True,
+        },
+    )
+    sched_id = r_gen.json()["schedule_id"]
+
+    r_pub = client.post(f"/api/schedules/{sched_id}/publish")
+    assert r_pub.status_code == 200
+    disp = r_pub.json()["integration_dispatch"]
+    assert disp["eligible"] is True
+    assert disp["webhook_result"]["sent"] is True
+    assert disp["auto_email_targets"] == ["folha@contabilidade.com.br"]
+    assert len(sent_calls) == 1 and sent_calls[0]["event"] == "schedule.published"
+    assert sent_calls[0]["secret"] == wh_secret
+
+    # Pull API externa com Bearer Token válido -> HTTP 200 (sem cookie de sessão!)
+    client.post("/api/logout")
+    r_pull_unauth = client.get("/api/integrations/stations/1/latest-export.json")
+    assert r_pull_unauth.status_code == 401
+    r_pull_ok = client.get(
+        "/api/integrations/stations/1/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    )
+    assert r_pull_ok.status_code == 200
+    assert r_pull_ok.json()["schedule"]["id"] == sched_id
+    assert r_pull_ok.json()["schedule"]["status"] == "published"
+
+    # Rebaixa posto para inadimplente ('past_due') -> API Token imediatamente bloqueado com HTTP 402
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    r_down = client.put(
+        "/api/stations/1/integrations",
+        json={
+            "billing_status": "past_due",
+            "webhook_url": "https://api.contabilidade.exemplo.com/hook",
+            "emails": ["folha@contabilidade.com.br"],
+            "auto_send": False,
+        },
+    )
+    assert r_down.status_code == 200
+    assert r_down.json()["auto_send"] is False
+
+    r_pull_402 = client.get(
+        "/api/integrations/stations/1/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    )
+    assert r_pull_402.status_code == 402

@@ -628,8 +628,15 @@
               <select id="schedulePicker" onchange="abrirEscalaSalva(+this.value)"
                 class="border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium bg-slate-50 outline-none focus:border-teal-600 min-w-[230px]">
               </select>
+              <span id="scheduleStatusBadge" class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold"></span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button id="btnPublishSchedule" onclick="publicarEscalaAtual()" disabled class="hidden bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+                Publicar &amp; Congelar
+              </button>
+              <button id="btnReopenSchedule" onclick="reabrirEscalaAtual()" class="hidden bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+                Reabrir Rascunho
+              </button>
               <button id="btnQuickMedicalLeave" onclick="abrirModalAtestadoRapido()" disabled class="hidden bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-40 text-red-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
                 + Atestado
               </button>
@@ -660,6 +667,8 @@
 
           <!-- Resultado da Escala -->
           <div id="resultSection" class="hidden space-y-5 print-full">
+            <!-- Banner de Escala Publicada / Congelada -->
+            <div id="frozenScheduleBanner" class="hidden no-print"></div>
             <!-- Banner de Consistência & Revisão -->
             <div id="scheduleConsistencyBanner" class="no-print"></div>
             <div id="consistencyDetailsPanel" class="hidden bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3 no-print"></div>
@@ -746,6 +755,32 @@
 
               <!-- Auditoria Legal / Folha + Laudo Técnico-Trabalhista -->
               <div id="panel-audit" class="hidden p-4 sm:p-5 space-y-6">
+                <!-- Barra de Competência Mensal & Exportação Folha/Ponto -->
+                <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5 no-print">
+                  <div class="flex flex-wrap items-center gap-2.5">
+                    <label for="auditCompetenceSelect" class="text-xs font-bold text-slate-700 uppercase">Competência Folha:</label>
+                    <select id="auditCompetenceSelect" onchange="onAuditCompetenceChange()"
+                      class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold bg-white outline-none focus:border-teal-600">
+                      <option value="">Período completo da escala</option>
+                    </select>
+                    <span id="auditCompetenceInfo" class="text-[11px] text-slate-500"></span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="btnExportPayrollCsv" onclick="baixarExportacaoCsv('payroll')"
+                      class="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
+                      CSV Folha / Contabilidade
+                    </button>
+                    <button type="button" id="btnExportRepCsv" onclick="baixarExportacaoCsv('rep')"
+                      class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
+                      CSV Ponto (REP-P)
+                    </button>
+                    <button type="button" onclick="exportarLaudoJSON()"
+                      class="bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
+                      JSON (RH / API)
+                    </button>
+                  </div>
+                </div>
+                <div id="integrationReadinessBanner" class="no-print"></div>
                 <div class="overflow-x-auto thin-scroll">
                   <table id="summaryTable" class="w-full text-xs border-collapse"></table>
                 </div>
@@ -797,11 +832,11 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 class="font-display text-base font-bold text-slate-900">Frentistas (<span id="empCount">0</span>)</h2>
-                  <p class="text-xs text-slate-500">Cadastro estrutural da equipe (gênero, turno fixo/variável). Para programar férias ou lançar atestados, use <strong>Férias &amp; Atestados</strong>.</p>
+                  <p class="text-xs text-slate-500">Cadastro rápido: apenas <strong>Nome</strong> e <strong>Gênero</strong> são obrigatórios para gerar escalas. <strong>CPF</strong> e <strong>Matrícula</strong> são opcionais e servem de chave única para Folha/eSocial/REP-P.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <input id="empSearch" type="text" oninput="renderEmployees()" placeholder="Buscar nome..."
-                    class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600 w-36" />
+                  <input id="empSearch" type="text" oninput="renderEmployees()" placeholder="Buscar nome/CPF..."
+                    class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600 w-40" />
                   <button onclick="addEmployee()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer">+ Frentista</button>
                 </div>
               </div>
@@ -811,7 +846,9 @@
                   <thead>
                     <tr class="text-left text-slate-500 border-b border-slate-200">
                       <th class="py-2 pr-2 font-semibold">Nome</th>
-                      <th class="py-2 pr-2 font-semibold">Gênero</th>
+                      <th class="py-2 pr-2 font-semibold" title="Chave única opcional para eSocial, Folha e REP-P (validado com dígitos verificadores)">CPF <span class="text-[10px] font-normal text-slate-400">(opc.)</span></th>
+                      <th class="py-2 pr-2 font-semibold" title="Código ou matrícula interna na folha de pagamento (opcional)">Matr. <span class="text-[10px] font-normal text-slate-400">(opc.)</span></th>
+                      <th class="py-2 pr-2 font-semibold">Gên.</th>
                       <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio)">Modo / Turno</th>
                       <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos trabalhados na escala anterior">Dom. ant.</th>
                       <th class="py-2 pr-2 font-semibold" title="Dias consecutivos trabalhados no fim da escala anterior">Seg. ant.</th>
@@ -1108,6 +1145,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

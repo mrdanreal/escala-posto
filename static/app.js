@@ -1755,9 +1755,16 @@ function renderSchedulePicker() {
   sel.innerHTML = stationHistory
     .map((h) => {
       const endISO = addDaysISO(h.start_date, h.num_days - 1);
-      return `<option value="${h.id}" ${h.id === activeScheduleId ? "selected" : ""}>${formatBR(h.start_date)} a ${formatBR(endISO)} (${h.num_days}d) • ${esc(h.created_by)}</option>`;
+      const stTag = h.status === "published" ? " [Publicada]" : "";
+      return `<option value="${h.id}" ${h.id === activeScheduleId ? "selected" : ""}>${formatBR(h.start_date)} a ${formatBR(endISO)} (${h.num_days}d)${stTag} • ${esc(h.created_by)}</option>`;
     })
     .join("");
+}
+
+let selectedAuditCompetence = "";
+
+function isCurrentSchedulePublished() {
+  return (lastResult?.schedule_status || "draft") === "published";
 }
 
 async function abrirEscalaSalva(id, switchToView = false) {
@@ -1768,6 +1775,7 @@ async function abrirEscalaSalva(id, switchToView = false) {
     return;
   }
   activeScheduleId = id;
+  selectedAuditCompetence = "";
   manualEditMode = false;
   manualDraftDays = null;
   manualPreviewResult = null;
@@ -1818,25 +1826,88 @@ function syncManualEditUI() {
   const bar = document.getElementById("manualEditBar");
   const btn = document.getElementById("btnToggleManualEdit");
   const medBtn = document.getElementById("btnQuickMedicalLeave");
+  const pubBtn = document.getElementById("btnPublishSchedule");
+  const reopenBtn = document.getElementById("btnReopenSchedule");
+  const statusBadge = document.getElementById("scheduleStatusBadge");
+  const frozenBanner = document.getElementById("frozenScheduleBanner");
   const badge = document.getElementById("manualEditChangesBadge");
   const hint = document.getElementById("matrixEditHint");
-  const editable = canEditCurrent() && !!lastResult && !!activeScheduleId;
+
+  const isPublished = isCurrentSchedulePublished();
+  const hasSched = !!lastResult && !!activeScheduleId;
+  const editable = canEditCurrent() && hasSched && !isPublished;
+  const errC = (getActiveDisplayResult()?.consistency?.error_count) || 0;
 
   if (bar) bar.classList.toggle("hidden", !manualEditMode);
   if (hint) hint.classList.toggle("hidden", !editable);
+
+  if (statusBadge) {
+    if (!hasSched) {
+      statusBadge.classList.add("hidden");
+    } else {
+      statusBadge.classList.remove("hidden");
+      if (isPublished) {
+        statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300";
+        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-600"></span> Publicada &bull; Congelada`;
+      } else {
+        statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-300";
+        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-400"></span> Rascunho`;
+      }
+    }
+  }
+
+  if (frozenBanner) {
+    if (hasSched && isPublished) {
+      const hashShort = (lastResult.legal_hash || "").slice(0, 16);
+      const valid = lastResult.integrity_valid !== false;
+      frozenBanner.classList.remove("hidden");
+      frozenBanner.innerHTML = `
+        <div class="rounded-2xl border ${valid ? "border-emerald-300 bg-emerald-50/80 text-emerald-950" : "border-red-300 bg-red-50 text-red-950"} p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="space-y-0.5 text-xs">
+            <div class="font-bold flex flex-wrap items-center gap-2">
+              <span>${valid ? "Escala Publicada e Congelada • Assinatura SHA-256 Íntegra" : "Atenção: Assinatura SHA-256 diverge do cadastro/escala atual"}</span>
+              ${hashShort ? `<code class="px-2 py-0.5 rounded bg-white/80 border border-emerald-200 text-[11px] font-mono text-slate-800">${esc(hashShort)}&hellip;</code>` : ""}
+            </div>
+            <div class="text-[11px] opacity-85">
+              Publicada por <strong>${esc(lastResult.published_by || "sistema")}</strong>${lastResult.published_at ? ` em ${esc(formatDateTimeBR(lastResult.published_at))}` : ""}. Edições diretas ficam bloqueadas até reabertura para rascunho.
+            </div>
+          </div>
+          ${canEditCurrent() ? `<button type="button" onclick="reabrirEscalaAtual()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 cursor-pointer shrink-0">Reabrir Rascunho</button>` : ""}
+        </div>
+      `;
+    } else {
+      frozenBanner.classList.add("hidden");
+      frozenBanner.innerHTML = "";
+    }
+  }
+
+  if (pubBtn) {
+    if (!canEditCurrent() || !hasSched || isPublished) {
+      pubBtn.classList.add("hidden");
+    } else {
+      pubBtn.classList.remove("hidden");
+      pubBtn.disabled = manualEditMode || errC > 0;
+      pubBtn.title = errC > 0 ? "Corrija os erros de consistência antes de publicar/congelar" : "Congela a escala com assinatura criptográfica SHA-256 do laudo";
+    }
+  }
+  if (reopenBtn) {
+    reopenBtn.classList.toggle("hidden", !(canEditCurrent() && hasSched && isPublished));
+  }
+
   if (medBtn) {
     if (!canEditCurrent()) {
       medBtn.classList.add("hidden");
     } else {
       medBtn.classList.remove("hidden");
-      medBtn.disabled = !lastResult || !activeScheduleId;
+      medBtn.disabled = !editable;
     }
   }
   if (btn) {
     if (!canEditCurrent()) {
       btn.classList.add("hidden");
     } else {
-      btn.disabled = !lastResult || !activeScheduleId;
+      btn.classList.remove("hidden");
+      btn.disabled = !editable;
       btn.textContent = manualEditMode ? "Cancelar Edição" : "Editar Escala";
       btn.className = manualEditMode
         ? "bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer"
@@ -1847,6 +1918,81 @@ function syncManualEditUI() {
     const n = countManualDiffs();
     badge.textContent = `${n} alteração${n === 1 ? "" : "ões"}`;
   }
+}
+
+async function publicarEscalaAtual() {
+  if (!activeScheduleId || !lastResult) return;
+  if (manualEditMode) {
+    showToast("Salve ou descarte a edição manual antes de publicar.", "warning");
+    return;
+  }
+  const readiness = lastResult.integration_readiness;
+  const missingNote =
+    readiness && readiness.missing_external_id_count > 0
+      ? ` Obs.: ${readiness.missing_external_id_count} frentista(s) ainda estão sem CPF/Matrícula (não impede publicar, mas pode ser preenchido depois para integração com Folha/eSocial).`
+      : "";
+  openConfirmModal({
+    title: "Publicar e congelar escala?",
+    message: `A escala será congelada contra edições diretas e receberá assinatura criptográfica SHA-256 no Laudo Técnico-Trabalhista. Se este posto for pagante ativo com envio automático habilitado, os webhooks/interfaces configurados serão notificados.${missingNote}`,
+    confirmLabel: "Publicar & Assinar SHA-256",
+    onConfirm: async () => {
+      const res = await fetch(`/api/schedules/${activeScheduleId}/publish`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(extractApiError(data, "Não foi possível publicar a escala."), "error", 6000);
+        return;
+      }
+      lastResult = data;
+      const cfgRes = await fetch(`/api/stations/${currentStationId}/config`, noCache);
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        stationHistory = cfg.history || stationHistory;
+      }
+      renderSchedulePicker();
+      renderHistoryTable();
+      renderResult(lastResult);
+      const disp = data.integration_dispatch;
+      if (disp?.eligible && disp?.webhook_configured) {
+        const okWh = disp.webhook_result?.sent;
+        showToast(
+          okWh
+            ? "Escala publicada, assinada (SHA-256) e webhook disparado com sucesso!"
+            : `Escala publicada e assinada (SHA-256), porém o webhook retornou: ${disp.webhook_result?.error || "falha"}.`,
+          okWh ? "success" : "warning",
+          6500
+        );
+      } else {
+        showToast("Escala publicada e congelada com assinatura SHA-256!", "success");
+      }
+    },
+  });
+}
+
+async function reabrirEscalaAtual() {
+  if (!activeScheduleId || !lastResult) return;
+  openConfirmModal({
+    title: "Reabrir escala para rascunho?",
+    message: "A assinatura SHA-256 atual será limpa para permitir edições manuais ou aplicação de atestados. Você poderá publicar novamente depois de concluir os ajustes.",
+    confirmLabel: "Reabrir Rascunho",
+    onConfirm: async () => {
+      const res = await fetch(`/api/schedules/${activeScheduleId}/reopen`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(extractApiError(data, "Não foi possível reabrir a escala."), "error");
+        return;
+      }
+      lastResult = data;
+      const cfgRes = await fetch(`/api/stations/${currentStationId}/config`, noCache);
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        stationHistory = cfg.history || stationHistory;
+      }
+      renderSchedulePicker();
+      renderHistoryTable();
+      renderResult(lastResult);
+      showToast("Escala reaberta para rascunho. Edições liberadas.", "info");
+    },
+  });
 }
 
 function closeCellEditPopover() {
@@ -1870,6 +2016,10 @@ function ensureManualEditStarted() {
 function openCellEditPopover(ev, dayIdx, empId) {
   ev.stopPropagation();
   if (!canEditCurrent() || !lastResult || !activeScheduleId) return;
+  if (isCurrentSchedulePublished()) {
+    showToast("Escala publicada e congelada. Clique em 'Reabrir Rascunho' para editar.", "warning");
+    return;
+  }
   const data = getActiveDisplayResult();
   const day = data?.days?.[dayIdx];
   const emp = data?.employee_summary?.find((e) => e.id === empId);
@@ -2350,7 +2500,7 @@ function renderScheduleMatrix() {
       const isEdited = manualEditMode && origVal !== undefined && origVal !== val;
       const issueTitle = cellIssues.map((i) => i.message).join(" | ") || (isRemovedWork ? `${emp.name} foi excluído do cadastro do posto.` : "");
 
-      const canDirectEdit = canEditCurrent() && !!activeScheduleId;
+      const canDirectEdit = canEditCurrent() && !!activeScheduleId && !isCurrentSchedulePublished();
       const ring = hasErr || isRemovedWork
         ? "ring-2 ring-red-500"
         : isEdited
@@ -2382,24 +2532,130 @@ function renderScheduleMatrix() {
   document.getElementById("scheduleTable").innerHTML = html + `</tbody>`;
 }
 
+function formatCompetenceLabel(comp) {
+  if (!comp || !comp.includes("-")) return comp || "";
+  const [y, m] = comp.split("-");
+  const months = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+  const mName = months[Math.max(0, Math.min(11, parseInt(m, 10) - 1))] || m;
+  return `${mName}/${y} (${comp})`;
+}
+
+function onAuditCompetenceChange() {
+  selectedAuditCompetence = document.getElementById("auditCompetenceSelect")?.value || "";
+  const data = getActiveDisplayResult();
+  if (data) renderAuditTable(data);
+}
+
+function baixarExportacaoCsv(kind) {
+  if (!activeScheduleId) {
+    showToast("Salve a escala antes de exportar.", "warning");
+    return;
+  }
+  const qs = selectedAuditCompetence ? `?competence=${encodeURIComponent(selectedAuditCompetence)}` : "";
+  const endpoint = kind === "rep" ? "export-rep.csv" : "export-payroll.csv";
+  window.location.href = `/api/schedules/${activeScheduleId}/${endpoint}${qs}`;
+  showToast(
+    kind === "rep"
+      ? "Exportando CSV de Ponto (REP-P Portaria 671)..."
+      : "Exportando CSV Pacote Contabilidade / Folha...",
+    "success"
+  );
+}
+
+function renderIntegrationReadinessBanner(data) {
+  const el = document.getElementById("integrationReadinessBanner");
+  if (!el) return;
+  const r = data?.integration_readiness;
+  if (!r || !r.total_active_employees) {
+    el.innerHTML = "";
+    return;
+  }
+  if (r.ready) {
+    el.innerHTML = `
+      <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+        <span><strong>Pronto para integração (Folha / eSocial / REP-P):</strong> ${r.with_cpf}/${r.total_active_employees} com CPF válido • ${r.with_registration_code}/${r.total_active_employees} com matrícula.</span>
+        <span class="text-[11px] text-emerald-800">LGPD: CPFs aparecem mascarados na tela/mural e completos apenas nos arquivos exportados.</span>
+      </div>
+    `;
+  } else {
+    const names = (r.missing_external_id || []).slice(0, 4).map((m) => esc(m.name)).join(", ");
+    const extra = r.missing_external_id_count > 4 ? ` e +${r.missing_external_id_count - 4}` : "";
+    el.innerHTML = `
+      <div class="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <strong>Integração Folha/eSocial (opcional):</strong> ${r.missing_external_id_count} frentista(s) sem CPF ou matrícula (${names}${extra}).
+          <span class="text-amber-800">A escala funciona normalmente, mas preencher o CPF garante vínculo único na contabilidade.</span>
+        </div>
+        ${canEditCurrent() ? `<button type="button" onclick="navigateTo('team')" class="bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-semibold px-2.5 py-1 rounded-lg text-[11px] cursor-pointer shrink-0">Preencher CPFs &rarr;</button>` : ""}
+      </div>
+    `;
+  }
+}
+
 function renderAuditTable(data) {
+  const compSel = document.getElementById("auditCompetenceSelect");
+  const compInfo = document.getElementById("auditCompetenceInfo");
+  const comps = data.payroll_by_competence || [];
+
+  if (compSel) {
+    const prev = selectedAuditCompetence;
+    compSel.innerHTML =
+      `<option value="">Período completo (${data.num_days} dias)</option>` +
+      comps
+        .map(
+          (c) =>
+            `<option value="${esc(c.competence)}" ${prev === c.competence ? "selected" : ""}>${esc(formatCompetenceLabel(c.competence))} — ${esc(c.start_date_br)} a ${esc(c.end_date_br)} (${c.days_in_period}d)</option>`
+        )
+        .join("");
+    if (prev && !comps.some((c) => c.competence === prev)) {
+      selectedAuditCompetence = "";
+      compSel.value = "";
+    }
+  }
+
+  let rows = data.employee_summary || [];
+  let activeCompObj = null;
+  if (selectedAuditCompetence) {
+    activeCompObj = comps.find((c) => c.competence === selectedAuditCompetence) || null;
+    if (activeCompObj) rows = activeCompObj.employees || [];
+  }
+  if (compInfo) {
+    compInfo.textContent = activeCompObj
+      ? `Filtrado para competência ${activeCompObj.competence} (${activeCompObj.start_date_br} a ${activeCompObj.end_date_br})`
+      : `Exibindo toda a escala (${data.days?.[0]?.date_br || ""} a ${data.days?.[data.days.length - 1]?.date_br || ""})`;
+  }
+
+  renderIntegrationReadinessBanner(data);
+
   let sumHtml = `<thead><tr class="bg-slate-100 text-left border-b border-slate-200 text-slate-700">
-    <th class="p-2.5 font-bold">Frentista</th><th class="p-2.5 font-bold">Gênero</th><th class="p-2.5 font-bold">Modo</th>
-    <th class="p-2.5 font-bold">Trab.</th><th class="p-2.5 font-bold">Folgas</th><th class="p-2.5 font-bold">Ausências</th><th class="p-2.5 font-bold">Dom.</th>
+    <th class="p-2.5 font-bold">Frentista / ID (LGPD)</th><th class="p-2.5 font-bold">Gên.</th><th class="p-2.5 font-bold">Modo</th>
+    <th class="p-2.5 font-bold">Trab.</th><th class="p-2.5 font-bold">Folgas</th><th class="p-2.5 font-bold" title="Férias / Atestado / Folga Solicitada">Ausências</th><th class="p-2.5 font-bold">Dom.</th>
     <th class="p-2.5 font-bold">Máx Seg.</th><th class="p-2.5 font-bold">Máx h/sem</th><th class="p-2.5 font-bold">Noturnas</th>
     <th class="p-2.5 font-bold">Trocas</th><th class="p-2.5 font-bold">Feriados</th>
   </tr></thead><tbody>`;
-  for (const s of data.employee_summary) {
+  for (const s of rows) {
+    const idParts = [];
+    if (s.cpf_masked) idParts.push(`CPF ${s.cpf_masked}`);
+    if (s.registration_code) idParts.push(`Mat. ${s.registration_code}`);
+    const idSub = idParts.length
+      ? `<div class="text-[10px] text-slate-500 font-normal">${esc(idParts.join(" • "))}</div>`
+      : `<div class="text-[10px] text-slate-400 font-normal">ID interno ${esc(s.id)}</div>`;
+    const absParts = [];
+    if ((s.vacation_days || 0) > 0) absParts.push(`${s.vacation_days} Fér.`);
+    if ((s.medical_leave_days || 0) > 0) absParts.push(`${s.medical_leave_days} At.`);
+    if ((s.requested_off_days || 0) > 0) absParts.push(`${s.requested_off_days} Solic.`);
+    const absText = absParts.length ? absParts.join(" • ") : String(s.absence_days ?? 0);
+
     sumHtml += `<tr class="border-b border-slate-100 hover:bg-slate-50">
-      <td class="p-2.5 font-semibold text-slate-900">${esc(s.name)}</td>
+      <td class="p-2.5 font-semibold text-slate-900">${esc(s.name)}${idSub}</td>
       <td class="p-2.5">${s.gender}</td>
       <td class="p-2.5 text-slate-600">${esc(s.fixed_shift)}</td>
       <td class="p-2.5 font-medium">${s.days_worked}</td>
       <td class="p-2.5 text-emerald-700 font-medium">${s.days_off}</td>
-      <td class="p-2.5">${s.absence_days ?? 0}</td>
+      <td class="p-2.5 text-slate-700">${esc(absText)}</td>
       <td class="p-2.5 font-medium">${s.sundays_worked}</td>
-      <td class="p-2.5">${s.max_consecutive_days}</td>
-      <td class="p-2.5 font-semibold text-teal-800">${s.max_weekly_hours}h</td>
+      <td class="p-2.5">${s.max_consecutive_days ?? "-"}</td>
+      <td class="p-2.5 font-semibold text-teal-800">${s.max_weekly_hours ?? "-"}h</td>
       <td class="p-2.5">${s.night_hours}h</td>
       <td class="p-2.5">${s.shift_switches}</td>
       <td class="p-2.5 font-bold ${s.holidays_worked > 0 ? "text-violet-700" : "text-slate-500"}">${s.holidays_worked}</td>
@@ -2498,10 +2754,22 @@ function renderLegalReport(data) {
       ${ruleCardsHtml}
     </div>
 
-    <div class="rounded-xl bg-slate-100/80 border border-slate-200 p-3.5 text-[11px] text-slate-600 space-y-1">
-      <div class="font-semibold text-slate-800">Nota Técnica e Rastreabilidade</div>
+    <div class="rounded-xl bg-slate-100/80 border border-slate-200 p-3.5 text-[11px] text-slate-600 space-y-1.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="font-semibold text-slate-800">Nota Técnica, Assinatura Criptográfica e Rastreabilidade</div>
+        ${
+          data.schedule_status === "published"
+            ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${data.integrity_valid !== false ? "bg-emerald-100 text-emerald-900 border border-emerald-300" : "bg-red-100 text-red-900 border border-red-300"}">${data.integrity_valid !== false ? "PUBLICADA • ASSINATURA SHA-256 ÍNTEGRA" : "ATENÇÃO • ASSINATURA DIVERGENTE"}</span>`
+            : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">RASCUNHO (NÃO CONGELADA)</span>`
+        }
+      </div>
       <p>${esc(lr.disclaimer || "")}</p>
-      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-[10px] text-slate-500">
+      <div class="font-mono text-[10px] text-slate-700 bg-white/80 border border-slate-200 rounded-lg px-2.5 py-1.5 break-all">
+        <strong>SHA-256:</strong> ${esc(data.legal_hash || data.computed_legal_hash || "-")}
+        ${lr.ruleset_version ? ` &bull; <strong>Norma:</strong> ${esc(lr.ruleset_version)}` : ""}
+        ${data.published_at ? ` &bull; <strong>Publicada por:</strong> ${esc(data.published_by || "-")} em ${esc(formatDateTimeBR(data.published_at))}` : ""}
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px] text-slate-500">
         <span>Escala #${activeScheduleId || "prévia"} • Emitido em ${esc(nowStr)} por ${esc(currentUser?.username || "sistema")}</span>
         <span>Feriados no período: ${lr.holidays_count} (${lr.holiday_shifts_worked} plantão/ões) • Horas noturnas: ${lr.total_night_hours}h • Ausências: ${lr.total_absence_days} dia(s)</span>
       </div>
@@ -2517,12 +2785,13 @@ function imprimirLaudoLegal() {
   document.body.classList.remove("print-audit-mode");
 }
 
-async function exportarJSONIntegracao() {
+async function exportarLaudoJSON() {
   if (!activeScheduleId) {
     showToast("Salve a escala antes de exportar o JSON de integração.", "warning");
     return;
   }
-  const res = await fetch(`/api/schedules/${activeScheduleId}/export.json`, noCache);
+  const qs = selectedAuditCompetence ? `?competence=${encodeURIComponent(selectedAuditCompetence)}` : "";
+  const res = await fetch(`/api/schedules/${activeScheduleId}/export.json${qs}`, noCache);
   if (!res.ok) {
     showToast("Erro ao gerar JSON de integração.", "error");
     return;
@@ -2531,9 +2800,14 @@ async function exportarJSONIntegracao() {
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8;" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `escala_${activeScheduleId}_rh_folha.json`;
+  const suffix = selectedAuditCompetence ? `_${selectedAuditCompetence}` : "";
+  a.download = `escala_${activeScheduleId}${suffix}_rh_folha.json`;
   a.click();
   showToast("JSON estruturado (Auditoria + Laudo CLT + Escala) exportado!", "success");
+}
+
+async function exportarJSONIntegracao() {
+  return exportarLaudoJSON();
 }
 
 function imprimirMural() {
@@ -2793,9 +3067,46 @@ function renderShifts() {
   if (wizEl) wizEl.innerHTML = html;
 }
 
+function formatCpfDisplay(raw) {
+  const d = String(raw || "").replace(/\D+/g, "").slice(0, 11);
+  if (d.length <= 3) return d;
+  if (d.length <= 6) return `${d.slice(0, 3)}.${d.slice(3)}`;
+  if (d.length <= 9) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6)}`;
+  return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+}
+
+function isValidCpfClient(raw) {
+  const d = String(raw || "").replace(/\D+/g, "");
+  if (!d) return true; // opcional
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += parseInt(d[i], 10) * (10 - i);
+  let r1 = (sum * 10) % 11;
+  if (r1 === 10) r1 = 0;
+  if (r1 !== parseInt(d[9], 10)) return false;
+  sum = 0;
+  for (let i = 0; i < 10; i++) sum += parseInt(d[i], 10) * (11 - i);
+  let r2 = (sum * 10) % 11;
+  if (r2 === 10) r2 = 0;
+  return r2 === parseInt(d[10], 10);
+}
+
+function updateEmpCpf(idx, inputEl) {
+  const digits = String(inputEl.value || "").replace(/\D+/g, "").slice(0, 11);
+  inputEl.value = formatCpfDisplay(digits);
+  employees[idx].cpf = digits;
+  const ok = isValidCpfClient(digits);
+  inputEl.classList.toggle("border-red-400", !ok);
+  inputEl.classList.toggle("bg-red-50", !ok);
+  inputEl.title = ok
+    ? "CPF opcional para integração eSocial/Folha/REP-P"
+    : "CPF inválido (verifique os 11 dígitos)";
+  markTeamDirty();
+}
+
 function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
   if (!rows.length) {
-    return `<tr><td colspan="${includeAbsencesCol ? 7 : 6}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
+    return `<tr><td colspan="${includeAbsencesCol ? 9 : 6}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
   }
   return rows
     .map(({ e, idx }) => {
@@ -2807,8 +3118,22 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
             </button>
           </td>`
         : "";
+      const cpfOk = isValidCpfClient(e.cpf || "");
+      const idCols = includeAbsencesCol
+        ? `<td class="py-1.5 pr-2">
+            <input class="w-28 border ${cpfOk ? "border-slate-300 bg-white" : "border-red-400 bg-red-50"} rounded-lg px-2 py-1 font-mono text-[11px]"
+              placeholder="000.000.000-00" maxlength="14" value="${esc(formatCpfDisplay(e.cpf || ""))}"
+              oninput="updateEmpCpf(${idx}, this)" title="${cpfOk ? "CPF opcional para integração eSocial/Folha/REP-P" : "CPF inválido"}" />
+          </td>
+          <td class="py-1.5 pr-2">
+            <input class="w-20 border border-slate-300 rounded-lg px-2 py-1 bg-white font-mono text-[11px]"
+              placeholder="Opcional" maxlength="40" value="${esc(e.registration_code || "")}"
+              onchange="employees[${idx}].registration_code=this.value.trim(); markTeamDirty();" />
+          </td>`
+        : "";
       return `<tr class="border-b border-slate-100 hover:bg-slate-50/70">
         <td class="py-1.5 pr-2"><input class="w-full min-w-[110px] border border-slate-300 rounded-lg px-2 py-1 bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value.trim(); markTeamDirty();" /></td>
+        ${idCols}
         <td class="py-1.5 pr-2">
           <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].gender=this.value; markTeamDirty();">
             <option value="M" ${e.gender === "M" ? "selected" : ""}>M</option>
@@ -2850,8 +3175,15 @@ function renderEmployees() {
   document.getElementById("empCount").textContent = employees.length;
   updateTeamDirtyUI();
   const term = (document.getElementById("empSearch")?.value || "").trim().toLowerCase();
+  const termDigits = term.replace(/\D+/g, "");
   const allRows = employees.map((e, idx) => ({ e, idx }));
-  const filteredRows = allRows.filter(({ e }) => !term || e.name.toLowerCase().includes(term));
+  const filteredRows = allRows.filter(
+    ({ e }) =>
+      !term ||
+      e.name.toLowerCase().includes(term) ||
+      (e.registration_code || "").toLowerCase().includes(term) ||
+      (termDigits && (e.cpf || "").includes(termDigits))
+  );
 
   const tbody = document.getElementById("employeesBody");
   if (tbody) tbody.innerHTML = buildEmployeeRowsHtml(filteredRows, true);
@@ -2922,6 +3254,8 @@ function addEmployee(preferredShift = undefined) {
     prev_sundays_streak: 0,
     prev_consecutive_days: 0,
     absences: [],
+    registration_code: "",
+    cpf: "",
   });
   markTeamDirty();
   renderEmployees();
@@ -3883,11 +4217,13 @@ function renderHistoryTable() {
             const endISO = addDaysISO(h.start_date, h.num_days - 1);
             const nextISO = addDaysISO(h.start_date, h.num_days);
             const isActive = h.id === activeScheduleId;
+            const isPub = h.status === "published";
             return `
               <tr class="border-b border-slate-100 hover:bg-slate-50">
                 <td class="py-3 px-3 font-bold text-slate-900 whitespace-nowrap">
                   ${formatBR(h.start_date)} a ${formatBR(endISO)}
                   ${isActive ? `<span class="ml-1.5 px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[10px] font-bold">Aberta</span>` : ""}
+                  ${isPub ? `<span class="ml-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">Publicada</span>` : `<span class="ml-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold">Rascunho</span>`}
                 </td>
                 <td class="py-3 px-3">${h.num_days} dias</td>
                 <td class="py-3 px-3">${esc(h.created_by)}</td>
@@ -4005,16 +4341,32 @@ async function carregarAdminDados() {
   if (stRes.ok) stations = await stRes.json();
   if (uRes.ok) adminUsers = await uRes.json();
 
+  const billingBadge = (st) => {
+    const map = {
+      active: { cls: "bg-emerald-100 text-emerald-900 border-emerald-200", label: "Pagante Ativo" },
+      trial: { cls: "bg-slate-100 text-slate-700 border-slate-200", label: "Trial" },
+      past_due: { cls: "bg-amber-100 text-amber-900 border-amber-200", label: "Inadimplente" },
+      suspended: { cls: "bg-red-100 text-red-900 border-red-200", label: "Suspenso" },
+    };
+    const m = map[st] || map.trial;
+    return `<span class="inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold ${m.cls}">${m.label}</span>`;
+  };
+
   document.getElementById("adminStationsList").innerHTML = stations
     .map(
       (s) => `
-      <div class="flex items-center justify-between gap-2 bg-slate-50 px-3.5 py-3 rounded-xl border border-slate-200">
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-3 rounded-xl border border-slate-200">
         <div>
-          <div class="text-sm font-bold text-slate-900">${esc(s.name)} ${s.code ? `<span class="text-xs font-medium text-slate-500">(${esc(s.code)})</span>` : ""}</div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-sm font-bold text-slate-900">${esc(s.name)} ${s.code ? `<span class="text-xs font-medium text-slate-500">(${esc(s.code)})</span>` : ""}</span>
+            ${billingBadge(s.billing_status)}
+            ${s.billing_status === "active" && s.integration_auto_send ? `<span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-bold">Auto-Envio ON</span>` : ""}
+          </div>
           <div class="text-[11px] text-slate-500 mt-0.5">${s.emp_count ?? 0} frentista(s) • ${s.schedule_count ?? 0} escala(s) salva(s)</div>
         </div>
-        <div class="flex items-center gap-2 shrink-0 text-xs">
+        <div class="flex flex-wrap items-center gap-2 shrink-0 text-xs">
           <button onclick="selecionarPostoEInicio(${s.id})" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer">Abrir</button>
+          <button onclick="abrirModalIntegracoesPosto(${s.id})" class="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 font-semibold cursor-pointer">Integrações &amp; Plano</button>
           <button onclick="abrirModalEditarPosto(${s.id})" class="text-teal-700 hover:underline font-semibold cursor-pointer">Editar</button>
           <button onclick="confirmarExcluirPosto(${s.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>
         </div>
@@ -4326,6 +4678,173 @@ function confirmarExcluirUsuario(id) {
       showToast(`Usuário "${username}" removido.`, "success");
     },
   });
+}
+
+async function abrirModalIntegracoesPosto(stationId) {
+  const res = await fetch(`/api/stations/${stationId}/integrations`, noCache);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(data, "Erro ao carregar integrações do posto."), "error");
+    return;
+  }
+
+  const renderModal = (cfg, revealSecrets = null) => {
+    const isPaid = cfg.billing_status === "active";
+    const r = cfg.integration_readiness || {};
+    const readinessHtml = r.total_active_employees
+      ? `<div class="rounded-lg border ${r.ready ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-200 bg-amber-50 text-amber-950"} px-3 py-2 text-[11px]">
+          <strong>Prontidão dos frentistas:</strong> ${r.with_cpf || 0}/${r.total_active_employees} com CPF válido • ${r.with_registration_code || 0}/${r.total_active_employees} com matrícula.
+          ${r.ready ? "Pronto para envio automático." : "Recomendado preencher CPF em Equipe & Turnos para chave única na folha/eSocial."}
+        </div>`
+      : "";
+
+    const revealedHtml =
+      revealSecrets && (revealSecrets.plain_api_token || revealSecrets.plain_webhook_secret)
+        ? `<div class="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-[11px] text-emerald-950 space-y-1.5">
+            <div class="font-bold">Credenciais geradas (exibidas apenas uma vez — copie agora):</div>
+            ${revealSecrets.plain_api_token ? `<div><strong>API Token (Bearer):</strong> <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200 break-all">${esc(revealSecrets.plain_api_token)}</code></div>` : ""}
+            ${revealSecrets.plain_webhook_secret ? `<div><strong>Segredo HMAC Webhook:</strong> <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200 break-all">${esc(revealSecrets.plain_webhook_secret)}</code></div>` : ""}
+          </div>`
+        : "";
+
+    openGenericModal({
+      title: `Integrações & Plano — ${cfg.station_name}`,
+      bodyHtml: `
+        <div class="space-y-3 text-xs">
+          ${revealedHtml}
+          ${readinessHtml}
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Status de Assinatura do Posto</label>
+            <select id="intBillingStatus" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600 font-semibold">
+              <option value="trial" ${cfg.billing_status === "trial" ? "selected" : ""}>Trial (Gratuito / Avaliação — sem envio automático)</option>
+              <option value="active" ${cfg.billing_status === "active" ? "selected" : ""}>Pagante Ativo (Libera Webhook, API Token e E-mails automáticos)</option>
+              <option value="past_due" ${cfg.billing_status === "past_due" ? "selected" : ""}>Inadimplente (Integrações pausadas)</option>
+              <option value="suspended" ${cfg.billing_status === "suspended" ? "selected" : ""}>Suspenso (Integrações bloqueadas)</option>
+            </select>
+          </div>
+
+          <div id="intPaidGateNotice" class="${isPaid ? "hidden" : ""} rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+            <strong>Recurso exclusivo de posto pagante:</strong> altere o status para <strong>Pagante Ativo</strong> para habilitar envio automático de webhooks, e-mails e consumo por API Token (HTTP 402 enquanto não pagante).
+          </div>
+
+          <div id="intPaidControls" class="space-y-3 ${isPaid ? "" : "opacity-60"}">
+            <label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <input id="intAutoSend" type="checkbox" ${cfg.auto_send ? "checked" : ""} ${isPaid ? "" : "disabled"} class="mt-0.5 accent-teal-700" />
+              <span>
+                <strong class="text-slate-900">Envio automático ao publicar/congelar escala</strong><br/>
+                <span class="text-[11px] text-slate-500">Dispara webhook assinado HMAC-SHA256 e notifica os destinatários configurados assim que a escala é publicada.</span>
+              </span>
+            </label>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">URL do Webhook (ERP / Folha / Automação HTTPS)</label>
+              <input id="intWebhookUrl" type="url" value="${esc(cfg.webhook_url || "")}" placeholder="https://api.contabilidade.com.br/webhooks/escala"
+                class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600 font-mono text-[11px]" />
+              <div class="flex flex-wrap items-center justify-between gap-2 mt-1 text-[11px] text-slate-500">
+                <span>Segredo HMAC: <code>${cfg.has_webhook_secret ? esc(cfg.webhook_secret_preview) : "será gerado ao salvar"}</code></span>
+                <label class="inline-flex items-center gap-1 cursor-pointer">
+                  <input id="intRotateSecret" type="checkbox" ${isPaid ? "" : "disabled"} class="accent-teal-700" />
+                  Rotacionar HMAC
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">E-mails para envio automático (separados por vírgula)</label>
+              <input id="intEmails" type="text" value="${esc((cfg.emails || []).join(", "))}" placeholder="folha@contabilidade.com.br, rh@rede.com.br"
+                class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+            </div>
+
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-800">API Pull (Bearer Token)</span>
+                <label class="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                  <input id="intRotateToken" type="checkbox" ${isPaid ? "" : "disabled"} class="accent-teal-700" />
+                  ${cfg.has_api_token ? "Rotacionar Token" : "Gerar Token"}
+                </label>
+              </div>
+              <div class="text-[11px] text-slate-600">Token atual: <code>${cfg.has_api_token ? esc(cfg.api_token_preview) : "nenhum"}</code></div>
+              <div class="text-[10px] font-mono text-slate-500 break-all">GET ${esc(window.location.origin + (cfg.pull_endpoint || ""))}</div>
+            </div>
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" id="btnTestWebhook" ${isPaid && cfg.webhook_url ? "" : "disabled"} class="px-3 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-40 text-slate-800 cursor-pointer mr-auto">
+          Testar Webhook
+        </button>
+        <button type="button" onclick="closeGenericModal()" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>
+        <button type="button" id="btnSaveStationInt" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Integrações</button>
+      `,
+    });
+
+    const billSel = document.getElementById("intBillingStatus");
+    const syncPaidToggle = () => {
+      const active = billSel.value === "active";
+      document.getElementById("intPaidGateNotice").classList.toggle("hidden", active);
+      document.getElementById("intPaidControls").classList.toggle("opacity-60", !active);
+      const autoCb = document.getElementById("intAutoSend");
+      const rotTok = document.getElementById("intRotateToken");
+      const rotSec = document.getElementById("intRotateSecret");
+      autoCb.disabled = !active;
+      rotTok.disabled = !active;
+      rotSec.disabled = !active;
+      if (!active) {
+        autoCb.checked = false;
+        rotTok.checked = false;
+        rotSec.checked = false;
+      }
+    };
+    billSel.onchange = syncPaidToggle;
+
+    document.getElementById("btnTestWebhook").onclick = async () => {
+      const rTest = await fetch(`/api/stations/${stationId}/integrations/test-webhook`, { method: "POST" });
+      const dTest = await rTest.json().catch(() => ({}));
+      if (!rTest.ok) {
+        showToast(extractApiError(dTest, "Falha ao testar webhook."), "error");
+        return;
+      }
+      if (dTest.ok) {
+        showToast(`Webhook respondeu HTTP ${dTest.delivery?.http_status || 200}!`, "success");
+      } else {
+        showToast(`Webhook não confirmou entrega: ${dTest.delivery?.error || "sem resposta"}.`, "warning", 6000);
+      }
+    };
+
+    document.getElementById("btnSaveStationInt").onclick = async () => {
+      const emailsRaw = (document.getElementById("intEmails").value || "")
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const payload = {
+        billing_status: billSel.value,
+        webhook_url: (document.getElementById("intWebhookUrl").value || "").trim(),
+        emails: emailsRaw,
+        auto_send: !!document.getElementById("intAutoSend").checked,
+        rotate_api_token: !!document.getElementById("intRotateToken").checked,
+        rotate_webhook_secret: !!document.getElementById("intRotateSecret").checked,
+      };
+      const rSave = await fetch(`/api/stations/${stationId}/integrations`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const dSave = await rSave.json().catch(() => ({}));
+      if (!rSave.ok) {
+        showToast(extractApiError(dSave, "Erro ao salvar integrações."), "error", 6000);
+        return;
+      }
+      await carregarAdminDados();
+      showToast("Configurações de plano e integrações salvas!", "success");
+      if (dSave.plain_api_token || dSave.plain_webhook_secret) {
+        renderModal(dSave, dSave);
+      } else {
+        closeGenericModal();
+      }
+    };
+  };
+
+  renderModal(data, null);
 }
 
 // Fechar modais e popover com ESC ou clique fora

@@ -76,6 +76,12 @@ def init_db():
                 holidays_json TEXT NOT NULL DEFAULT '[]',
                 default_start_date TEXT NOT NULL DEFAULT '2026-12-21',
                 default_num_days INTEGER NOT NULL DEFAULT 35,
+                billing_status TEXT NOT NULL DEFAULT 'trial',
+                integration_webhook_url TEXT NOT NULL DEFAULT '',
+                integration_webhook_secret TEXT NOT NULL DEFAULT '',
+                integration_api_token TEXT NOT NULL DEFAULT '',
+                integration_emails_json TEXT NOT NULL DEFAULT '[]',
+                integration_auto_send INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
 
@@ -108,7 +114,9 @@ def init_db():
                 fixed_shift TEXT,
                 prev_sundays_streak INTEGER NOT NULL DEFAULT 0,
                 prev_consecutive_days INTEGER NOT NULL DEFAULT 0,
-                absences_json TEXT NOT NULL DEFAULT '[]'
+                absences_json TEXT NOT NULL DEFAULT '[]',
+                registration_code TEXT NOT NULL DEFAULT '',
+                cpf TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS schedules (
@@ -118,6 +126,10 @@ def init_db():
                 num_days INTEGER NOT NULL,
                 holidays_json TEXT NOT NULL,
                 result_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'draft',
+                published_at TEXT,
+                published_by TEXT,
+                legal_hash TEXT NOT NULL DEFAULT '',
                 created_by TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
@@ -148,6 +160,18 @@ def init_db():
             conn.execute("ALTER TABLE stations ADD COLUMN default_start_date TEXT NOT NULL DEFAULT '2026-12-21'")
         if "default_num_days" not in st_cols:
             conn.execute("ALTER TABLE stations ADD COLUMN default_num_days INTEGER NOT NULL DEFAULT 35")
+        if "billing_status" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN billing_status TEXT NOT NULL DEFAULT 'trial'")
+        if "integration_webhook_url" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN integration_webhook_url TEXT NOT NULL DEFAULT ''")
+        if "integration_webhook_secret" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN integration_webhook_secret TEXT NOT NULL DEFAULT ''")
+        if "integration_api_token" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN integration_api_token TEXT NOT NULL DEFAULT ''")
+        if "integration_emails_json" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN integration_emails_json TEXT NOT NULL DEFAULT '[]'")
+        if "integration_auto_send" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN integration_auto_send INTEGER NOT NULL DEFAULT 0")
 
         usr_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
         if "must_change_password" not in usr_cols:
@@ -156,6 +180,20 @@ def init_db():
         emp_cols = [r["name"] for r in conn.execute("PRAGMA table_info(employees)").fetchall()]
         if "absences_json" not in emp_cols:
             conn.execute("ALTER TABLE employees ADD COLUMN absences_json TEXT NOT NULL DEFAULT '[]'")
+        if "registration_code" not in emp_cols:
+            conn.execute("ALTER TABLE employees ADD COLUMN registration_code TEXT NOT NULL DEFAULT ''")
+        if "cpf" not in emp_cols:
+            conn.execute("ALTER TABLE employees ADD COLUMN cpf TEXT NOT NULL DEFAULT ''")
+
+        sched_cols = [r["name"] for r in conn.execute("PRAGMA table_info(schedules)").fetchall()]
+        if "status" not in sched_cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN status TEXT NOT NULL DEFAULT 'draft'")
+        if "published_at" not in sched_cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN published_at TEXT")
+        if "published_by" not in sched_cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN published_by TEXT")
+        if "legal_hash" not in sched_cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN legal_hash TEXT NOT NULL DEFAULT ''")
 
         for st in conn.execute("SELECT id, holidays_json FROM stations").fetchall():
             norm = _normalize_legacy_holidays_json(st["holidays_json"])
