@@ -378,6 +378,7 @@ def plan_schedule_repair(
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return {
             "feasible": False,
+            "timed_out": status == cp_model.UNKNOWN,
             "mode": mode,
             "mode_label": REPAIR_MODE_LABELS[mode],
             "cutoff_date": dates[cut_idx].isoformat(),

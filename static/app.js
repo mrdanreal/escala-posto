@@ -137,7 +137,15 @@ function showToast(message, type = "info") {
   setTimeout(() => el.remove(), 4500);
 }
 
-function openGenericModal({ title, bodyHtml, footerHtml }) {
+function openGenericModal({ title, bodyHtml, footerHtml, wide = false }) {
+  const box = document.querySelector("#genericModal > div");
+  if (box) {
+    box.classList.toggle("max-w-md", !wide);
+    box.classList.toggle("max-w-3xl", wide);
+  }
+  const body = document.getElementById("genericModalBody");
+  body.classList.toggle("max-h-[70vh]", wide);
+  body.classList.toggle("overflow-y-auto", wide);
   document.getElementById("genericModalTitle").textContent = title;
   document.getElementById("genericModalBody").innerHTML = bodyHtml;
   document.getElementById("genericModalFooter").innerHTML = footerHtml;
@@ -1835,7 +1843,7 @@ function syncManualEditUI() {
 
   const isPublished = isCurrentSchedulePublished();
   const hasSched = !!lastResult && !!activeScheduleId;
-  const editable = canEditCurrent() && hasSched && !isPublished;
+  const editable = canEditCurrent() && hasSched;
   const errC = (getActiveDisplayResult()?.consistency?.error_count) || 0;
 
   if (bar) bar.classList.toggle("hidden", !manualEditMode);
@@ -1848,10 +1856,10 @@ function syncManualEditUI() {
       statusBadge.classList.remove("hidden");
       if (isPublished) {
         statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300";
-        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-600"></span> Publicada &bull; Congelada`;
+        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-600"></span> Publicada v${lastResult.version || 1} &bull; Congelada`;
       } else {
         statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-300";
-        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-400"></span> Rascunho`;
+        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-400"></span> Rascunho${(lastResult.version || 1) > 1 ? ` v${lastResult.version}` : ""}`;
       }
     }
   }
@@ -1869,10 +1877,14 @@ function syncManualEditUI() {
               ${hashShort ? `<code class="px-2 py-0.5 rounded bg-white/80 border border-emerald-200 text-[11px] font-mono text-slate-800">${esc(hashShort)}&hellip;</code>` : ""}
             </div>
             <div class="text-[11px] opacity-85">
-              Publicada por <strong>${esc(lastResult.published_by || "sistema")}</strong>${lastResult.published_at ? ` em ${esc(formatDateTimeBR(lastResult.published_at))}` : ""}. Edições diretas ficam bloqueadas até reabertura para rascunho.
+              Versão <strong>v${lastResult.version || 1}</strong> publicada por <strong>${esc(lastResult.published_by || "sistema")}</strong>${lastResult.published_at ? ` em ${esc(formatDateTimeBR(lastResult.published_at))}` : ""}${lastResult.effective_from && (lastResult.version || 1) > 1 ? ` • retificada a partir de ${esc(formatBR(lastResult.effective_from))}${lastResult.retification_reason ? ` (${esc(lastResult.retification_reason)})` : ""}` : ""}.
+              ${canEditCurrent() ? "Para mudar daqui para frente use <strong>Retificar</strong>: dias que já passaram ficam travados e a equipe é avisada de cada mudança." : ""}
             </div>
           </div>
-          ${canEditCurrent() ? `<button type="button" onclick="reabrirEscalaAtual()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 cursor-pointer shrink-0">Reabrir Rascunho</button>` : ""}
+          <div class="flex flex-wrap gap-2 shrink-0">
+            <button type="button" onclick="abrirHistoricoVersoes()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 cursor-pointer">Versões &amp; ciência</button>
+            ${canEditCurrent() ? `<button type="button" onclick="abrirModalReparo()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Resolver / Retificar</button>` : ""}
+          </div>
         </div>
       `;
     } else {
@@ -1908,7 +1920,7 @@ function syncManualEditUI() {
     } else {
       btn.classList.remove("hidden");
       btn.disabled = !editable;
-      btn.textContent = manualEditMode ? "Cancelar Edição" : "Editar Escala";
+      btn.textContent = manualEditMode ? "Cancelar Edição" : isPublished ? "Retificar Escala" : "Editar Escala";
       btn.className = manualEditMode
         ? "bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer"
         : "bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer";
@@ -2016,12 +2028,12 @@ function ensureManualEditStarted() {
 function openCellEditPopover(ev, dayIdx, empId) {
   ev.stopPropagation();
   if (!canEditCurrent() || !lastResult || !activeScheduleId) return;
-  if (isCurrentSchedulePublished()) {
-    showToast("Escala publicada e congelada. Clique em 'Reabrir Rascunho' para editar.", "warning");
-    return;
-  }
   const data = getActiveDisplayResult();
   const day = data?.days?.[dayIdx];
+  if (day && isDayLockedForRetification(day.date)) {
+    showToast("Este dia já aconteceu e não pode ser redistribuído. Para atestado retroativo, lance em Férias & Atestados.", "warning", 6000);
+    return;
+  }
   const emp = data?.employee_summary?.find((e) => e.id === empId);
   if (!day || !emp) return;
 
@@ -2099,7 +2111,13 @@ function alternarEdicaoManual() {
   if (currentScheduleSubtab !== "matrix") switchScheduleSubtab("matrix");
   syncManualEditUI();
   renderResult(manualPreviewResult, true);
-  showToast("Clique em qualquer turno ou folga na tabela para alterar. Salve ao concluir.", "info");
+  showToast(
+    isCurrentSchedulePublished()
+      ? "Modo retificação: altere de hoje em diante (dias passados travados). Use 'Resolver automaticamente' para o sistema ajustar o resto."
+      : "Clique em qualquer turno ou folga na tabela para alterar. Salve ao concluir.",
+    "info",
+    6000
+  );
 }
 
 function cancelarEdicaoManual() {
@@ -2185,6 +2203,10 @@ async function salvarEdicaoManual() {
   if (!manualEditMode || !activeScheduleId || !manualDraftDays) return;
   const audited = await revisarConsistenciaManual(false);
   if (!audited) return;
+  if (isCurrentSchedulePublished()) {
+    abrirModalRetificacaoManual();
+    return;
+  }
 
   const errC = audited.consistency?.error_count || 0;
   const warnC = audited.consistency?.warning_count || 0;
@@ -2270,8 +2292,9 @@ function renderConsistencyBanner(data) {
       : "";
 
   const quickEditBtn =
-    canEditCurrent() && !manualEditMode && errC > 0
-      ? `<button type="button" onclick="alternarEdicaoManual()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Corrigir Manualmente</button>`
+    canEditCurrent() && errC > 0 && activeScheduleId
+      ? `${!manualEditMode ? `<button type="button" onclick="alternarEdicaoManual()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-red-50 border border-red-300 text-red-800 cursor-pointer">Corrigir Manualmente</button>` : ""}
+         <button type="button" onclick="abrirModalReparo()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Resolver Automaticamente</button>`
       : "";
 
   el.innerHTML = `
@@ -2500,7 +2523,8 @@ function renderScheduleMatrix() {
       const isEdited = manualEditMode && origVal !== undefined && origVal !== val;
       const issueTitle = cellIssues.map((i) => i.message).join(" | ") || (isRemovedWork ? `${emp.name} foi excluído do cadastro do posto.` : "");
 
-      const canDirectEdit = canEditCurrent() && !!activeScheduleId && !isCurrentSchedulePublished();
+      const dayLocked = isDayLockedForRetification(day.date);
+      const canDirectEdit = canEditCurrent() && !!activeScheduleId && !dayLocked;
       const ring = hasErr || isRemovedWork
         ? "ring-2 ring-red-500"
         : isEdited
@@ -2508,7 +2532,7 @@ function renderScheduleMatrix() {
           : hasWarn
             ? "ring-2 ring-amber-300"
             : "";
-      const cellTitle = issueTitle || (canDirectEdit ? "Clique para alterar o turno ou folga" : "");
+      const cellTitle = issueTitle || (canDirectEdit ? "Clique para alterar o turno ou folga" : dayLocked && canEditCurrent() ? "Dia já realizado — travado" : "");
 
       if (canDirectEdit) {
         html += `<td class="p-1.5"><button type="button" onclick="openCellEditPopover(event, ${dIdx}, '${esc(emp.id)}')" title="${esc(cellTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:ring-2 hover:ring-teal-500/70 transition ${badge} ${ring}">${esc(val)}</button></td>`;
@@ -2525,7 +2549,11 @@ function renderScheduleMatrix() {
         : cnt < 3
           ? "text-amber-700 font-bold"
           : "text-slate-600";
-      html += `<td title="${esc(minIss ? minIss.message : "")}" class="p-2 text-center no-print ${cls}">${cnt}</td>`;
+      if (minIss && canEditCurrent() && activeScheduleId && !isDayLockedForRetification(day.date)) {
+        html += `<td class="p-1 text-center no-print"><button type="button" onclick="abrirAssistenteCobertura(${dIdx}, '${esc(s)}')" title="${esc(minIss.message)} — clique: quem pode cobrir?" class="px-2 py-0.5 rounded-md cursor-pointer hover:ring-2 hover:ring-red-500 ${cls}">${cnt} <span class="text-[10px] underline">cobrir</span></button></td>`;
+      } else {
+        html += `<td title="${esc(minIss ? minIss.message : "")}" class="p-2 text-center no-print ${cls}">${cnt}</td>`;
+      }
     }
     html += `</tr>`;
   }
@@ -3488,12 +3516,27 @@ async function refreshStationConfigKeepView() {
 }
 
 function switchAbsencesTab(tab) {
-  currentAbsencesTab = tab === "medical" ? "medical" : "vacations";
+  currentAbsencesTab = ["medical", "requests"].includes(tab) ? tab : "vacations";
   const isVac = currentAbsencesTab === "vacations";
+  const isReq = currentAbsencesTab === "requests";
   const vacTab = document.getElementById("absTab-vacations");
   const medTab = document.getElementById("absTab-medical");
+  const reqTab = document.getElementById("absTab-requests");
   const vacPanel = document.getElementById("absPanel-vacations");
   const medPanel = document.getElementById("absPanel-medical");
+  const reqPanel = document.getElementById("absPanel-requests");
+  const tabOn = "px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer";
+  const tabOff = "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer";
+  if (reqTab) reqTab.className = isReq ? tabOn : tabOff;
+  if (reqPanel) reqPanel.classList.toggle("hidden", !isReq);
+  if (isReq) {
+    if (vacTab) vacTab.className = tabOff;
+    if (medTab) medTab.className = tabOff;
+    if (vacPanel) vacPanel.classList.add("hidden");
+    if (medPanel) medPanel.classList.add("hidden");
+    carregarSolicitacoesEquipe();
+    return;
+  }
 
   if (vacTab) {
     vacTab.className = isVac
@@ -3501,7 +3544,7 @@ function switchAbsencesTab(tab) {
       : "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer";
   }
   if (medTab) {
-    medTab.className = !isVac
+    medTab.className = currentAbsencesTab === "medical"
       ? "px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer"
       : "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer";
   }
@@ -3680,6 +3723,7 @@ function renderAbsencesView() {
   updateVacDurationPreview();
   renderVacationSummaryAndList();
   renderMedicalHistoryList();
+  carregarSolicitacoesEquipe();
 }
 
 function renderVacationSummaryAndList() {
@@ -4054,7 +4098,19 @@ async function lancarAtestadoMedico() {
 
   const bannerEl = document.getElementById("medLastActionBanner");
   const updated = data.updated_schedules || [];
-  if (bannerEl) {
+  const pubs = data.skipped_published_schedules || [];
+  const empLabel = employees.find((e) => e.id === empId)?.name || empId;
+  if (bannerEl && pubs.length) {
+    bannerEl.innerHTML = `
+      <div class="rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="space-y-1 text-xs">
+          <div class="font-bold text-sm">Atestado registrado — a escala publicada precisa ser retificada</div>
+          <div>A escala de ${esc(formatBR(pubs[0].start_date))} a ${esc(formatBR(pubs[0].end_date))} está publicada. O reparo mínimo ajusta só o necessário e mostra quem precisa ser avisado.</div>
+        </div>
+        <button type="button" id="btnMedRepairPublished" class="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold px-4 py-2 rounded-xl cursor-pointer shrink-0">Reparar escala publicada &rarr;</button>
+      </div>`;
+    document.getElementById("btnMedRepairPublished").onclick = () => tratarAusenciaEmEscalaPublicada(data, empLabel, start, end, "Atestado");
+  } else if (bannerEl) {
     if (updated.length) {
       const sc = updated[0];
       const uncov = sc.uncovered_days || [];
@@ -4179,6 +4235,8 @@ function abrirModalAtestadoRapido() {
     }
     closeGenericModal();
     await refreshStationConfigKeepView();
+    const empName = employees.find((e) => e.id === empId)?.name || empId;
+    if (await tratarAusenciaEmEscalaPublicada(data, empName, start, end, "Atestado")) return;
     const sc = (data.updated_schedules || []).find((u) => u.schedule_id === activeScheduleId) || data.updated_schedules?.[0];
     const uncov = sc?.uncovered_days || [];
     if (uncov.length) {
@@ -4845,6 +4903,591 @@ async function abrirModalIntegracoesPosto(stationId) {
   };
 
   renderModal(data, null);
+}
+
+/* ===================== REPARO, COBERTURA PONTUAL, RETIFICAÇÃO E EQUIPE ===================== */
+
+let repairState = null;
+
+function todayISO() {
+  return toISODateLocal(new Date());
+}
+
+function isDayLockedForRetification(dayIso) {
+  return isCurrentSchedulePublished() && dayIso < todayISO();
+}
+
+function currentDraftForServer() {
+  return manualEditMode && manualDraftDays ? manualDraftDays : [];
+}
+
+function defaultRepairCutoff() {
+  const days = lastResult?.days || [];
+  if (!days.length) return todayISO();
+  const first = days[0].date;
+  const last = days[days.length - 1].date;
+  const t = todayISO();
+  if (t < first) return first;
+  if (t > last) return last;
+  return t;
+}
+
+function renderChangeChip(c) {
+  return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] ${c.urgent ? "border-red-300 bg-red-50 text-red-900" : "border-slate-200 bg-white text-slate-700"}">
+    <strong>${esc(c.date_br.slice(0, 5))}</strong> ${esc(c.before)} &rarr; <strong>${esc(c.after)}</strong>
+  </span>`;
+}
+
+function renderWhoToNotify(affected, minNoticeHours) {
+  const active = (affected || []).filter((a) => a.active);
+  if (!active.length) {
+    return `<div class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">Ninguém da equipe precisa ser avisado: nenhuma escala individual mudou.</div>`;
+  }
+  const urgent = active.filter((a) => a.urgent).length;
+  return `
+    <div class="rounded-xl border-2 border-amber-300 bg-amber-50/70 p-3 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-sm font-bold text-amber-950">Quem precisa ser avisado (${active.length})</div>
+        ${urgent ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-600 text-white">${urgent} com mudança em menos de ${minNoticeHours}h &mdash; avise pessoalmente</span>` : ""}
+      </div>
+      <p class="text-[11px] text-amber-900">Ao aplicar, cada pessoa recebe o aviso no app da equipe com as datas alteradas e confirma a ciência.</p>
+      <div class="space-y-1.5">
+        ${active
+          .map(
+            (a) => `
+          <div class="bg-white rounded-lg border ${a.urgent ? "border-red-300" : "border-amber-200"} p-2">
+            <div class="text-xs font-bold text-slate-900 mb-1">${esc(a.employee_name)} ${a.urgent ? `<span class="ml-1 text-[10px] font-bold text-red-700">URGENTE</span>` : ""}</div>
+            <div class="flex flex-wrap gap-1">${a.changes.map(renderChangeChip).join("")}</div>
+          </div>`
+          )
+          .join("")}
+      </div>
+    </div>`;
+}
+
+function abrirModalReparo(opts = {}) {
+  if (!activeScheduleId || !lastResult || !canEditCurrent()) return;
+  closeCellEditPopover();
+  repairState = { cutoff: opts.cutoff || defaultRepairCutoff(), reason: opts.reason || "", plan: null, mode: "auto" };
+  renderRepairModal();
+  executarPlanoReparo("auto");
+}
+
+function renderRepairModal() {
+  const st = repairState;
+  const published = isCurrentSchedulePublished();
+  const plan = st.plan;
+  const steps = [
+    ["Cobertura pontual", "Clique na contagem vermelha de um turno no mural para ver quem pode cobrir."],
+    ["Reparo mínimo", "Mexe no menor número de pessoas possível, CLT intacta."],
+    ["Planos B", "Tira alguém do turno fixo pontualmente ou sinaliza falta de reforço — nunca viola a CLT."],
+    ["Regenerar restante", "Redistribui todo o período a partir do corte (passado preservado)."],
+  ];
+  const activeStep = !plan ? 1 : plan.mode === "regenerate" ? 3 : plan.mode === "minimal" ? 1 : 2;
+  const stepsHtml = steps
+    .map(
+      ([t, d], i) => `
+      <div class="flex-1 min-w-[140px] rounded-lg border p-2 ${i === activeStep ? "border-teal-500 bg-teal-50" : "border-slate-200 bg-white"}">
+        <div class="text-[11px] font-bold ${i === activeStep ? "text-teal-900" : "text-slate-700"}">${i + 1}. ${t}</div>
+        <div class="text-[10px] text-slate-500 leading-snug">${d}</div>
+      </div>`
+    )
+    .join("");
+
+  let resultHtml = `<div class="text-xs text-slate-500 py-6 text-center">Calculando a menor mudança possível&hellip;</div>`;
+  if (plan && plan.feasible === false) {
+    resultHtml = `
+      <div class="rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-950 space-y-1">
+        <div class="font-bold text-sm">Nenhum plano legal encontrado a partir de ${esc(formatBR(plan.cutoff_date))}</div>
+        <div>${esc(plan.message || "")}</div>
+        <div class="text-[11px]">Tentativas: ${(plan.attempts || []).map((a) => `<span class="line-through">${esc(a.label)}</span>`).join(" • ")}</div>
+      </div>`;
+  } else if (plan && plan.feasible) {
+    const errC = plan.audit?.error_count || 0;
+    const shortfall = plan.coverage_shortfall || [];
+    const devs = plan.fixed_shift_deviations || [];
+    const failed = (plan.attempts || []).filter((a) => !a.feasible);
+    resultHtml = `
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${plan.mode === "minimal" ? "bg-emerald-100 text-emerald-900" : plan.mode === "regenerate" ? "bg-indigo-100 text-indigo-900" : "bg-amber-100 text-amber-900"}">${esc(plan.mode_label)}</span>
+          ${failed.length ? `<span class="text-[11px] text-slate-500">Antes tentei: ${failed.map((a) => `<span class="line-through">${esc(a.label)}</span>`).join(", ")}</span>` : ""}
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div class="rounded-lg border border-slate-200 p-2"><div class="text-[10px] uppercase font-semibold text-slate-500">Células alteradas</div><div class="text-lg font-extrabold text-slate-900">${plan.total_changes}</div></div>
+          <div class="rounded-lg border border-slate-200 p-2"><div class="text-[10px] uppercase font-semibold text-slate-500">Pessoas afetadas</div><div class="text-lg font-extrabold text-slate-900">${(plan.affected_employees || []).filter((a) => a.active).length}</div></div>
+          <div class="rounded-lg border border-slate-200 p-2"><div class="text-[10px] uppercase font-semibold text-slate-500">Erros após</div><div class="text-lg font-extrabold ${errC ? "text-red-600" : "text-emerald-700"}">${errC}</div></div>
+          <div class="rounded-lg border border-slate-200 p-2"><div class="text-[10px] uppercase font-semibold text-slate-500">Avisos urgentes</div><div class="text-lg font-extrabold ${plan.urgent_count ? "text-red-600" : "text-slate-900"}">${plan.urgent_count}</div></div>
+        </div>
+        ${
+          shortfall.length
+            ? `<div class="rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-950">
+                <div class="font-bold">A equipe atual não cobre estes turnos sem violar a CLT &mdash; providencie reforço (folguista, temporário ou outro posto):</div>
+                <div class="mt-1 flex flex-wrap gap-1">${shortfall.map((s) => `<span class="px-1.5 py-0.5 rounded bg-white border border-red-200"><strong>${esc(s.date_br.slice(0, 5))}</strong> ${esc(s.shift)}: falta ${s.missing}</span>`).join("")}</div>
+              </div>`
+            : ""
+        }
+        ${
+          devs.length
+            ? `<div class="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <div class="font-bold">Saídas pontuais do turno fixo (${devs.length}):</div>
+                <div class="mt-1 flex flex-wrap gap-1">${devs.map((d) => `<span class="px-1.5 py-0.5 rounded bg-white border border-amber-200">${esc(d.employee_name)} <strong>${esc(d.date_br.slice(0, 5))}</strong>: ${esc(d.fixed_shift)} &rarr; ${esc(d.assigned_shift)}</span>`).join("")}</div>
+              </div>`
+            : ""
+        }
+        ${
+          (plan.past_fact_changes || []).length
+            ? `<div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700">Dias passados recebem apenas fatos registrados (ex.: atestado retroativo): ${plan.past_fact_changes.map((a) => `${esc(a.employee_name)} (${a.changes.length})`).join(", ")}.</div>`
+            : ""
+        }
+        ${renderWhoToNotify(plan.affected_employees, plan.min_notice_hours || 48)}
+      </div>`;
+  }
+
+  const reasonField = published
+    ? `<div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Motivo da retificação <span class="text-red-600">*</span></label>
+        <input id="repairReason" value="${esc(st.reason)}" oninput="repairState.reason=this.value" maxlength="300" placeholder="Ex.: Atestado de Carlos (04 a 08/01)" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs outline-none focus:border-teal-600" />
+        <p class="text-[10px] text-slate-500 mt-0.5">A versão atual fica arquivada com a assinatura SHA-256; a nova versão vale a partir da data de corte.</p>
+      </div>`
+    : "";
+
+  openGenericModal({
+    title: published ? "Retificar escala publicada" : "Resolver escala automaticamente",
+    wide: true,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <div class="flex flex-wrap gap-2">${stepsHtml}</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Mudar a partir de (data de corte)</label>
+            <input id="repairCutoff" type="date" value="${esc(st.cutoff)}" ${published ? `min="${todayISO()}"` : ""} onchange="repairState.cutoff=this.value; executarPlanoReparo('auto')" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs outline-none focus:border-teal-600" />
+            <p class="text-[10px] text-slate-500 mt-0.5">Dias anteriores já aconteceram: ficam travados, mas contam para 6 dias seguidos, domingos e 11h.</p>
+          </div>
+          ${reasonField}
+        </div>
+        ${st.mode !== "auto" || (manualEditMode && countManualDiffs() > 0) ? `<p class="text-[11px] text-slate-500">${manualEditMode && countManualDiffs() > 0 ? `Suas ${countManualDiffs()} alteração(ões) manuais ficam fixas; o sistema ajusta o resto.` : ""}</p>` : ""}
+        <div id="repairResult">${resultHtml}</div>
+      </div>`,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" onclick="executarPlanoReparo('regenerate')" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-indigo-300 text-indigo-800 hover:bg-indigo-50 cursor-pointer" title="Última opção: redistribui todo o período restante">Regenerar todo o restante</button>
+      <button type="button" id="btnApplyRepair" ${plan && plan.feasible ? "" : "disabled"} onclick="aplicarPlanoReparo()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white cursor-pointer">${published ? "Aplicar e avisar equipe" : "Aplicar na escala"}</button>
+    `,
+  });
+}
+
+async function executarPlanoReparo(mode) {
+  if (!repairState) return;
+  repairState.mode = mode;
+  repairState.plan = null;
+  renderRepairModal();
+  const res = await fetch(`/api/schedules/${activeScheduleId}/repair/plan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ days: currentDraftForServer(), cutoff_date: repairState.cutoff, mode }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    repairState.plan = { feasible: false, cutoff_date: repairState.cutoff, attempts: [], message: extractApiError(data, "Não foi possível calcular o reparo.") };
+  } else {
+    repairState.plan = data;
+  }
+  renderRepairModal();
+}
+
+async function aplicarPlanoReparo() {
+  const plan = repairState?.plan;
+  if (!plan?.feasible) return;
+  const published = isCurrentSchedulePublished();
+  if (!published) {
+    closeGenericModal();
+    ensureManualEditStarted();
+    plan.days.forEach((d, i) => {
+      if (manualDraftDays[i] && manualDraftDays[i].date === d.date) manualDraftDays[i].assignments = { ...d.assignments };
+    });
+    if (currentScheduleSubtab !== "matrix") switchScheduleSubtab("matrix");
+    await revisarConsistenciaManual(false);
+    showToast(`Plano aplicado na edição (${plan.total_changes} alteração(ões)). Confira e clique em Salvar.`, "success", 6000);
+    return;
+  }
+  const reason = (repairState.reason || "").trim();
+  if (reason.length < 5) {
+    showToast("Informe o motivo da retificação (mínimo 5 caracteres).", "warning");
+    document.getElementById("repairReason")?.focus();
+    return;
+  }
+  await enviarRetificacao(plan.days, plan.cutoff_date, reason, `repair:${plan.mode}`);
+}
+
+async function enviarRetificacao(days, cutoff, reason, source) {
+  const btn = document.getElementById("btnApplyRepair") || document.getElementById("btnConfirmRetify");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`/api/schedules/${activeScheduleId}/retify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ days, cutoff_date: cutoff, reason, source }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(data, "Não foi possível retificar a escala."), "error", 7000);
+      return;
+    }
+    closeGenericModal();
+    manualEditMode = false;
+    manualDraftDays = null;
+    manualPreviewResult = null;
+    lastResult = data;
+    const cfgRes = await fetch(`/api/stations/${currentStationId}/config`, noCache);
+    if (cfgRes.ok) {
+      const cfg = await cfgRes.json();
+      stationHistory = cfg.history || stationHistory;
+    }
+    renderSchedulePicker();
+    renderHistoryTable();
+    renderResult(lastResult);
+    const r = data.retification || {};
+    if (r.republished) {
+      showToast(`Versão ${data.version} publicada a partir de ${formatBR(r.cutoff_date)}. ${r.team_notified.length} pessoa(s) avisada(s) no app.`, "success", 7000);
+    } else if (r.kept_as_draft) {
+      showToast(`Versão ${data.version} salva como rascunho: ainda há ${data.consistency?.error_count || 0} erro(s). A equipe continua vendo a última versão publicada.`, "warning", 8000);
+    } else {
+      showToast("Alterações salvas.", "success");
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function abrirModalRetificacaoManual() {
+  const n = countManualDiffs();
+  if (!n) {
+    showToast("Nenhuma alteração para retificar.", "info");
+    return;
+  }
+  const changedDates = [];
+  for (let i = 0; i < manualDraftDays.length; i++) {
+    const orig = lastResult.days[i]?.assignments || {};
+    const draft = manualDraftDays[i].assignments || {};
+    if (Object.keys({ ...orig, ...draft }).some((k) => (orig[k] || "FOLGA") !== (draft[k] || "FOLGA"))) changedDates.push(manualDraftDays[i].date);
+  }
+  const cutoff = changedDates.length ? changedDates.sort()[0] : defaultRepairCutoff();
+  const errC = manualPreviewResult?.consistency?.error_count || 0;
+  openGenericModal({
+    title: "Retificar escala publicada",
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-600">${n} alteração(ões) a partir de <strong>${esc(formatBR(cutoff))}</strong>. A versão atual fica arquivada com a assinatura SHA-256 e quem teve a escala alterada recebe aviso no app.</p>
+        ${errC ? `<div class="rounded-lg border border-red-300 bg-red-50 p-2 text-red-900">Ainda há ${errC} erro(s): a nova versão ficará em rascunho e a equipe continuará vendo a versão publicada até você corrigir. Experimente <strong>Resolver automaticamente</strong>.</div>` : ""}
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Motivo <span class="text-red-600">*</span></label>
+          <input id="retifyReason" maxlength="300" placeholder="Ex.: Folga concedida a Ana em 12/01" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+        </div>
+      </div>`,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Voltar</button>
+      ${errC ? `<button type="button" onclick="closeGenericModal(); abrirModalReparo()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-teal-400 text-teal-800 cursor-pointer">Resolver automaticamente</button>` : ""}
+      <button type="button" id="btnConfirmRetify" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Retificar e avisar</button>`,
+  });
+  document.getElementById("btnConfirmRetify").onclick = () => {
+    const reason = document.getElementById("retifyReason").value.trim();
+    if (reason.length < 5) {
+      showToast("Informe o motivo (mínimo 5 caracteres).", "warning");
+      return;
+    }
+    enviarRetificacao(manualDraftDays, cutoff, reason, "manual");
+  };
+}
+
+async function abrirAssistenteCobertura(dayIdx, shiftName) {
+  const data = getActiveDisplayResult();
+  const day = data?.days?.[dayIdx];
+  if (!day || !canEditCurrent() || !activeScheduleId) return;
+  if (isDayLockedForRetification(day.date)) {
+    showToast("Este dia já passou e não pode ser alterado.", "warning");
+    return;
+  }
+  openGenericModal({
+    title: `Quem pode cobrir ${shiftName} em ${day.date_br}?`,
+    wide: true,
+    bodyHtml: `<div class="text-xs text-slate-500 py-6 text-center">Simulando cada frentista contra as regras CLT&hellip;</div>`,
+    footerHtml: `<button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>`,
+  });
+  const res = await fetch(`/api/schedules/${activeScheduleId}/coverage-candidates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ days: currentDraftForServer(), date: day.date, shift: shiftName }),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    document.getElementById("genericModalBody").innerHTML = `<div class="text-xs text-red-700">${esc(extractApiError(out, "Erro ao consultar candidatos."))}</div>`;
+    return;
+  }
+  const rows = (out.candidates || [])
+    .map(
+      (c) => `
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border ${c.ok ? "border-emerald-300 bg-emerald-50/60" : "border-slate-200 bg-white"}">
+        <div class="min-w-0">
+          <div class="text-xs font-bold text-slate-900">${esc(c.employee_name)}
+            <span class="ml-1 text-[10px] font-semibold px-1.5 py-0.5 rounded ${c.ok ? "bg-emerald-600 text-white" : "bg-red-100 text-red-800"}">${c.ok ? "Pode cobrir" : `${c.new_errors.length} conflito(s)`}</span>
+          </div>
+          <div class="text-[11px] text-slate-600">Hoje: <strong>${esc(c.current)}</strong>${c.fixed_shift ? ` • Turno fixo: ${esc(c.fixed_shift)}` : ""} • ${c.days_worked} dia(s) no período</div>
+          ${c.new_errors.length ? `<div class="text-[11px] text-red-800 mt-0.5">${c.new_errors.slice(0, 2).map(esc).join("<br>")}</div>` : ""}
+          ${c.new_warnings.length ? `<div class="text-[11px] text-amber-800 mt-0.5">${c.new_warnings.slice(0, 2).map(esc).join("<br>")}</div>` : ""}
+        </div>
+        <button type="button" onclick="escalarCandidatoCobertura(${dayIdx}, '${esc(c.employee_id)}', '${esc(shiftName)}')" class="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold ${c.ok ? "bg-emerald-700 hover:bg-emerald-800 text-white" : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-50"} cursor-pointer">Escalar</button>
+      </div>`
+    )
+    .join("");
+  document.getElementById("genericModalBody").innerHTML = `
+    <div class="space-y-2 text-xs">
+      <p class="text-slate-600">${out.ok_count ? `<strong>${out.ok_count}</strong> pessoa(s) cobrem sem criar infração.` : "Ninguém cobre diretamente sem criar outra infração (ex.: 6º dia na semana). O reparo mínimo pode trocar folgas entre pessoas para abrir espaço."}</p>
+      ${rows || `<div class="text-slate-500">Nenhum frentista disponível.</div>`}
+    </div>`;
+  document.getElementById("genericModalFooter").innerHTML = `
+    <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>
+    <button type="button" onclick="closeGenericModal(); abrirModalReparo({ cutoff: '${day.date < todayISO() ? defaultRepairCutoff() : day.date}' })" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Reparo mínimo automático</button>`;
+}
+
+function escalarCandidatoCobertura(dayIdx, empId, shiftName) {
+  closeGenericModal();
+  ensureManualEditStarted();
+  if (currentScheduleSubtab !== "matrix") switchScheduleSubtab("matrix");
+  onManualCellChange(dayIdx, empId, shiftName);
+  renderResult(manualPreviewResult, true);
+  showToast("Cobertura aplicada na edição. Confira o resultado e salve.", "success");
+}
+
+async function abrirHistoricoVersoes() {
+  if (!activeScheduleId) return;
+  const res = await fetch(`/api/schedules/${activeScheduleId}/versions`, noCache);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(data, "Erro ao carregar versões."), "error");
+    return;
+  }
+  const rows = (data.versions || [])
+    .map(
+      (v) => `
+      <div class="rounded-xl border ${v.current ? "border-teal-400 bg-teal-50/50" : "border-slate-200 bg-white"} p-3 space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-bold text-slate-900 text-sm">v${v.version}</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${v.status === "published" ? "bg-emerald-100 text-emerald-900" : "bg-slate-100 text-slate-700"}">${v.status === "published" ? "Publicada" : "Rascunho"}</span>
+          ${v.current ? `<span class="text-[10px] font-bold text-teal-800">ATUAL</span>` : `<span class="text-[10px] text-slate-500">Arquivada ${esc(formatDateTimeBR(v.archived_at))} por ${esc(v.archived_by || "")}</span>`}
+          ${v.team_ack?.total ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200">Ciência: ${v.team_ack.acked}/${v.team_ack.total}</span>` : ""}
+        </div>
+        ${v.effective_from ? `<div class="text-[11px] text-slate-700">Vigência a partir de <strong>${esc(formatBR(v.effective_from))}</strong>${v.reason ? ` — ${esc(v.reason)}` : ""}</div>` : ""}
+        ${v.published_at ? `<div class="text-[11px] text-slate-600">Publicada por ${esc(v.published_by || "")} em ${esc(formatDateTimeBR(v.published_at))}</div>` : ""}
+        ${v.legal_hash ? `<code class="block text-[10px] font-mono text-slate-600 break-all">SHA-256 ${esc(v.legal_hash)}</code>` : ""}
+      </div>`
+    )
+    .join("");
+  const pend = data.pending_acknowledgements || [];
+  openGenericModal({
+    title: "Versões desta escala",
+    wide: true,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        ${pend.length ? `<div class="rounded-xl border border-amber-300 bg-amber-50 p-3"><div class="font-bold text-amber-950 mb-1">Ainda não confirmaram ciência da versão atual (${pend.length}):</div><div class="flex flex-wrap gap-1">${pend.map((p) => `<span class="px-1.5 py-0.5 rounded bg-white border ${p.urgent ? "border-red-300 text-red-800" : "border-amber-200"}">${esc(p.employee_name)}</span>`).join("")}</div></div>` : ""}
+        ${rows}
+      </div>`,
+    footerHtml: `<button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>`,
+  });
+}
+
+/* ---------- App da equipe: links pessoais ---------- */
+
+async function abrirModalAppEquipe() {
+  if (!currentStationId) return;
+  if (teamDirty) {
+    showToast("Salve o cadastro da equipe antes de gerar links do app.", "warning");
+    return;
+  }
+  const res = await fetch(`/api/stations/${currentStationId}/crew`, noCache);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(data, "Erro ao carregar acessos da equipe."), "error");
+    return;
+  }
+  const rows = (data.employees || [])
+    .map(
+      (e) => `
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200">
+        <div>
+          <div class="text-xs font-bold text-slate-900">${esc(e.name)}</div>
+          <div class="text-[11px] text-slate-500">${e.has_link ? `Link ativo${e.last_seen_at ? ` • último acesso ${esc(formatDateTimeBR(e.last_seen_at))}` : " • ainda não acessou"}` : "Sem link"}${e.pending_acknowledgements ? ` • <span class="text-amber-700 font-semibold">${e.pending_acknowledgements} aviso(s) sem ciência</span>` : ""}</div>
+          <div id="crewLink-${esc(e.employee_id)}"></div>
+        </div>
+        <div class="flex gap-1.5 shrink-0">
+          <button type="button" onclick="gerarLinkAppEquipe('${esc(e.employee_id)}', '${esc(e.name)}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">${e.has_link ? "Novo link" : "Gerar link"}</button>
+          ${e.has_link ? `<button type="button" onclick="revogarLinkAppEquipe('${esc(e.employee_id)}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-red-300 text-red-700 hover:bg-red-50 cursor-pointer">Revogar</button>` : ""}
+        </div>
+      </div>`
+    )
+    .join("");
+  openGenericModal({
+    title: "App da Equipe — acesso dos frentistas",
+    wide: true,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-600">Cada frentista recebe um <strong>link pessoal</strong> (sem senha) para ver a própria escala publicada, receber avisos de mudança e fazer solicitações de folga, férias ou troca. Envie pelo WhatsApp. Gerar um novo link invalida o anterior (use em caso de troca de celular).</p>
+        ${data.pending_requests ? `<div class="rounded-lg border border-amber-300 bg-amber-50 p-2 text-amber-950"><strong>${data.pending_requests}</strong> solicitação(ões) aguardando resposta em <button type="button" class="underline font-semibold cursor-pointer" onclick="closeGenericModal(); navigateTo('absences'); switchAbsencesTab('requests')">Férias &amp; Atestados &rarr; Solicitações</button>.</div>` : ""}
+        ${rows || `<div class="text-slate-500">Cadastre frentistas primeiro.</div>`}
+      </div>`,
+    footerHtml: `<button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>`,
+  });
+}
+
+async function gerarLinkAppEquipe(empId, empName) {
+  const res = await fetch(`/api/stations/${currentStationId}/crew/${encodeURIComponent(empId)}/link`, { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(data, "Erro ao gerar link."), "error");
+    return;
+  }
+  const url = `${window.location.origin}${data.path}`;
+  const stName = stations.find((s) => s.id === currentStationId)?.name || "posto";
+  const msg = `Olá, ${empName}! Este é o seu acesso pessoal à escala do ${stName}. Veja seus turnos, avisos e faça solicitações por aqui (não compartilhe): ${url}`;
+  const box = document.getElementById(`crewLink-${empId}`);
+  if (box) {
+    box.innerHTML = `
+      <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <input readonly value="${esc(url)}" class="w-64 max-w-full border border-slate-300 rounded px-2 py-1 text-[11px] font-mono bg-slate-50" onclick="this.select()" />
+        <button type="button" class="px-2 py-1 rounded bg-slate-900 text-white text-[11px] font-semibold cursor-pointer" onclick="navigator.clipboard?.writeText('${esc(url)}'); showToast('Link copiado!', 'success')">Copiar</button>
+        <a target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}" class="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold">WhatsApp</a>
+      </div>
+      <p class="text-[10px] text-slate-500 mt-0.5">O link só é exibido agora. Se perder, gere um novo.</p>`;
+  }
+  showToast(`Link de ${empName} gerado.`, "success");
+}
+
+async function revogarLinkAppEquipe(empId) {
+  const res = await fetch(`/api/stations/${currentStationId}/crew/${encodeURIComponent(empId)}/link`, { method: "DELETE" });
+  if (!res.ok) {
+    showToast("Erro ao revogar link.", "error");
+    return;
+  }
+  showToast("Acesso revogado.", "info");
+  abrirModalAppEquipe();
+}
+
+/* ---------- Solicitações da equipe (caixa do gerente) ---------- */
+
+let crewRequestsCache = [];
+
+async function carregarSolicitacoesEquipe() {
+  if (!currentStationId) return;
+  const res = await fetch(`/api/stations/${currentStationId}/crew-requests`, noCache);
+  crewRequestsCache = res.ok ? await res.json().catch(() => []) : [];
+  const pend = crewRequestsCache.filter((r) => r.status === "pending").length;
+  const badge = document.getElementById("absTabRequestsBadge");
+  if (badge) {
+    badge.textContent = pend;
+    badge.classList.toggle("hidden", !pend);
+  }
+  renderSolicitacoesEquipe();
+}
+
+function renderSolicitacoesEquipe() {
+  const el = document.getElementById("crewRequestsList");
+  if (!el) return;
+  if (!crewRequestsCache.length) {
+    el.innerHTML = `<div class="text-xs text-slate-500 p-4 text-center">Nenhuma solicitação recebida ainda. Gere os links em <strong>Equipe &rarr; App da Equipe</strong>.</div>`;
+    return;
+  }
+  const statusLbl = {
+    pending: ["Aguardando", "bg-amber-100 text-amber-900"],
+    approved: ["Aprovada", "bg-emerald-100 text-emerald-900"],
+    rejected: ["Recusada", "bg-red-100 text-red-800"],
+    cancelled: ["Cancelada", "bg-slate-100 text-slate-600"],
+  };
+  el.innerHTML = crewRequestsCache
+    .map((r) => {
+      const [lbl, cls] = statusLbl[r.status] || [r.status, "bg-slate-100"];
+      const period = r.start_date === r.end_date ? formatBR(r.start_date) : `${formatBR(r.start_date)} a ${formatBR(r.end_date)}`;
+      const canDecide = r.status === "pending" && canEditCurrent();
+      return `
+        <div class="rounded-xl border ${r.status === "pending" ? "border-amber-300 bg-amber-50/40" : "border-slate-200 bg-white"} p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="text-xs space-y-0.5">
+            <div class="font-bold text-slate-900">${esc(r.employee_name)} &mdash; ${esc(r.type_label)} <span class="ml-1 text-[10px] px-1.5 py-0.5 rounded-full font-bold ${cls}">${lbl}</span></div>
+            <div class="text-slate-700">${esc(period)}${r.desired_shift ? ` • turno desejado: <strong>${esc(r.desired_shift)}</strong>` : ""}</div>
+            ${r.note ? `<div class="text-slate-500 italic">“${esc(r.note)}”</div>` : ""}
+            ${r.response_note ? `<div class="text-slate-600">Resposta: ${esc(r.response_note)}</div>` : ""}
+            <div class="text-[10px] text-slate-400">Enviada ${esc(formatDateTimeBR(r.created_at))}${r.decided_by ? ` • decidida por ${esc(r.decided_by)}` : ""}</div>
+          </div>
+          ${
+            canDecide
+              ? `<div class="flex gap-1.5 shrink-0">
+                  <button type="button" onclick="decidirSolicitacaoEquipe(${r.id}, 'reject')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-red-300 text-red-700 hover:bg-red-50 cursor-pointer">Recusar</button>
+                  <button type="button" onclick="decidirSolicitacaoEquipe(${r.id}, 'approve')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer">Aprovar</button>
+                </div>`
+              : ""
+          }
+        </div>`;
+    })
+    .join("");
+}
+
+function decidirSolicitacaoEquipe(requestId, decision) {
+  const r = crewRequestsCache.find((x) => x.id === requestId);
+  if (!r) return;
+  const isApprove = decision === "approve";
+  const effect =
+    isApprove && ["folga", "ferias", "atestado"].includes(r.type)
+      ? "Ao aprovar, a ausência é registrada e aplicada nos rascunhos. Se cair numa escala publicada, você será levado ao reparo para retificar e avisar quem mudar."
+      : isApprove
+        ? "Ao aprovar, o frentista é avisado. Faça a troca no mural (Retificar) para refletir na escala."
+        : "O frentista recebe a recusa com sua justificativa.";
+  openGenericModal({
+    title: `${isApprove ? "Aprovar" : "Recusar"} solicitação de ${r.employee_name}`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-600">${effect}</p>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Mensagem ao frentista ${isApprove ? "(opcional)" : "(recomendado)"}</label>
+          <input id="crewDecisionNote" maxlength="500" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" placeholder="${isApprove ? "Ex.: Aprovado, bom descanso!" : "Ex.: Dia com cobertura mínima, podemos ver outra data?"}" />
+        </div>
+      </div>`,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Voltar</button>
+      <button type="button" id="btnConfirmCrewDecision" class="px-4 py-2 rounded-lg text-xs font-semibold ${isApprove ? "bg-emerald-700 hover:bg-emerald-800" : "bg-red-700 hover:bg-red-800"} text-white cursor-pointer">${isApprove ? "Aprovar" : "Recusar"}</button>`,
+  });
+  document.getElementById("btnConfirmCrewDecision").onclick = async () => {
+    const note = document.getElementById("crewDecisionNote").value.trim();
+    const res = await fetch(`/api/crew-requests/${requestId}/decision`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, response_note: note }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(data, "Não foi possível registrar a decisão."), "error", 7000);
+      return;
+    }
+    closeGenericModal();
+    await refreshStationConfigKeepView();
+    await carregarSolicitacoesEquipe();
+    const pubs = data.needs_retification || [];
+    if (pubs.length) {
+      showToast("Aprovado. A escala publicada precisa ser retificada — abrindo o reparo.", "warning", 6000);
+      await abrirEscalaSalva(pubs[0].schedule_id, true);
+      const period = r.start_date === r.end_date ? formatBR(r.start_date) : `${formatBR(r.start_date)} a ${formatBR(r.end_date)}`;
+      abrirModalReparo({ reason: `${r.type_label} aprovada para ${r.employee_name} (${period})` });
+    } else {
+      showToast(isApprove ? "Solicitação aprovada e frentista avisado." : "Solicitação recusada e frentista avisado.", "success");
+    }
+  };
+}
+
+async function tratarAusenciaEmEscalaPublicada(data, empName, start, end, typeLabel) {
+  const pubs = data?.skipped_published_schedules || [];
+  if (!pubs.length) return false;
+  const target = pubs.find((p) => p.schedule_id === activeScheduleId) || pubs[0];
+  await abrirEscalaSalva(target.schedule_id, true);
+  const period = start === end ? formatBR(start) : `${formatBR(start)} a ${formatBR(end)}`;
+  abrirModalReparo({ reason: `${typeLabel} de ${empName} (${period})` });
+  return true;
 }
 
 // Fechar modais e popover com ESC ou clique fora

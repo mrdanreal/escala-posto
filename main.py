@@ -1794,7 +1794,7 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         if not plan["feasible"]:
-            attempts.append({"mode": mode, "label": REPAIR_MODE_LABELS[mode], "feasible": False})
+            attempts.append({"mode": mode, "label": REPAIR_MODE_LABELS[mode], "feasible": False, "timed_out": plan["timed_out"]})
             continue
         audited = audit_schedule_consistency(schedule_data, domain_shifts, domain_emps, override_days=plan["days"])
         attempts.append({
@@ -1812,7 +1812,9 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
             "cutoff_date": cut_iso,
             "attempts": attempts,
             "message": (
-                "Nenhum plano respeita a CLT com a equipe atual a partir desta data. Remova células fixadas, "
+                "O cálculo excedeu o tempo limite sem encontrar plano. Tente uma data de corte mais próxima ou repita."
+                if any(a.get("timed_out") for a in attempts)
+                else "Nenhum plano respeita a CLT com a equipe atual a partir desta data. Remova células fixadas, "
                 "revise ausências ou cadastre reforço (folguista/temporário) e tente de novo."
             ),
         }
