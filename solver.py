@@ -741,6 +741,7 @@ def audit_schedule_consistency(
         last_shift = None
         consec_flagged_streak = False
         worked_shifts_set: set[str] = set()
+        last_worked_iso = ""
 
         # Build registered ferias/atestado map for this employee
         emp_obj = current_emp_by_id.get(eid)
@@ -779,6 +780,7 @@ def audit_schedule_consistency(
                 abs_days += 1
             if val not in non_work_set:
                 worked_shifts_set.add(val)
+                last_worked_iso = iso
                 if last_shift is not None and val != last_shift:
                     switches += 1
                 last_shift = val
@@ -829,7 +831,20 @@ def audit_schedule_consistency(
                     "message": f"{r['name']} alternou entre múltiplos turnos incluindo horário noturno acima de 6h ({', '.join(sorted(worked_shifts_set))}) — OJ 360 TST exige autorização em CCT/ACT.",
                 })
 
-        if not r["active"] and total_days > 0:
+        effective_from = str(schedule_data.get("effective_from") or "")
+        if not r["active"] and total_days > 0 and effective_from and last_worked_iso < effective_from:
+            # Desligado no meio do período: os dias trabalhados antes do corte são fato e seguem para a folha.
+            issues.append({
+                "severity": "warning",
+                "code": "EMPLOYEE_OFFBOARDED",
+                "date": None,
+                "date_br": None,
+                "employee_id": eid,
+                "employee_name": r["name"],
+                "shift": None,
+                "message": f"'{r['name']}' não está mais no cadastro; {total_days} dia(s) trabalhado(s) antes de {date.fromisoformat(effective_from).strftime('%d/%m/%Y')} preservados para a folha.",
+            })
+        elif not r["active"] and total_days > 0:
             missing_employees.append({
                 "id": eid,
                 "name": r["name"],

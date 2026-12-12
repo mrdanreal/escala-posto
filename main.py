@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -30,6 +31,14 @@ from solver import (
     compute_schedule_legal_hash,
     generate_schedule,
 )
+from repair import (
+    REPAIR_LADDER,
+    REPAIR_MODE_LABELS,
+    REPAIR_MODES,
+    coverage_candidates,
+    diff_schedules,
+    plan_schedule_repair,
+)
 
 init_db()
 app = FastAPI(title="Escala Legal 5x2 - Multi-Posto")
@@ -37,6 +46,16 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 COOKIE_NAME = "escala_session"
 NON_WORK_LABELS = {"FOLGA", "", *ABSENCE_LABELS.values()}
+# Alterações que entram em vigor antes disso exigem contato direto com o frentista (CCTs costumam fixar 48–72h).
+MIN_NOTICE_HOURS = 48
+try:
+    LOCAL_TZ = ZoneInfo("America/Sao_Paulo")
+except ZoneInfoNotFoundError:
+    LOCAL_TZ = timezone(timedelta(hours=-3))
+
+
+def _today_local() -> date:
+    return datetime.now(LOCAL_TZ).date()
 
 _login_failures: dict[str, list[float]] = {}
 MAX_LOGIN_ATTEMPTS = 5
@@ -193,7 +212,7 @@ def check_station_access(user: dict, station_id: int, write: bool = False):
     allowed_ids = user.get("station_ids")
     if allowed_ids is None:
         allowed_ids = [user["station_id"]] if user.get("station_id") is not None else []
-    if allowed_ids and station_id not in allowed_ids:
+    if station_id not in allowed_ids:
         raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
     if write and user["role"] == "usuario":
         raise HTTPException(status_code=403, detail="Usuário comum possui acesso apenas de leitura.")
@@ -681,7 +700,16 @@ def _attach_schedule_metadata(audited: dict, row, station_id: int) -> dict:
         "legal_hash": stored_hash,
         "computed_legal_hash": computed_hash,
         "integrity_valid": integrity_valid,
+        "version": _row_get(row, "version", 1) or 1,
+        "effective_from": _row_get(row, "effective_from"),
+        "retification_reason": _row_get(row, "retification_reason", "") or "",
     }
+
+
+def _row_get(row, key: str, default=None):
+    if row is None or key not in row.keys():
+        return default
+    return row[key]
 
 
 @app.get("/api/stations")
@@ -698,8 +726,10 @@ def list_stations(user: dict = Depends(get_current_user)):
     """
     with get_conn() as conn:
         allowed_ids = user.get("station_ids") or []
-        if user["role"] == "admin" or not allowed_ids:
+        if user["role"] == "admin":
             rows = conn.execute(query + " ORDER BY s.id").fetchall()
+        elif not allowed_ids:
+            rows = []
         else:
             placeholders = ",".join("?" for _ in allowed_ids)
             rows = conn.execute(query + f" WHERE s.id IN ({placeholders}) ORDER BY s.id", allowed_ids).fetchall()
@@ -1393,6 +1423,164 @@ def _build_export_json_payload(
     }
 
 
+def _freeze_payload(audited: dict) -> dict:
+    to_persist = {k: v for k, v in audited.items() if k != "consistency"}
+    to_persist["published_snapshot"] = {
+        **audited,
+        "legal_ruleset_version": (audited.get("legal_report") or {}).get("ruleset_version") or LEGAL_RULESET_VERSION,
+    }
+    return to_persist
+
+
+def _schedule_end_iso(row) -> str:
+    return (date.fromisoformat(row["start_date"]) + timedelta(days=row["num_days"] - 1)).isoformat()
+
+
+def _archive_schedule_version(conn, row, archived_by: str, archived_reason: str):
+    conn.execute(
+        """
+        INSERT INTO schedule_versions (schedule_id, version, status, result_json, legal_hash, published_at, published_by,
+                                       effective_from, reason, archived_reason, archived_by, archived_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            row["id"],
+            _row_get(row, "version", 1) or 1,
+            row["status"] or "draft",
+            row["result_json"],
+            row["legal_hash"] or "",
+            row["published_at"],
+            row["published_by"],
+            _row_get(row, "effective_from"),
+            _row_get(row, "retification_reason", "") or "",
+            archived_reason,
+            archived_by,
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+
+
+def _last_published_version_row(conn, schedule_id: int):
+    return conn.execute(
+        "SELECT * FROM schedule_versions WHERE schedule_id = ? AND status = 'published' ORDER BY version DESC, id DESC LIMIT 1",
+        (schedule_id,),
+    ).fetchone()
+
+
+def _days_from_result_json(raw_json: str) -> list[dict]:
+    data = json.loads(raw_json or "{}")
+    return [{"date": d["date"], "assignments": dict(d.get("assignments") or {})} for d in data.get("days") or []]
+
+
+def _format_change_lines(changes: list[dict], limit: int = 8) -> str:
+    dias_pt = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+    lines = []
+    for c in changes[:limit]:
+        wd = dias_pt[date.fromisoformat(c["date"]).weekday()]
+        lines.append(f"{c['date_br'][:5]} ({wd}): {c['before']} → {c['after']}")
+    if len(changes) > limit:
+        lines.append(f"… e mais {len(changes) - limit} alteração(ões).")
+    return "\n".join(lines)
+
+
+def _is_urgent_change(iso: str) -> bool:
+    return date.fromisoformat(iso) < _today_local() + timedelta(hours=MIN_NOTICE_HOURS)
+
+
+def _mark_urgency(affected: list[dict]) -> list[dict]:
+    out = []
+    for a in affected:
+        changes = [{**c, "urgent": _is_urgent_change(c["date"])} for c in a["changes"]]
+        out.append({**a, "changes": changes, "urgent": any(c["urgent"] for c in changes)})
+    return out
+
+
+def _insert_crew_notification(conn, station_id: int, ext_id: str, kind: str, title: str, message: str,
+                              schedule_id: Optional[int] = None, version: Optional[int] = None,
+                              payload: Optional[dict] = None, urgent: bool = False):
+    conn.execute(
+        """
+        INSERT INTO crew_notifications (station_id, employee_ext_id, schedule_id, schedule_version, kind, title, message,
+                                        payload_json, urgent, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (station_id, ext_id, schedule_id, version, kind, title, message, json.dumps(payload or {}),
+         1 if urgent else 0, datetime.now(timezone.utc).isoformat()),
+    )
+
+
+def _notify_schedule_changes(conn, row, affected: list[dict], reason: str, effective_from: Optional[str]) -> list[dict]:
+    notified = []
+    version = _row_get(row, "version", 1) or 1
+    for a in affected:
+        if not a.get("active"):
+            continue
+        eff_br = date.fromisoformat(effective_from).strftime("%d/%m") if effective_from else ""
+        title = f"Sua escala mudou{(' a partir de ' + eff_br) if eff_br else ''}"
+        message = _format_change_lines(a["changes"])
+        if reason:
+            message += f"\nMotivo: {reason}"
+        _insert_crew_notification(
+            conn, row["station_id"], a["employee_id"], "schedule_changed", title, message,
+            schedule_id=row["id"], version=version,
+            payload={"changes": a["changes"], "effective_from": effective_from},
+            urgent=a.get("urgent", False),
+        )
+        notified.append({"employee_id": a["employee_id"], "employee_name": a["employee_name"], "urgent": a.get("urgent", False)})
+    return notified
+
+
+def _notify_on_publish(conn, row, domain_emps: list[EmployeeConfig]) -> list[dict]:
+    """1ª publicação avisa toda a equipe; republicação avisa só quem teve a escala alterada."""
+    prev = _last_published_version_row(conn, row["id"])
+    names = {e.id: e.name for e in domain_emps}
+    if prev is not None:
+        from_iso = max(_today_local().isoformat(), row["start_date"])
+        diff = diff_schedules(_days_from_result_json(prev["result_json"]), _days_from_result_json(row["result_json"]), names, from_iso)
+        return _notify_schedule_changes(conn, row, _mark_urgency(diff["affected_employees"]), row["retification_reason"] or "", _row_get(row, "effective_from"))
+    days = _days_from_result_json(row["result_json"])
+    in_schedule = {eid for d in days for eid in d["assignments"].keys()}
+    start_br = date.fromisoformat(row["start_date"]).strftime("%d/%m")
+    end_br = date.fromisoformat(_schedule_end_iso(row)).strftime("%d/%m/%Y")
+    notified = []
+    for emp in domain_emps:
+        if emp.id not in in_schedule:
+            continue
+        _insert_crew_notification(
+            conn, row["station_id"], emp.id, "schedule_published",
+            f"Escala publicada: {start_br} a {end_br}",
+            "Sua escala oficial foi publicada. Confira seus turnos e folgas e confirme a ciência.",
+            schedule_id=row["id"], version=_row_get(row, "version", 1) or 1,
+        )
+        notified.append({"employee_id": emp.id, "employee_name": emp.name, "urgent": False})
+    return notified
+
+
+def _dispatch_publication_integrations(st_row, refreshed, domain_shifts, domain_emps, event: str) -> dict:
+    if not (st_row and (st_row["billing_status"] or "trial") == "active" and bool(st_row["integration_auto_send"])):
+        return {"eligible": False, "reason": "Posto não pagante ou envio automático desativado."}
+    emails = json.loads(st_row["integration_emails_json"] or "[]")
+    webhook_url = (st_row["integration_webhook_url"] or "").strip()
+    webhook_result = None
+    if webhook_url:
+        export_payload = _build_export_json_payload(refreshed, st_row, domain_shifts, domain_emps)
+        webhook_result = _dispatch_webhook(webhook_url, st_row["integration_webhook_secret"] or "", event, export_payload)
+    return {
+        "eligible": True,
+        "billing_status": "active",
+        "webhook_configured": bool(webhook_url),
+        "webhook_result": webhook_result,
+        "auto_email_targets": emails,
+    }
+
+
+def _load_station_integration_row(conn, station_id: int):
+    return conn.execute(
+        "SELECT id, name, code, billing_status, integration_webhook_url, integration_webhook_secret, integration_emails_json, integration_auto_send FROM stations WHERE id = ?",
+        (station_id,),
+    ).fetchone()
+
+
 @app.post("/api/schedules/{schedule_id}/publish")
 def publish_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
@@ -1400,10 +1588,7 @@ def publish_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
-        st_row = conn.execute(
-            "SELECT id, name, code, billing_status, integration_webhook_url, integration_webhook_secret, integration_emails_json, integration_auto_send FROM stations WHERE id = ?",
-            (row["station_id"],),
-        ).fetchone()
+        st_row = _load_station_integration_row(conn, row["station_id"])
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
         audited = audit_schedule_consistency(json.loads(row["result_json"]), domain_shifts, domain_emps)
         if audited["consistency"]["error_count"] > 0:
@@ -1413,44 +1598,18 @@ def publish_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
             )
         legal_hash = compute_schedule_legal_hash(row["station_id"], audited)
         now_iso = datetime.now(timezone.utc).isoformat()
-        to_persist = {k: v for k, v in audited.items() if k != "consistency"}
-        to_persist["published_snapshot"] = {
-            **audited,
-            "legal_ruleset_version": (audited.get("legal_report") or {}).get("ruleset_version") or LEGAL_RULESET_VERSION,
-        }
         conn.execute(
             "UPDATE schedules SET result_json = ?, status = 'published', published_at = ?, published_by = ?, legal_hash = ? WHERE id = ?",
-            (json.dumps(to_persist), now_iso, user["username"], legal_hash, schedule_id),
+            (json.dumps(_freeze_payload(audited)), now_iso, user["username"], legal_hash, schedule_id),
         )
         refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        team_notified = _notify_on_publish(conn, refreshed, domain_emps)
 
     enriched = _attach_schedule_metadata(audited, refreshed, row["station_id"])
-
-    # Envio automático de webhook / fila de e-mails exclusivo para postos pagantes ativos
-    integration_dispatch: dict = {"eligible": False, "reason": "Posto não pagante ou envio automático desativado."}
-    if st_row and (st_row["billing_status"] or "trial") == "active" and bool(st_row["integration_auto_send"]):
-        emails = json.loads(st_row["integration_emails_json"] or "[]")
-        webhook_url = (st_row["integration_webhook_url"] or "").strip()
-        webhook_result = None
-        if webhook_url:
-            export_payload = _build_export_json_payload(refreshed, st_row, domain_shifts, domain_emps)
-            webhook_result = _dispatch_webhook(
-                webhook_url,
-                st_row["integration_webhook_secret"] or "",
-                "schedule.published",
-                export_payload,
-            )
-        integration_dispatch = {
-            "eligible": True,
-            "billing_status": "active",
-            "webhook_configured": bool(webhook_url),
-            "webhook_result": webhook_result,
-            "auto_email_targets": emails,
-        }
-
     return {
         **enriched,
-        "integration_dispatch": integration_dispatch,
+        "integration_dispatch": _dispatch_publication_integrations(st_row, refreshed, domain_shifts, domain_emps, "schedule.published"),
+        "team_notified": team_notified,
     }
 
 
@@ -1461,16 +1620,763 @@ def reopen_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
+        if (row["status"] or "draft") != "published":
+            raise HTTPException(status_code=400, detail="A escala já está em rascunho.")
+        # A versão publicada (com hash) vai para o histórico: reabrir nunca apaga o que a equipe recebeu.
+        _archive_schedule_version(conn, row, user["username"], "Reaberta para rascunho")
         raw_res = json.loads(row["result_json"])
         raw_res.pop("published_snapshot", None)
         conn.execute(
-            "UPDATE schedules SET result_json = ?, status = 'draft', published_at = NULL, published_by = NULL, legal_hash = '' WHERE id = ?",
+            "UPDATE schedules SET result_json = ?, status = 'draft', published_at = NULL, published_by = NULL, legal_hash = '', version = version + 1 WHERE id = ?",
             (json.dumps(raw_res), schedule_id),
         )
         refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
     audited = audit_schedule_consistency(json.loads(refreshed["result_json"]), domain_shifts, domain_emps)
     return _attach_schedule_metadata(audited, refreshed, row["station_id"])
+
+
+# ---------------------------------------------------------------------------
+# Reparo de escala em andamento, assistente de cobertura e retificação versionada
+# ---------------------------------------------------------------------------
+
+class CoverageCandidatesPayload(BaseModel):
+    days: list[ManualDayAssignmentsPayload] = []
+    date: str
+    shift: str
+
+
+class RepairPlanPayload(BaseModel):
+    days: list[ManualDayAssignmentsPayload] = []
+    cutoff_date: Optional[date] = None
+    mode: str = "auto"
+
+
+class RetifyPayload(BaseModel):
+    days: list[ManualDayAssignmentsPayload]
+    cutoff_date: Optional[date] = None
+    reason: str = Field("", max_length=300)
+    source: str = Field("manual", max_length=40)
+
+
+def _load_schedule_for_write(conn, schedule_id: int, user: dict):
+    row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Escala não encontrada.")
+    check_station_access(user, row["station_id"], write=True)
+    return row
+
+
+def _merge_draft_days(base_days: list[dict], overrides: list[ManualDayAssignmentsPayload]) -> list[dict]:
+    by_date = {o.date: o.assignments for o in overrides}
+    merged = []
+    for d in base_days:
+        assign = dict(d["assignments"])
+        for eid, val in (by_date.get(d["date"]) or {}).items():
+            assign[eid] = str(val).strip() if val is not None else "FOLGA"
+        merged.append({"date": d["date"], "assignments": assign})
+    return merged
+
+
+def _resolve_cutoff(row, requested: Optional[date], published: bool) -> date:
+    start = date.fromisoformat(row["start_date"])
+    end = date.fromisoformat(_schedule_end_iso(row))
+    today = _today_local()
+    floor = max(start, today) if published or today > start else start
+    cutoff = requested or floor
+    if cutoff < floor and published:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Dias anteriores a {floor.strftime('%d/%m/%Y')} já aconteceram e não podem ser redistribuídos. Escolha uma data de corte a partir de hoje.",
+        )
+    if cutoff > end:
+        raise HTTPException(status_code=400, detail="A data de corte está após o fim da escala.")
+    return max(cutoff, start)
+
+
+def _registered_absence_labels(domain_emps: list[EmployeeConfig]) -> dict[tuple[str, str], str]:
+    out: dict[tuple[str, str], str] = {}
+    for emp in domain_emps:
+        for ab in emp.absences or []:
+            try:
+                cur = date.fromisoformat(ab["start"])
+                end = date.fromisoformat(ab.get("end") or ab["start"])
+            except Exception:
+                continue
+            label = ABSENCE_LABELS.get(str(ab.get("type", "folga")).lower(), ABSENCE_LABELS["folga"])
+            while cur <= end:
+                out[(emp.id, cur.isoformat())] = label
+                cur += timedelta(days=1)
+    return out
+
+
+def _assert_past_locked(base_days: list[dict], new_days: list[dict], cutoff: date, domain_emps: list[EmployeeConfig]):
+    """Antes do corte só entra fato documentado (ausência registrada, ex.: atestado retroativo)."""
+    abs_labels = _registered_absence_labels(domain_emps)
+    new_by_date = {d["date"]: d["assignments"] for d in new_days}
+    cut_iso = cutoff.isoformat()
+    for d in base_days:
+        if d["date"] >= cut_iso:
+            continue
+        new_assign = new_by_date.get(d["date"], d["assignments"])
+        for eid in set(d["assignments"]) | set(new_assign):
+            before = str(d["assignments"].get(eid, "FOLGA") or "FOLGA")
+            after = str(new_assign.get(eid, "FOLGA") or "FOLGA")
+            if before == after or abs_labels.get((eid, d["date"])) == after:
+                continue
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"O dia {date.fromisoformat(d['date']).strftime('%d/%m/%Y')} é anterior ao corte e não pode ser alterado "
+                    f"({before} → {after}). Para registrar um fato passado (ex.: atestado retroativo), lance a ausência em Férias & Atestados."
+                ),
+            )
+
+
+def _summarize_audit(audited: dict) -> dict:
+    cons = audited["consistency"]
+    return {
+        "error_count": cons["error_count"],
+        "warning_count": cons["warning_count"],
+        "issues": cons["issues"][:40],
+    }
+
+
+@app.post("/api/schedules/{schedule_id}/coverage-candidates")
+def schedule_coverage_candidates(schedule_id: int, payload: CoverageCandidatesPayload, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        row = _load_schedule_for_write(conn, schedule_id, user)
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    schedule_data = json.loads(row["result_json"])
+    base_days = _days_from_result_json(row["result_json"])
+    draft = _merge_draft_days(base_days, payload.days)
+    try:
+        return coverage_candidates(schedule_data, draft, domain_shifts, domain_emps, payload.date, payload.shift)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/schedules/{schedule_id}/repair/plan")
+def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, user: dict = Depends(get_current_user)):
+    if payload.mode != "auto" and payload.mode not in REPAIR_MODES:
+        raise HTTPException(status_code=400, detail="Modo de reparo inválido.")
+    with get_conn() as conn:
+        row = _load_schedule_for_write(conn, schedule_id, user)
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    published = (row["status"] or "draft") == "published"
+    schedule_data = json.loads(row["result_json"])
+    base_days = _days_from_result_json(row["result_json"])
+    draft = _merge_draft_days(base_days, payload.days)
+    cutoff = _resolve_cutoff(row, payload.cutoff_date, published)
+    _assert_past_locked(base_days, draft, cutoff, domain_emps)
+
+    cut_iso = cutoff.isoformat()
+    schedule_data["effective_from"] = cut_iso
+    base_by_date = {d["date"]: d["assignments"] for d in base_days}
+    pinned: dict[tuple[str, str], str] = {}
+    for d in draft:
+        if d["date"] < cut_iso:
+            continue
+        for eid, val in d["assignments"].items():
+            if str(base_by_date.get(d["date"], {}).get(eid, "FOLGA") or "FOLGA") != val:
+                pinned[(eid, d["date"])] = val
+
+    modes = list(REPAIR_LADDER) if payload.mode == "auto" else [payload.mode]
+    attempts = []
+    chosen = None
+    chosen_audit = None
+    for mode in modes:
+        try:
+            plan = plan_schedule_repair(
+                draft, domain_shifts, domain_emps, cutoff, mode=mode, pinned=pinned, baseline_days=base_days,
+                allow_8h_revezamento_cct=bool(schedule_data.get("allow_8h_revezamento_cct")),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not plan["feasible"]:
+            attempts.append({"mode": mode, "label": REPAIR_MODE_LABELS[mode], "feasible": False})
+            continue
+        audited = audit_schedule_consistency(schedule_data, domain_shifts, domain_emps, override_days=plan["days"])
+        attempts.append({
+            "mode": mode,
+            "label": REPAIR_MODE_LABELS[mode],
+            "feasible": True,
+            "error_count": audited["consistency"]["error_count"],
+        })
+        chosen, chosen_audit = plan, audited
+        break
+
+    if chosen is None:
+        return {
+            "feasible": False,
+            "cutoff_date": cut_iso,
+            "attempts": attempts,
+            "message": (
+                "Nenhum plano respeita a CLT com a equipe atual a partir desta data. Remova células fixadas, "
+                "revise ausências ou cadastre reforço (folguista/temporário) e tente de novo."
+            ),
+        }
+
+    names = {e.id: e.name for e in domain_emps}
+    diff_future = diff_schedules(base_days, chosen["days"], names, cut_iso)
+    past_facts = diff_schedules(
+        [d for d in base_days if d["date"] < cut_iso],
+        [d for d in chosen["days"] if d["date"] < cut_iso],
+        names,
+    )
+    affected = _mark_urgency(diff_future["affected_employees"])
+    return {
+        "feasible": True,
+        "mode": chosen["mode"],
+        "mode_label": chosen["mode_label"],
+        "cutoff_date": cut_iso,
+        "is_published": published,
+        "attempts": attempts,
+        "pinned_count": len(pinned),
+        "days": chosen["days"],
+        "coverage_shortfall": chosen["coverage_shortfall"],
+        "fixed_shift_deviations": chosen["fixed_shift_deviations"],
+        "audit": _summarize_audit(chosen_audit),
+        "total_changes": diff_future["total_changes"],
+        "affected_employees": affected,
+        "urgent_count": sum(1 for a in affected if a["urgent"] and a["active"]),
+        "past_fact_changes": past_facts["affected_employees"],
+        "min_notice_hours": MIN_NOTICE_HOURS,
+    }
+
+
+@app.post("/api/schedules/{schedule_id}/retify")
+def retify_schedule(schedule_id: int, payload: RetifyPayload, user: dict = Depends(get_current_user)):
+    """Aplica alterações numa escala em andamento.
+
+    Publicada: arquiva a versão vigente (hash intacto), grava v+1 com vigência a partir do corte e motivo,
+    republica se não houver erro e avisa só quem teve a escala alterada. Se houver erro, v+1 fica em
+    rascunho e a equipe continua vendo a última versão publicada.
+    """
+    reason = payload.reason.strip()
+    with get_conn() as conn:
+        row = _load_schedule_for_write(conn, schedule_id, user)
+        published = (row["status"] or "draft") == "published"
+        if published and len(reason) < 5:
+            raise HTTPException(status_code=400, detail="Informe o motivo da retificação (mínimo 5 caracteres). Ele fica no histórico e no aviso à equipe.")
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+        st_row = _load_station_integration_row(conn, row["station_id"])
+        schedule_data = json.loads(row["result_json"])
+        base_days = _days_from_result_json(row["result_json"])
+        new_days = _merge_draft_days(base_days, payload.days)
+        cutoff = _resolve_cutoff(row, payload.cutoff_date, published)
+        _assert_past_locked(base_days, new_days, cutoff, domain_emps)
+        schedule_data["effective_from"] = cutoff.isoformat()
+
+        audited = audit_schedule_consistency(schedule_data, domain_shifts, domain_emps, override_days=new_days)
+        names = {e.id: e.name for e in domain_emps}
+        diff = diff_schedules(base_days, new_days, names)
+        if diff["total_changes"] == 0:
+            raise HTTPException(status_code=400, detail="Nenhuma alteração em relação à versão atual.")
+        affected = _mark_urgency(diff["affected_employees"])
+        now_iso = datetime.now(timezone.utc).isoformat()
+        audited["manual_edited"] = True
+        audited["manual_edited_by"] = user["username"]
+        audited["manual_edited_at"] = now_iso
+        audited["effective_from"] = cutoff.isoformat()
+        audited["retification_source"] = payload.source
+
+        republished = False
+        team_notified: list[dict] = []
+        if published:
+            _archive_schedule_version(conn, row, user["username"], f"Retificada: {reason}")
+            if audited["consistency"]["error_count"] == 0:
+                legal_hash = compute_schedule_legal_hash(row["station_id"], audited)
+                conn.execute(
+                    """
+                    UPDATE schedules SET result_json = ?, status = 'published', published_at = ?, published_by = ?, legal_hash = ?,
+                           version = version + 1, effective_from = ?, retification_reason = ? WHERE id = ?
+                    """,
+                    (json.dumps(_freeze_payload(audited)), now_iso, user["username"], legal_hash, cutoff.isoformat(), reason, schedule_id),
+                )
+                republished = True
+            else:
+                to_persist = {k: v for k, v in audited.items() if k != "consistency"}
+                conn.execute(
+                    """
+                    UPDATE schedules SET result_json = ?, status = 'draft', published_at = NULL, published_by = NULL, legal_hash = '',
+                           version = version + 1, effective_from = ?, retification_reason = ? WHERE id = ?
+                    """,
+                    (json.dumps(to_persist), cutoff.isoformat(), reason, schedule_id),
+                )
+        else:
+            to_persist = {k: v for k, v in audited.items() if k != "consistency"}
+            conn.execute(
+                "UPDATE schedules SET result_json = ?, effective_from = ?, retification_reason = ? WHERE id = ?",
+                (json.dumps(to_persist), cutoff.isoformat(), reason, schedule_id),
+            )
+        refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if republished:
+            team_notified = _notify_schedule_changes(conn, refreshed, affected, reason, cutoff.isoformat())
+
+    enriched = _attach_schedule_metadata(audited, refreshed, row["station_id"])
+    integration_dispatch = (
+        _dispatch_publication_integrations(st_row, refreshed, domain_shifts, domain_emps, "schedule.retified")
+        if republished else {"eligible": False, "reason": "Sem republicação."}
+    )
+    return {
+        **enriched,
+        "retification": {
+            "was_published": published,
+            "republished": republished,
+            "kept_as_draft": published and not republished,
+            "cutoff_date": cutoff.isoformat(),
+            "reason": reason,
+            "total_changes": diff["total_changes"],
+            "affected_employees": affected,
+            "team_notified": team_notified,
+        },
+        "integration_dispatch": integration_dispatch,
+    }
+
+
+@app.get("/api/schedules/{schedule_id}/versions")
+def list_schedule_versions(schedule_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=False)
+        archived = conn.execute(
+            "SELECT id, version, status, legal_hash, published_at, published_by, effective_from, reason, archived_reason, archived_by, archived_at FROM schedule_versions WHERE schedule_id = ? ORDER BY version DESC, id DESC",
+            (schedule_id,),
+        ).fetchall()
+        acks = conn.execute(
+            """
+            SELECT schedule_version, COUNT(*) AS total,
+                   SUM(CASE WHEN acknowledged_at IS NOT NULL THEN 1 ELSE 0 END) AS acked
+            FROM crew_notifications WHERE schedule_id = ? GROUP BY schedule_version
+            """,
+            (schedule_id,),
+        ).fetchall()
+        pending = conn.execute(
+            "SELECT employee_ext_id, title, created_at, urgent FROM crew_notifications WHERE schedule_id = ? AND acknowledged_at IS NULL AND schedule_version = ? ORDER BY created_at",
+            (schedule_id, _row_get(row, "version", 1) or 1),
+        ).fetchall()
+        _, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    names = {e.id: e.name for e in domain_emps}
+    ack_by_version = {r["schedule_version"]: {"total": r["total"], "acked": r["acked"] or 0} for r in acks}
+    current = {
+        "version": _row_get(row, "version", 1) or 1,
+        "status": row["status"] or "draft",
+        "legal_hash": row["legal_hash"] or "",
+        "published_at": row["published_at"],
+        "published_by": row["published_by"],
+        "effective_from": _row_get(row, "effective_from"),
+        "reason": _row_get(row, "retification_reason", "") or "",
+        "current": True,
+    }
+    versions = [current] + [{**dict(a), "current": False} for a in archived]
+    for v in versions:
+        v["team_ack"] = ack_by_version.get(v["version"], {"total": 0, "acked": 0})
+    return {
+        "schedule_id": schedule_id,
+        "versions": versions,
+        "pending_acknowledgements": [
+            {"employee_id": p["employee_ext_id"], "employee_name": names.get(p["employee_ext_id"], p["employee_ext_id"]),
+             "title": p["title"], "created_at": p["created_at"], "urgent": bool(p["urgent"])}
+            for p in pending
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# App do frentista: link pessoal (sem senha), escala própria, avisos com ciência e solicitações
+# ---------------------------------------------------------------------------
+
+CREW_REQUEST_TYPES = {
+    "folga": "Folga",
+    "ferias": "Férias",
+    "troca_turno": "Troca de turno",
+    "atestado": "Atestado médico",
+    "outro": "Outro assunto",
+}
+
+
+class CrewRequestPayload(BaseModel):
+    type: str = Field(..., pattern="^(folga|ferias|troca_turno|atestado|outro)$")
+    start: date
+    end: Optional[date] = None
+    desired_shift: str = Field("", max_length=60)
+    note: str = Field("", max_length=500)
+
+
+class CrewRequestDecisionPayload(BaseModel):
+    decision: str = Field(..., pattern="^(approve|reject)$")
+    response_note: str = Field("", max_length=500)
+
+
+def _hash_crew_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def get_current_crew(request: Request) -> dict:
+    token = (request.headers.get("X-Crew-Token") or "").strip()
+    if len(token) < 20:
+        raise HTTPException(status_code=401, detail="Link de acesso inválido. Peça um novo link ao seu gerente.")
+    with get_conn() as conn:
+        acc = conn.execute(
+            "SELECT id, station_id, employee_ext_id FROM crew_access WHERE token_hash = ? AND revoked_at IS NULL",
+            (_hash_crew_token(token),),
+        ).fetchone()
+        if not acc:
+            raise HTTPException(status_code=401, detail="Link de acesso expirado ou revogado. Peça um novo link ao seu gerente.")
+        emp = conn.execute(
+            "SELECT ext_id, name, gender, fixed_shift, cpf FROM employees WHERE station_id = ? AND ext_id = ?",
+            (acc["station_id"], acc["employee_ext_id"]),
+        ).fetchone()
+        if not emp:
+            raise HTTPException(status_code=401, detail="Cadastro não encontrado neste posto.")
+        conn.execute("UPDATE crew_access SET last_seen_at = ? WHERE id = ?", (datetime.now(timezone.utc).isoformat(), acc["id"]))
+    return {
+        "station_id": acc["station_id"],
+        "employee_id": emp["ext_id"],
+        "name": emp["name"],
+        "fixed_shift": emp["fixed_shift"] or "",
+        "cpf": emp["cpf"] or "",
+    }
+
+
+@app.get("/equipe")
+def crew_app_page():
+    return FileResponse("static/crew.html")
+
+
+@app.get("/api/stations/{station_id}/crew")
+def list_station_crew_access(station_id: int, user: dict = Depends(get_current_user)):
+    check_station_access(user, station_id, write=True)
+    with get_conn() as conn:
+        emps = conn.execute("SELECT ext_id, name FROM employees WHERE station_id = ? ORDER BY id", (station_id,)).fetchall()
+        access = {
+            r["employee_ext_id"]: r
+            for r in conn.execute(
+                "SELECT employee_ext_id, created_at, last_seen_at FROM crew_access WHERE station_id = ? AND revoked_at IS NULL",
+                (station_id,),
+            ).fetchall()
+        }
+        pend_acks = {
+            r["employee_ext_id"]: r["c"]
+            for r in conn.execute(
+                "SELECT employee_ext_id, COUNT(*) AS c FROM crew_notifications WHERE station_id = ? AND acknowledged_at IS NULL GROUP BY employee_ext_id",
+                (station_id,),
+            ).fetchall()
+        }
+        pend_reqs = conn.execute(
+            "SELECT COUNT(*) AS c FROM crew_requests WHERE station_id = ? AND status = 'pending'", (station_id,)
+        ).fetchone()["c"]
+    return {
+        "pending_requests": pend_reqs,
+        "employees": [
+            {
+                "employee_id": e["ext_id"],
+                "name": e["name"],
+                "has_link": e["ext_id"] in access,
+                "link_created_at": access[e["ext_id"]]["created_at"] if e["ext_id"] in access else None,
+                "last_seen_at": access[e["ext_id"]]["last_seen_at"] if e["ext_id"] in access else None,
+                "pending_acknowledgements": pend_acks.get(e["ext_id"], 0),
+            }
+            for e in emps
+        ],
+    }
+
+
+@app.post("/api/stations/{station_id}/crew/{employee_id}/link")
+def create_crew_link(station_id: int, employee_id: str, user: dict = Depends(get_current_user)):
+    check_station_access(user, station_id, write=True)
+    with get_conn() as conn:
+        emp = conn.execute(
+            "SELECT ext_id, name FROM employees WHERE station_id = ? AND ext_id = ?", (station_id, employee_id)
+        ).fetchone()
+        if not emp:
+            raise HTTPException(status_code=404, detail="Frentista não encontrado. Salve o cadastro da equipe antes de gerar o link.")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE crew_access SET revoked_at = ? WHERE station_id = ? AND employee_ext_id = ? AND revoked_at IS NULL",
+            (now_iso, station_id, employee_id),
+        )
+        token = secrets.token_urlsafe(32)
+        conn.execute(
+            "INSERT INTO crew_access (station_id, employee_ext_id, token_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+            (station_id, employee_id, _hash_crew_token(token), user["username"], now_iso),
+        )
+    # Token vai no fragmento (#) para não aparecer em logs de servidor/proxy nem em cabeçalho Referer.
+    return {"employee_id": employee_id, "employee_name": emp["name"], "token": token, "path": f"/equipe#t={token}"}
+
+
+@app.delete("/api/stations/{station_id}/crew/{employee_id}/link")
+def revoke_crew_link(station_id: int, employee_id: str, user: dict = Depends(get_current_user)):
+    check_station_access(user, station_id, write=True)
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE crew_access SET revoked_at = ? WHERE station_id = ? AND employee_ext_id = ? AND revoked_at IS NULL",
+            (datetime.now(timezone.utc).isoformat(), station_id, employee_id),
+        )
+    return {"ok": True, "revoked": cur.rowcount}
+
+
+def _crew_visible_schedules(conn, station_id: int, employee_id: str) -> list[dict]:
+    """Só versões publicadas são oficiais; se a vigente virou rascunho, a equipe segue vendo a última publicada."""
+    shift_rows = conn.execute(
+        "SELECT name, start_hhmm, end_hhmm FROM shifts WHERE station_id = ?", (station_id,)
+    ).fetchall()
+    shift_times = {s["name"]: (s["start_hhmm"], s["end_hhmm"]) for s in shift_rows}
+    floor_iso = (_today_local() - timedelta(days=7)).isoformat()
+    rows = conn.execute(
+        "SELECT * FROM schedules WHERE station_id = ? ORDER BY start_date DESC, id DESC LIMIT 12", (station_id,)
+    ).fetchall()
+    out = []
+    for row in rows:
+        if _schedule_end_iso(row) < floor_iso:
+            continue
+        if (row["status"] or "draft") == "published":
+            src = {"result_json": row["result_json"], "version": _row_get(row, "version", 1), "published_at": row["published_at"],
+                   "effective_from": _row_get(row, "effective_from"), "reason": _row_get(row, "retification_reason", "") or ""}
+        else:
+            prev = _last_published_version_row(conn, row["id"])
+            if prev is None:
+                continue
+            src = {"result_json": prev["result_json"], "version": prev["version"], "published_at": prev["published_at"],
+                   "effective_from": prev["effective_from"], "reason": prev["reason"] or ""}
+        data = json.loads(src["result_json"])
+        my_days = []
+        for d in data.get("days") or []:
+            val = str((d.get("assignments") or {}).get(employee_id, "") or "")
+            if not val:
+                continue
+            start_hhmm, end_hhmm = shift_times.get(val, ("", ""))
+            my_days.append({
+                "date": d["date"],
+                "date_br": d.get("date_br") or date.fromisoformat(d["date"]).strftime("%d/%m/%Y"),
+                "weekday": d.get("weekday", ""),
+                "is_sunday": bool(d.get("is_sunday")),
+                "is_holiday": bool(d.get("is_holiday")),
+                "holiday_name": d.get("holiday_name", ""),
+                "value": val,
+                "is_work": val not in NON_WORK_LABELS,
+                "start_hhmm": start_hhmm,
+                "end_hhmm": end_hhmm,
+            })
+        if not my_days:
+            continue
+        out.append({
+            "schedule_id": row["id"],
+            "version": src["version"] or 1,
+            "start_date": row["start_date"],
+            "end_date": _schedule_end_iso(row),
+            "published_at": src["published_at"],
+            "effective_from": src["effective_from"],
+            "retification_reason": src["reason"],
+            "days": my_days,
+        })
+    out.sort(key=lambda s: s["start_date"])
+    return out[-3:]
+
+
+@app.get("/api/crew/me")
+def crew_me(crew: dict = Depends(get_current_crew)):
+    with get_conn() as conn:
+        st = conn.execute("SELECT id, name FROM stations WHERE id = ?", (crew["station_id"],)).fetchone()
+        schedules = _crew_visible_schedules(conn, crew["station_id"], crew["employee_id"])
+        unread = conn.execute(
+            "SELECT COUNT(*) AS c FROM crew_notifications WHERE station_id = ? AND employee_ext_id = ? AND acknowledged_at IS NULL",
+            (crew["station_id"], crew["employee_id"]),
+        ).fetchone()["c"]
+        shifts = [
+            dict(s) for s in conn.execute(
+                "SELECT name, start_hhmm, end_hhmm FROM shifts WHERE station_id = ? ORDER BY id", (crew["station_id"],)
+            ).fetchall()
+        ]
+    return {
+        "station": {"id": st["id"], "name": st["name"]} if st else {"id": crew["station_id"], "name": ""},
+        "employee": {
+            "id": crew["employee_id"],
+            "name": crew["name"],
+            "fixed_shift": crew["fixed_shift"],
+            "cpf_masked": _format_cpf_masked(crew["cpf"]),
+        },
+        "today": _today_local().isoformat(),
+        "shifts": shifts,
+        "schedules": schedules,
+        "pending_acknowledgements": unread,
+        "request_types": CREW_REQUEST_TYPES,
+    }
+
+
+@app.get("/api/crew/notifications")
+def crew_notifications(crew: dict = Depends(get_current_crew)):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, title, message, payload_json, urgent, created_at, read_at, acknowledged_at FROM crew_notifications WHERE station_id = ? AND employee_ext_id = ? ORDER BY id DESC LIMIT 50",
+            (crew["station_id"], crew["employee_id"]),
+        ).fetchall()
+        conn.execute(
+            "UPDATE crew_notifications SET read_at = ? WHERE station_id = ? AND employee_ext_id = ? AND read_at IS NULL",
+            (datetime.now(timezone.utc).isoformat(), crew["station_id"], crew["employee_id"]),
+        )
+    return [
+        {**{k: r[k] for k in r.keys() if k != "payload_json"}, "urgent": bool(r["urgent"]), "payload": json.loads(r["payload_json"] or "{}")}
+        for r in rows
+    ]
+
+
+@app.post("/api/crew/notifications/{notification_id}/ack")
+def crew_ack_notification(notification_id: int, crew: dict = Depends(get_current_crew)):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, acknowledged_at FROM crew_notifications WHERE id = ? AND station_id = ? AND employee_ext_id = ?",
+            (notification_id, crew["station_id"], crew["employee_id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Aviso não encontrado.")
+        ack_at = row["acknowledged_at"] or datetime.now(timezone.utc).isoformat()
+        conn.execute("UPDATE crew_notifications SET acknowledged_at = ? WHERE id = ?", (ack_at, notification_id))
+    return {"ok": True, "acknowledged_at": ack_at}
+
+
+def _crew_request_dict(r) -> dict:
+    d = dict(r)
+    d["type_label"] = CREW_REQUEST_TYPES.get(d["type"], d["type"])
+    return d
+
+
+@app.get("/api/crew/requests")
+def crew_list_requests(crew: dict = Depends(get_current_crew)):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM crew_requests WHERE station_id = ? AND employee_ext_id = ? ORDER BY id DESC LIMIT 50",
+            (crew["station_id"], crew["employee_id"]),
+        ).fetchall()
+    return [_crew_request_dict(r) for r in rows]
+
+
+@app.post("/api/crew/requests")
+def crew_create_request(payload: CrewRequestPayload, crew: dict = Depends(get_current_crew)):
+    end = payload.end or payload.start
+    today = _today_local()
+    if end < payload.start:
+        raise HTTPException(status_code=400, detail="A data final deve ser igual ou posterior à inicial.")
+    if (end - payload.start).days > 30:
+        raise HTTPException(status_code=400, detail="O período máximo de uma solicitação é de 31 dias.")
+    if payload.type == "atestado":
+        if payload.start < today - timedelta(days=30):
+            raise HTTPException(status_code=400, detail="Atestados com mais de 30 dias devem ser entregues diretamente ao gerente.")
+    elif payload.start < today:
+        raise HTTPException(status_code=400, detail="Solicitações de folga, férias ou troca precisam ser para hoje ou datas futuras.")
+    if payload.type == "ferias" and (end - payload.start).days + 1 < 5:
+        raise HTTPException(status_code=400, detail="Pela CLT (Art. 134 §1º), nenhuma parcela de férias pode ter menos de 5 dias corridos.")
+    desired = payload.desired_shift.strip()
+    with get_conn() as conn:
+        if payload.type == "troca_turno":
+            names = {r["name"] for r in conn.execute("SELECT name FROM shifts WHERE station_id = ?", (crew["station_id"],)).fetchall()}
+            if desired not in names:
+                raise HTTPException(status_code=400, detail="Escolha o turno desejado para a troca.")
+        dup = conn.execute(
+            "SELECT id FROM crew_requests WHERE station_id = ? AND employee_ext_id = ? AND type = ? AND start_date = ? AND end_date = ? AND status = 'pending'",
+            (crew["station_id"], crew["employee_id"], payload.type, payload.start.isoformat(), end.isoformat()),
+        ).fetchone()
+        if dup:
+            raise HTTPException(status_code=409, detail="Você já tem uma solicitação igual aguardando resposta.")
+        cur = conn.execute(
+            """
+            INSERT INTO crew_requests (station_id, employee_ext_id, employee_name, type, start_date, end_date, desired_shift, note, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            """,
+            (crew["station_id"], crew["employee_id"], crew["name"], payload.type, payload.start.isoformat(), end.isoformat(),
+             desired, payload.note.strip(), datetime.now(timezone.utc).isoformat()),
+        )
+        row = conn.execute("SELECT * FROM crew_requests WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _crew_request_dict(row)
+
+
+@app.post("/api/crew/requests/{request_id}/cancel")
+def crew_cancel_request(request_id: int, crew: dict = Depends(get_current_crew)):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM crew_requests WHERE id = ? AND station_id = ? AND employee_ext_id = ?",
+            (request_id, crew["station_id"], crew["employee_id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Solicitação não encontrada.")
+        if row["status"] != "pending":
+            raise HTTPException(status_code=400, detail="Só é possível cancelar solicitações ainda não respondidas.")
+        conn.execute("UPDATE crew_requests SET status = 'cancelled', decided_at = ? WHERE id = ?", (datetime.now(timezone.utc).isoformat(), request_id))
+    return {"ok": True}
+
+
+@app.get("/api/stations/{station_id}/crew-requests")
+def list_station_crew_requests(station_id: int, status: Optional[str] = None, user: dict = Depends(get_current_user)):
+    check_station_access(user, station_id, write=False)
+    query = "SELECT * FROM crew_requests WHERE station_id = ?"
+    params: list = [station_id]
+    if status:
+        query += " AND status = ?"
+        params.append(status)
+    query += " ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC LIMIT 200"
+    with get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+    return [_crew_request_dict(r) for r in rows]
+
+
+@app.post("/api/crew-requests/{request_id}/decision")
+def decide_crew_request(request_id: int, payload: CrewRequestDecisionPayload, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        req = conn.execute("SELECT * FROM crew_requests WHERE id = ?", (request_id,)).fetchone()
+        if not req:
+            raise HTTPException(status_code=404, detail="Solicitação não encontrada.")
+        check_station_access(user, req["station_id"], write=True)
+        if req["status"] != "pending":
+            raise HTTPException(status_code=400, detail="Esta solicitação já foi respondida ou cancelada.")
+
+    absence_result = None
+    if payload.decision == "approve" and req["type"] in ("folga", "ferias", "atestado"):
+        absence_result = create_station_absence(
+            req["station_id"],
+            StationAbsenceCreatePayload(
+                employee_id=req["employee_ext_id"],
+                start=date.fromisoformat(req["start_date"]),
+                end=date.fromisoformat(req["end_date"]),
+                type=req["type"],
+                note=f"Solicitação #{req['id']} via app da equipe" + (f" — {req['note']}" if req["note"] else ""),
+                apply_to_schedules=True,
+            ),
+            user,
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    status = "approved" if payload.decision == "approve" else "rejected"
+    response_note = payload.response_note.strip()
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE crew_requests SET status = ?, response_note = ?, decided_by = ?, decided_at = ? WHERE id = ?",
+            (status, response_note, user["username"], now_iso, request_id),
+        )
+        start_br = date.fromisoformat(req["start_date"]).strftime("%d/%m")
+        end_br = date.fromisoformat(req["end_date"]).strftime("%d/%m")
+        period = start_br if start_br == end_br else f"{start_br} a {end_br}"
+        type_label = CREW_REQUEST_TYPES.get(req["type"], req["type"])
+        verdict = "aprovada" if status == "approved" else "recusada"
+        msg = f"Sua solicitação de {type_label.lower()} ({period}) foi {verdict}."
+        if response_note:
+            msg += f"\nGerente: {response_note}"
+        if status == "approved" and absence_result and absence_result.get("skipped_published_schedules"):
+            msg += "\nA escala publicada será retificada e você receberá um novo aviso com as mudanças."
+        _insert_crew_notification(
+            conn, req["station_id"], req["employee_ext_id"], "request_decision",
+            f"Solicitação {verdict}", msg, payload={"request_id": request_id, "status": status},
+        )
+        updated = conn.execute("SELECT * FROM crew_requests WHERE id = ?", (request_id,)).fetchone()
+
+    return {
+        "request": _crew_request_dict(updated),
+        "absence_result": absence_result,
+        "needs_retification": (absence_result or {}).get("skipped_published_schedules", []),
+        "updated_draft_schedules": (absence_result or {}).get("updated_schedules", []),
+    }
 
 
 @app.get("/api/schedules/{schedule_id}/export.json")
