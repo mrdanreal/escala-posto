@@ -1,7 +1,11 @@
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+import hashlib
+import json
 from typing import Optional
 from ortools.sat.python import cp_model
+
+LEGAL_RULESET_VERSION = "CLT-EC141-2026.1"
 
 ABSENCE_LABELS = {
     "ferias": "FÉRIAS",
@@ -100,6 +104,8 @@ class EmployeeConfig:
     prev_sundays_streak: int = 0
     prev_consecutive_days: int = 0
     absences: list[dict] = field(default_factory=list)  # [{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD", "type": "ferias|atestado|folga", "note": ""}]
+    registration_code: str = ""
+    cpf: str = ""
 
 
 def _expand_absences(employees: list[EmployeeConfig], dates: list[date]) -> dict[tuple[int, int], str]:
@@ -474,6 +480,8 @@ def generate_schedule(
 
         emp_summary.append({
             "id": emp.id,
+            "registration_code": emp.registration_code or "",
+            "cpf": emp.cpf or "",
             "name": emp.name,
             "gender": emp.gender,
             "fixed_shift": "Variável" if (ignore_fixed_shift or not emp.fixed_shift) else emp.fixed_shift,
@@ -489,6 +497,7 @@ def generate_schedule(
         })
 
     return {
+        "legal_ruleset_version": LEGAL_RULESET_VERSION,
         "legal_weekly_cap": legal_weekly_hours_for_date(start_date),
         "num_days": num_days,
         "lunch_alert_days": lunch_alerts,
@@ -522,6 +531,8 @@ def audit_schedule_consistency(
     if num_days == 0:
         return {
             **schedule_data,
+            "payroll_by_competence": [],
+            "competences": [],
             "consistency": {
                 "status": "ok",
                 "error_count": 0,
@@ -574,6 +585,8 @@ def audit_schedule_consistency(
         cur = current_emp_by_id.get(eid)
         roster.append({
             "id": eid,
+            "registration_code": (cur.registration_code or "") if cur else str(s.get("registration_code") or ""),
+            "cpf": (cur.cpf or "") if cur else str(s.get("cpf") or ""),
             "name": cur.name if cur else s["name"],
             "gender": cur.gender if cur else s.get("gender", "M"),
             "fixed_shift": (cur.fixed_shift or "Variável") if cur else s.get("fixed_shift", "Variável"),
@@ -588,6 +601,8 @@ def audit_schedule_consistency(
                 seen_ids.add(emp.id)
                 roster.append({
                     "id": emp.id,
+                    "registration_code": emp.registration_code or "",
+                    "cpf": emp.cpf or "",
                     "name": emp.name,
                     "gender": emp.gender,
                     "fixed_shift": emp.fixed_shift or "Variável",
@@ -983,8 +998,13 @@ def audit_schedule_consistency(
                         "message": f"{r['name']} soma {w_hours}h na semana de {w_start_br} a {w_end_br} — acima do teto EC 141 ({cap_note}).",
                     })
 
+        vacation_days = sum(1 for d_idx in range(num_days) if rebuilt_days[d_idx]["assignments"].get(eid) == "FÉRIAS")
+        medical_leave_days = sum(1 for d_idx in range(num_days) if rebuilt_days[d_idx]["assignments"].get(eid) == "ATESTADO")
+        requested_off_days = sum(1 for d_idx in range(num_days) if rebuilt_days[d_idx]["assignments"].get(eid) == "FOLGA SOLIC.")
         emp_summary.append({
             "id": eid,
+            "registration_code": r.get("registration_code", ""),
+            "cpf": r.get("cpf", ""),
             "name": r["name"],
             "gender": r["gender"],
             "fixed_shift": r["fixed_shift"],
@@ -992,6 +1012,9 @@ def audit_schedule_consistency(
             "days_worked": total_days,
             "days_off": num_days - total_days - abs_days,
             "absence_days": abs_days,
+            "vacation_days": vacation_days,
+            "medical_leave_days": medical_leave_days,
+            "requested_off_days": requested_off_days,
             "sundays_worked": sundays_w,
             "holidays_worked": holidays_w,
             "max_consecutive_days": max_consec,
@@ -1004,12 +1027,35 @@ def audit_schedule_consistency(
     warning_count = sum(1 for i in issues if i["severity"] == "warning")
     status = "error" if error_count > 0 else ("warning" if warning_count > 0 else "ok")
 
+    legal_report = _build_legal_report(
+        rebuilt_days=rebuilt_days,
+        emp_summary=emp_summary,
+        shift_defs=shift_defs,
+        issues=issues,
+        weekly_cap=weekly_cap,
+        lunch_alerts=lunch_alerts,
+        schedule_data=schedule_data,
+    )
+
+    payroll_by_competence = _build_payroll_by_competence(
+        rebuilt_days=rebuilt_days,
+        dates=dates,
+        roster=roster,
+        emp_summary=emp_summary,
+        shift_metrics_map=shift_metrics_map,
+        non_work_set=non_work_set,
+        issues=issues,
+    )
+
     return {
         **schedule_data,
         "lunch_alert_days": lunch_alerts,
         "shift_switches_total": shift_switches_total,
         "days": rebuilt_days,
         "employee_summary": emp_summary,
+        "payroll_by_competence": payroll_by_competence,
+        "competences": [c["competence"] for c in payroll_by_competence],
+        "legal_report": legal_report,
         "consistency": {
             "status": status,
             "error_count": error_count,
@@ -1018,3 +1064,362 @@ def audit_schedule_consistency(
             "issues": issues,
         },
     }
+
+
+def _build_legal_report(
+    rebuilt_days: list[dict],
+    emp_summary: list[dict],
+    shift_defs: dict[str, ShiftConfig],
+    issues: list[dict],
+    weekly_cap: float,
+    lunch_alerts: int,
+    schedule_data: dict,
+) -> dict:
+    """Constrói o Laudo Técnico-Trabalhista estruturado com todas as regras CLT avaliadas na escala."""
+
+    def _rule_status(codes: set[str]) -> tuple[str, list[str]]:
+        matched = [i for i in issues if i.get("code") in codes]
+        if any(i.get("severity") == "error" for i in matched):
+            return "error", [i["message"] for i in matched[:8]]
+        if matched:
+            return "warning", [i["message"] for i in matched[:8]]
+        return "ok", []
+
+    active_emps = [e for e in emp_summary if e.get("active", True)]
+    men_cnt = sum(1 for e in active_emps if e.get("gender") == "M")
+    women_cnt = sum(1 for e in active_emps if e.get("gender") == "F")
+    max_week_obs = max((float(e.get("max_weekly_hours") or 0.0) for e in active_emps), default=0.0)
+    max_consec_obs = max((int(e.get("max_consecutive_days") or 0) for e in active_emps), default=0)
+    total_night_h = round(sum(float(e.get("night_hours") or 0.0) for e in active_emps), 2)
+    total_abs_days = sum(int(e.get("absence_days") or 0) for e in active_emps)
+    emps_with_abs = sum(1 for e in active_emps if (e.get("absence_days") or 0) > 0)
+    holiday_days = [d for d in rebuilt_days if d.get("is_holiday")]
+    total_hol_shifts = sum(int(e.get("holidays_worked") or 0) for e in active_emps)
+    min_break = min((s.break_minutes for s in shift_defs.values()), default=0)
+
+    rules: list[dict] = []
+
+    st, det = _rule_status({"WEEKLY_5X2", "WEEKLY_HOURS_CAP"})
+    rules.append({
+        "id": "weekly_5x2_cap",
+        "title": "Jornada 5x2 e Teto Semanal Escalonado",
+        "legal_basis": "EC nº 141/2026 • Portaria MTE nº 2.041/2026 • Art. 7º XIII CF",
+        "status": st,
+        "summary": (
+            f"Regime 5x2 verificado com teto legal de {weekly_cap:g}h/semana. "
+            f"Maior carga semanal observada: {max_week_obs:g}h."
+            if st == "ok"
+            else f"Detectada(s) {len(det)} ocorrência(s) de excesso semanal acima do regime 5x2 ou teto de {weekly_cap:g}h/sem."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"MAX_CONSECUTIVE", "NO_WEEKLY_DSR"})
+    rules.append({
+        "id": "max_consecutive_dsr",
+        "title": "Descanso Semanal Remunerado (DSR) e Limite de 6 Dias Seguidos",
+        "legal_basis": "Art. 67 CLT • Lei nº 605/1949 • OJ 410 SDI-1 TST",
+        "status": st,
+        "summary": (
+            f"Nenhuma sequência acima de 6 dias trabalhados e DSR preservado em todas as semanas. "
+            f"Maior sequência observada: {max_consec_obs} dia(s)."
+            if st == "ok"
+            else f"Detectada violação ao limite de 6 dias consecutivos ou semana sem DSR ({len(det)} ocorrência(s))."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"SUNDAY_STREAK"})
+    rules.append({
+        "id": "sunday_rotation",
+        "title": "Rodízio Legal de Domingos por Gênero",
+        "legal_basis": "Art. 386 CLT / Portaria MTE 2.041 (Mulheres 1x1) • Lei nº 10.101/2000 (Homens 2x1)",
+        "status": st,
+        "summary": (
+            f"Escala de domingos conforme para {women_cnt} mulher(es) em 1x1 e {men_cnt} homem(ns) em 2x1."
+            if st == "ok"
+            else f"Rodízio de domingos violado em {len(det)} ocorrência(s)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"INTERJORNADA_11H"})
+    rules.append({
+        "id": "interjornada_11h",
+        "title": "Intervalo Interjornada Mínimo de 11 Horas",
+        "legal_basis": "Art. 66 CLT",
+        "status": st,
+        "summary": (
+            "Descanso mínimo de 11h consecutivas entre o término de um turno e o início do seguinte cumprido em 100% dos dias."
+            if st == "ok"
+            else f"Intervalo interjornada abaixo de 11h detectado em {len(det)} transição(ões)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"SUMULA_110"})
+    rules.append({
+        "id": "sumula_110_dsr",
+        "title": "Descanso de 35h/59h em Folga Semanal (DSR + Interjornada)",
+        "legal_basis": "Súmula nº 110 TST • Portaria MTE nº 2.041/2026 Art. 4º",
+        "status": st,
+        "summary": (
+            "Intervalo mínimo de 35h (1 dia de folga + 11h) e 59h (2 dias + 11h) integralmente preservado."
+            if st == "ok"
+            else f"Descanso inferior a 35h após folga detectado em {len(det)} ocorrência(s)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"WINDOW_24H"})
+    rules.append({
+        "id": "rolling_24h_window",
+        "title": "Janela Móvel de 24h (Prevenção de Hora Extra Oculta)",
+        "legal_basis": "Art. 58 e Art. 59 CLT",
+        "status": st,
+        "summary": (
+            "Trocas de turno sem sobreposição de jornada acima do teto diário na janela móvel de 24h."
+            if st == "ok"
+            else f"Atenção: {len(det)} troca(s) de turno com risco de hora extra na janela móvel de 24h."
+        ),
+        "details": det,
+    })
+
+    lunch_status = "ok" if lunch_alerts == 0 else "warning"
+    rules.append({
+        "id": "intrajornada_break",
+        "title": "Intervalo Intrajornada (Refeição) e Cobertura de Almoço",
+        "legal_basis": "Art. 71 CLT • Art. 611-A III CLT (CCT)",
+        "status": lunch_status,
+        "summary": (
+            f"Intervalo configurado (mín. {min_break} min) com cobertura confortável (>= 3 frentistas/turno) em todos os dias."
+            if lunch_alerts == 0
+            else f"Intervalo configurado (mín. {min_break} min). {lunch_alerts} dia(s) possuem turno com menos de 3 pessoas (planejar revezamento de almoço)."
+        ),
+        "details": [],
+    })
+
+    st, det = _rule_status({"OJ360_REVEZAMENTO"})
+    rules.append({
+        "id": "night_and_oj360",
+        "title": "Hora Noturna Reduzida (52m30s — 7/8) e Turnos de Revezamento",
+        "legal_basis": "Art. 73 §1º CLT • Art. 7º XIV CF • OJ 360 SDI-1 TST",
+        "status": st,
+        "summary": (
+            f"Redução noturna (22h–05h, fator 8/7) computada integralmente ({total_night_h:g}h noturnas no período) e revezamento regular."
+            if st == "ok"
+            else f"Alternância envolvendo turno noturno acima de 6h sem marcação de CCT ({len(det)} ocorrência(s) — verificar ACT/CCT)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"ABSENCE_CONFLICT", "WEEKLY_5X2_ABATED", "NO_WEEKLY_DSR"})
+    rules.append({
+        "id": "absences_and_vacations",
+        "title": "Férias, Atestados e Abatimento Proporcional sem Perda de DSR",
+        "legal_basis": "Art. 134 §1º e §3º CLT • Lei nº 605/1949 • Art. 67 CLT",
+        "status": st,
+        "summary": (
+            f"{total_abs_days} dia(s) de ausência respeitados em {emps_with_abs} frentista(s), com abatimento semanal proporcional e preservação de DSR."
+            if st == "ok"
+            else f"Detectado conflito ou descumprimento do abatimento proporcional de férias/atestado ({len(det)} ocorrência(s))."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"MIN_STAFF", "MISSING_EMPLOYEE", "UNKNOWN_SHIFT"})
+    rules.append({
+        "id": "holidays_and_coverage",
+        "title": "Feriados (Folga Compensatória / Dobra) e Cobertura Mínima",
+        "legal_basis": "Súmula nº 146 TST • Portaria MTE nº 1.316/2026 • Cobertura Operacional",
+        "status": st,
+        "summary": (
+            f"Cobertura mínima atendida em 100% dos turnos. "
+            f"{len(holiday_days)} feriado(s) no período ({total_hol_shifts} plantão(ões) em feriado sinalizado(s) para dobra/folga na folha)."
+            if st == "ok"
+            else f"Cobertura mínima ou consistência de cadastro comprometida em {len(det)} ocorrência(s)."
+        ),
+        "details": det,
+    })
+
+    rules_passed = sum(1 for r in rules if r["status"] == "ok")
+    rules_warning = sum(1 for r in rules if r["status"] == "warning")
+    rules_failed = sum(1 for r in rules if r["status"] == "error")
+    overall = "inconsistente" if rules_failed > 0 else ("ressalvas" if rules_warning > 0 else "conforme")
+
+    return {
+        "ruleset_version": schedule_data.get("legal_ruleset_version") or LEGAL_RULESET_VERSION,
+        "overall_status": overall,
+        "period_start": rebuilt_days[0]["date"] if rebuilt_days else "",
+        "period_start_br": rebuilt_days[0].get("date_br", "") if rebuilt_days else "",
+        "period_end": rebuilt_days[-1]["date"] if rebuilt_days else "",
+        "period_end_br": rebuilt_days[-1].get("date_br", "") if rebuilt_days else "",
+        "num_days": len(rebuilt_days),
+        "weekly_cap_hours": weekly_cap,
+        "active_employees_count": len(active_emps),
+        "holidays_count": len(holiday_days),
+        "holiday_shifts_worked": total_hol_shifts,
+        "total_night_hours": total_night_h,
+        "total_absence_days": total_abs_days,
+        "rules_total": len(rules),
+        "rules_passed": rules_passed,
+        "rules_warning": rules_warning,
+        "rules_failed": rules_failed,
+        "rules": rules,
+        "disclaimer": (
+            "Este laudo certifica a verificação algorítmica das regras gerais da CLT, EC nº 141/2026 e jurisprudência do TST "
+            "para a escala gerada. Convenções Coletivas (CCT/ACT) locais, adicionais regionais e fechamento da folha "
+            "permanecem sob validação final do empregador e do escritório contábil."
+        ),
+    }
+
+
+def _build_payroll_by_competence(
+    rebuilt_days: list[dict],
+    dates: list[date],
+    roster: list[dict],
+    emp_summary: list[dict],
+    shift_metrics_map: dict[str, dict],
+    non_work_set: set[str],
+    issues: list[dict],
+) -> list[dict]:
+    """Agrupa métricas trabalhistas por competência mensal (YYYY-MM) para fechamento de folha/eSocial."""
+    if not rebuilt_days:
+        return []
+
+    overall_by_id = {e["id"]: e for e in emp_summary}
+    comp_day_indices: dict[str, list[int]] = {}
+    for idx, dt in enumerate(dates):
+        comp = f"{dt.year:04d}-{dt.month:02d}"
+        comp_day_indices.setdefault(comp, []).append(idx)
+
+    result: list[dict] = []
+    for comp in sorted(comp_day_indices.keys()):
+        idxs = comp_day_indices[comp]
+        comp_emps: list[dict] = []
+        for r in roster:
+            eid = r["id"]
+            days_worked = 0
+            vacation_days = 0
+            medical_leave_days = 0
+            requested_off_days = 0
+            sundays_worked = 0
+            holidays_worked = 0
+            night_min = 0.0
+            switches = 0
+            last_shift: Optional[str] = None
+            shifts_worked: dict[str, int] = {}
+
+            for d_idx in idxs:
+                val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
+                if val == "FÉRIAS":
+                    vacation_days += 1
+                elif val == "ATESTADO":
+                    medical_leave_days += 1
+                elif val == "FOLGA SOLIC.":
+                    requested_off_days += 1
+                elif val not in non_work_set:
+                    days_worked += 1
+                    shifts_worked[val] = shifts_worked.get(val, 0) + 1
+                    if last_shift is not None and val != last_shift:
+                        switches += 1
+                    last_shift = val
+                    if dates[d_idx].weekday() == 6:
+                        sundays_worked += 1
+                    if rebuilt_days[d_idx].get("is_holiday"):
+                        holidays_worked += 1
+                    if val in shift_metrics_map:
+                        night_min += shift_metrics_map[val]["night_min"]
+
+            abs_days = vacation_days + medical_leave_days + requested_off_days
+            days_off = len(idxs) - days_worked - abs_days
+            emp_has_error = any(
+                iss["severity"] == "error"
+                and iss.get("employee_id") == eid
+                and (iss.get("date") is None or str(iss["date"]).startswith(comp))
+                for iss in issues
+            )
+            ov = overall_by_id.get(eid, {})
+            comp_emps.append({
+                "id": eid,
+                "registration_code": r.get("registration_code", ""),
+                "cpf": r.get("cpf", ""),
+                "name": r["name"],
+                "gender": r["gender"],
+                "fixed_shift": r["fixed_shift"],
+                "active": r["active"],
+                "days_worked": days_worked,
+                "days_off": days_off,
+                "absence_days": abs_days,
+                "vacation_days": vacation_days,
+                "medical_leave_days": medical_leave_days,
+                "requested_off_days": requested_off_days,
+                "sundays_worked": sundays_worked,
+                "holidays_worked": holidays_worked,
+                "max_consecutive_days": ov.get("max_consecutive_days", 0),
+                "max_weekly_hours": ov.get("max_weekly_hours", 0.0),
+                "night_hours": round(night_min / 60.0, 2),
+                "shift_switches": switches,
+                "shifts_worked": shifts_worked,
+                "conforme_clt": not emp_has_error,
+            })
+
+        result.append({
+            "competence": comp,
+            "start_date": rebuilt_days[idxs[0]]["date"],
+            "start_date_br": rebuilt_days[idxs[0]].get("date_br", ""),
+            "end_date": rebuilt_days[idxs[-1]]["date"],
+            "end_date_br": rebuilt_days[idxs[-1]].get("date_br", ""),
+            "days_in_period": len(idxs),
+            "employees": comp_emps,
+        })
+
+    return result
+
+
+def compute_schedule_legal_hash(station_id: int, audited_data: dict) -> str:
+    """Calcula assinatura criptográfica SHA-256 determinística da escala e do laudo técnico-trabalhista."""
+    days_canonical = [
+        {
+            "date": d.get("date", ""),
+            "is_holiday": bool(d.get("is_holiday", False)),
+            "assignments": dict(sorted((d.get("assignments") or {}).items())),
+        }
+        for d in (audited_data.get("days") or [])
+    ]
+    summary_canonical = [
+        {
+            "id": e.get("id", ""),
+            "registration_code": e.get("registration_code", ""),
+            "cpf": e.get("cpf", ""),
+            "name": e.get("name", ""),
+            "days_worked": e.get("days_worked", 0),
+            "days_off": e.get("days_off", 0),
+            "absence_days": e.get("absence_days", 0),
+            "sundays_worked": e.get("sundays_worked", 0),
+            "holidays_worked": e.get("holidays_worked", 0),
+            "night_hours": e.get("night_hours", 0.0),
+            "max_weekly_hours": e.get("max_weekly_hours", 0.0),
+        }
+        for e in (audited_data.get("employee_summary") or [])
+    ]
+    lr = audited_data.get("legal_report") or {}
+    report_canonical = {
+        "ruleset_version": lr.get("ruleset_version") or LEGAL_RULESET_VERSION,
+        "overall_status": lr.get("overall_status", ""),
+        "weekly_cap_hours": lr.get("weekly_cap_hours", 0),
+        "rules": [
+            {"id": r.get("id", ""), "status": r.get("status", "")}
+            for r in (lr.get("rules") or [])
+        ],
+    }
+    payload = {
+        "schema": "escala-legal-hash-v1",
+        "station_id": int(station_id),
+        "num_days": len(days_canonical),
+        "days": days_canonical,
+        "employee_summary": summary_canonical,
+        "legal_report": report_canonical,
+    }
+    canonical_bytes = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical_bytes).hexdigest()

@@ -1,7 +1,7 @@
 from datetime import date
 import pytest
 
-from solver import EmployeeConfig, ShiftConfig, audit_schedule_consistency, generate_schedule
+from solver import EmployeeConfig, ShiftConfig, audit_schedule_consistency, compute_schedule_legal_hash, generate_schedule
 
 
 def _default_shifts():
@@ -304,3 +304,69 @@ def test_auditoria_detecta_violacoes_clt_com_ferias_e_atestado():
             override_ferias[idx]["assignments"]["E1"] = "Manhã"
     aud3 = audit_schedule_consistency(res, shifts, team, override_days=override_ferias)
     assert any(i["code"] == "WEEKLY_5X2_ABATED" and i["severity"] == "error" for i in aud3["consistency"]["issues"])
+
+
+def test_laudo_tecnico_trabalhista_cobre_10_regras_e_reage_a_violacao():
+    shifts = _default_shifts()
+    team = _default_team()
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+    clean = audit_schedule_consistency(res, shifts, team)
+    lr = clean["legal_report"]
+    assert lr["rules_total"] == 10
+    assert lr["rules_failed"] == 0
+    assert lr["overall_status"] in ("conforme", "ressalvas")
+    rule_ids = {r["id"] for r in lr["rules"]}
+    assert {"weekly_5x2_cap", "max_consecutive_dsr", "sunday_rotation", "interjornada_11h", "sumula_110_dsr", "absences_and_vacations"}.issubset(rule_ids)
+
+    # Força violação de interjornada 11h (Tarde -> Manhã) e 2 domingos seguidos para mulher (E3)
+    override_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    override_days[0]["assignments"]["E3"] = "Tarde"
+    override_days[1]["assignments"]["E3"] = "Manhã"
+    override_days[6]["assignments"]["E3"] = "Manhã"
+    override_days[13]["assignments"]["E3"] = "Manhã"
+    broken = audit_schedule_consistency(res, shifts, team, override_days=override_days)
+    lr_bad = broken["legal_report"]
+    assert lr_bad["overall_status"] == "inconsistente"
+    assert lr_bad["rules_failed"] >= 2
+    by_id = {r["id"]: r for r in lr_bad["rules"]}
+    assert by_id["interjornada_11h"]["status"] == "error"
+    assert by_id["sunday_rotation"]["status"] == "error"
+
+
+def test_quebra_competencia_mensal_e_hash_sha256_deterministico():
+    shifts = _default_shifts()
+    team = _default_team()
+    team[0].registration_code = "MAT-001"
+    team[0].cpf = "52998224725"
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35, holidays=[date(2026, 12, 25), date(2027, 1, 1)])
+    aud = audit_schedule_consistency(res, shifts, team)
+
+    assert aud["competences"] == ["2026-12", "2027-01"]
+    comps = {c["competence"]: c for c in aud["payroll_by_competence"]}
+    assert comps["2026-12"]["days_in_period"] == 11
+    assert comps["2027-01"]["days_in_period"] == 24
+
+    # Soma dos dias trabalhados das duas competências deve bater exatamente com o total do período
+    for emp_tot in aud["employee_summary"]:
+        eid = emp_tot["id"]
+        c_dec = next(e for e in comps["2026-12"]["employees"] if e["id"] == eid)
+        c_jan = next(e for e in comps["2027-01"]["employees"] if e["id"] == eid)
+        assert c_dec["days_worked"] + c_jan["days_worked"] == emp_tot["days_worked"]
+        assert c_dec["days_off"] + c_jan["days_off"] == emp_tot["days_off"]
+        assert c_dec["sundays_worked"] + c_jan["sundays_worked"] == emp_tot["sundays_worked"]
+        assert c_dec["holidays_worked"] + c_jan["holidays_worked"] == emp_tot["holidays_worked"]
+
+    e1_dec = next(e for e in comps["2026-12"]["employees"] if e["id"] == "E1")
+    assert e1_dec["registration_code"] == "MAT-001"
+    assert e1_dec["cpf"] == "52998224725"
+
+    # Hash SHA-256 é determinístico e muda imediatamente se qualquer atribuição for alterada
+    h1 = compute_schedule_legal_hash(1, aud)
+    h2 = compute_schedule_legal_hash(1, aud)
+    assert len(h1) == 64 and h1 == h2
+
+    override_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    override_days[0]["assignments"]["E1"] = "FOLGA" if override_days[0]["assignments"]["E1"] != "FOLGA" else "Manhã"
+    aud_mod = audit_schedule_consistency(res, shifts, team, override_days=override_days)
+    h_mod = compute_schedule_legal_hash(1, aud_mod)
+    assert h_mod != h1
