@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 
@@ -744,11 +744,12 @@
                 </div>
               </div>
 
-              <!-- Auditoria Legal / Folha -->
-              <div id="panel-audit" class="hidden p-4 sm:p-5 no-print">
+              <!-- Auditoria Legal / Folha + Laudo Técnico-Trabalhista -->
+              <div id="panel-audit" class="hidden p-4 sm:p-5 space-y-6">
                 <div class="overflow-x-auto thin-scroll">
                   <table id="summaryTable" class="w-full text-xs border-collapse"></table>
                 </div>
+                <div id="legalReportSection" class="pt-5 border-t border-slate-200 space-y-4"></div>
               </div>
             </div>
           </div>
@@ -903,14 +904,20 @@
               <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 class="font-display text-sm font-bold text-slate-900">Calendário de Férias &amp; Folgas Programadas</h3>
-                    <p class="text-[11px] text-slate-500">Entram automaticamente na geração da próxima escala e no Piloto Automático.</p>
+                    <h3 class="font-display text-sm font-bold text-slate-900">Quadro de Férias &amp; Folgas Programadas</h3>
+                    <p class="text-[11px] text-slate-500">Visão mensal da equipe e lista detalhada que alimentam a geração de novas escalas.</p>
                   </div>
-                  <select id="vacFilterEmp" onchange="renderAbsencesView()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white outline-none focus:border-teal-600">
-                    <option value="">Todos os frentistas</option>
-                  </select>
+                  <div class="flex items-center gap-2">
+                    <select id="vacYearSelect" onchange="renderVacationSummaryAndList()" class="border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white outline-none focus:border-teal-600"></select>
+                    <select id="vacFilterEmp" onchange="renderVacationSummaryAndList()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white outline-none focus:border-teal-600">
+                      <option value="">Todos os frentistas</option>
+                    </select>
+                  </div>
                 </div>
-                <div id="vacScheduleList" class="space-y-2 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
+                <div id="vacFilterBanner"></div>
+                <div id="vacTimelineBoard" class="overflow-x-auto thin-scroll"></div>
+                <div id="vacScheduleList" class="space-y-2 max-h-[380px] overflow-y-auto thin-scroll text-xs"></div>
+                <div id="vacManualScheduleNote"></div>
               </div>
             </div>
           </div>
@@ -1006,18 +1013,27 @@
             <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
               <div>
                 <h2 class="font-display text-base font-bold text-slate-900">Usuários e Permissões</h2>
-                <p class="text-xs text-slate-500">Crie gerentes exclusivos por posto ou usuários somente leitura.</p>
+                <p class="text-xs text-slate-500">Vincule gerentes e usuários a um, vários ou todos os postos da rede.</p>
               </div>
               <form onsubmit="event.preventDefault(); criarUsuario();" class="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input id="newUsername" required minlength="3" placeholder="Usuário (mín. 3 letras)" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600" />
                   <input id="newUserPass" required minlength="6" type="password" placeholder="Senha (mín. 6 caracteres)" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600" />
-                  <select id="newUserRole" onchange="onNewUserRoleChange()" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600">
-                    <option value="gerente">Gerente (edita posto)</option>
-                    <option value="usuario">Usuário (somente visualização)</option>
+                  <select id="newUserRole" onchange="onNewUserRoleChange()" class="sm:col-span-2 border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600">
+                    <option value="gerente">Gerente (edita os postos vinculados)</option>
+                    <option value="usuario">Usuário (somente visualização nos postos vinculados)</option>
                     <option value="admin">Admin (acesso total à rede)</option>
                   </select>
-                  <select id="newUserStation" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600"></select>
+                </div>
+                <div id="newUserStationsWrap" class="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-slate-700">Postos vinculados</span>
+                    <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-teal-800 cursor-pointer">
+                      <input id="newUserAllStations" type="checkbox" checked onchange="toggleNewUserAllStations()" class="accent-teal-700" />
+                      Todos os postos
+                    </label>
+                  </div>
+                  <div id="newUserStationsBox" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-28 overflow-y-auto thin-scroll"></div>
                 </div>
                 <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2 rounded-lg text-xs cursor-pointer">+ Criar Usuário</button>
               </form>
@@ -1092,6 +1108,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

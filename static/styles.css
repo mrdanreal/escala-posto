@@ -385,4 +385,18 @@ html.compact-ui .rule-card {
     padding: 3px 5px !important;
     position: static !important;
   }
+
+  body.print-audit-mode #panel-matrix {
+    display: none !important;
+  }
+
+  body.print-audit-mode #panel-audit {
+    display: block !important;
+  }
+
+  body.print-audit-mode #summaryTable th,
+  body.print-audit-mode #summaryTable td {
+    border: 1px solid #CBD5E1 !important;
+    padding: 4px 6px !important;
+  }
 }

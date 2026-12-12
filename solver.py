@@ -1004,12 +1004,23 @@ def audit_schedule_consistency(
     warning_count = sum(1 for i in issues if i["severity"] == "warning")
     status = "error" if error_count > 0 else ("warning" if warning_count > 0 else "ok")
 
+    legal_report = _build_legal_report(
+        rebuilt_days=rebuilt_days,
+        emp_summary=emp_summary,
+        shift_defs=shift_defs,
+        issues=issues,
+        weekly_cap=weekly_cap,
+        lunch_alerts=lunch_alerts,
+        schedule_data=schedule_data,
+    )
+
     return {
         **schedule_data,
         "lunch_alert_days": lunch_alerts,
         "shift_switches_total": shift_switches_total,
         "days": rebuilt_days,
         "employee_summary": emp_summary,
+        "legal_report": legal_report,
         "consistency": {
             "status": status,
             "error_count": error_count,
@@ -1017,4 +1028,211 @@ def audit_schedule_consistency(
             "missing_employees": missing_employees,
             "issues": issues,
         },
+    }
+
+
+def _build_legal_report(
+    rebuilt_days: list[dict],
+    emp_summary: list[dict],
+    shift_defs: dict[str, ShiftConfig],
+    issues: list[dict],
+    weekly_cap: float,
+    lunch_alerts: int,
+    schedule_data: dict,
+) -> dict:
+    """Constrói o Laudo Técnico-Trabalhista estruturado com todas as regras CLT avaliadas na escala."""
+
+    def _rule_status(codes: set[str]) -> tuple[str, list[str]]:
+        matched = [i for i in issues if i.get("code") in codes]
+        if any(i.get("severity") == "error" for i in matched):
+            return "error", [i["message"] for i in matched[:8]]
+        if matched:
+            return "warning", [i["message"] for i in matched[:8]]
+        return "ok", []
+
+    active_emps = [e for e in emp_summary if e.get("active", True)]
+    men_cnt = sum(1 for e in active_emps if e.get("gender") == "M")
+    women_cnt = sum(1 for e in active_emps if e.get("gender") == "F")
+    max_week_obs = max((float(e.get("max_weekly_hours") or 0.0) for e in active_emps), default=0.0)
+    max_consec_obs = max((int(e.get("max_consecutive_days") or 0) for e in active_emps), default=0)
+    total_night_h = round(sum(float(e.get("night_hours") or 0.0) for e in active_emps), 2)
+    total_abs_days = sum(int(e.get("absence_days") or 0) for e in active_emps)
+    emps_with_abs = sum(1 for e in active_emps if (e.get("absence_days") or 0) > 0)
+    holiday_days = [d for d in rebuilt_days if d.get("is_holiday")]
+    total_hol_shifts = sum(int(e.get("holidays_worked") or 0) for e in active_emps)
+    min_break = min((s.break_minutes for s in shift_defs.values()), default=0)
+
+    rules: list[dict] = []
+
+    st, det = _rule_status({"WEEKLY_5X2", "WEEKLY_HOURS_CAP"})
+    rules.append({
+        "id": "weekly_5x2_cap",
+        "title": "Jornada 5x2 e Teto Semanal Escalonado",
+        "legal_basis": "EC nº 141/2026 • Portaria MTE nº 2.041/2026 • Art. 7º XIII CF",
+        "status": st,
+        "summary": (
+            f"Regime 5x2 verificado com teto legal de {weekly_cap:g}h/semana. "
+            f"Maior carga semanal observada: {max_week_obs:g}h."
+            if st == "ok"
+            else f"Detectada(s) {len(det)} ocorrência(s) de excesso semanal acima do regime 5x2 ou teto de {weekly_cap:g}h/sem."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"MAX_CONSECUTIVE", "NO_WEEKLY_DSR"})
+    rules.append({
+        "id": "max_consecutive_dsr",
+        "title": "Descanso Semanal Remunerado (DSR) e Limite de 6 Dias Seguidos",
+        "legal_basis": "Art. 67 CLT • Lei nº 605/1949 • OJ 410 SDI-1 TST",
+        "status": st,
+        "summary": (
+            f"Nenhuma sequência acima de 6 dias trabalhados e DSR preservado em todas as semanas. "
+            f"Maior sequência observada: {max_consec_obs} dia(s)."
+            if st == "ok"
+            else f"Detectada violação ao limite de 6 dias consecutivos ou semana sem DSR ({len(det)} ocorrência(s))."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"SUNDAY_STREAK"})
+    rules.append({
+        "id": "sunday_rotation",
+        "title": "Rodízio Legal de Domingos por Gênero",
+        "legal_basis": "Art. 386 CLT / Portaria MTE 2.041 (Mulheres 1x1) • Lei nº 10.101/2000 (Homens 2x1)",
+        "status": st,
+        "summary": (
+            f"Escala de domingos conforme para {women_cnt} mulher(es) em 1x1 e {men_cnt} homem(ns) em 2x1."
+            if st == "ok"
+            else f"Rodízio de domingos violado em {len(det)} ocorrência(s)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"INTERJORNADA_11H"})
+    rules.append({
+        "id": "interjornada_11h",
+        "title": "Intervalo Interjornada Mínimo de 11 Horas",
+        "legal_basis": "Art. 66 CLT",
+        "status": st,
+        "summary": (
+            "Descanso mínimo de 11h consecutivas entre o término de um turno e o início do seguinte cumprido em 100% dos dias."
+            if st == "ok"
+            else f"Intervalo interjornada abaixo de 11h detectado em {len(det)} transição(ões)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"SUMULA_110"})
+    rules.append({
+        "id": "sumula_110_dsr",
+        "title": "Descanso de 35h/59h em Folga Semanal (DSR + Interjornada)",
+        "legal_basis": "Súmula nº 110 TST • Portaria MTE nº 2.041/2026 Art. 4º",
+        "status": st,
+        "summary": (
+            "Intervalo mínimo de 35h (1 dia de folga + 11h) e 59h (2 dias + 11h) integralmente preservado."
+            if st == "ok"
+            else f"Descanso inferior a 35h após folga detectado em {len(det)} ocorrência(s)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"WINDOW_24H"})
+    rules.append({
+        "id": "rolling_24h_window",
+        "title": "Janela Móvel de 24h (Prevenção de Hora Extra Oculta)",
+        "legal_basis": "Art. 58 e Art. 59 CLT",
+        "status": st,
+        "summary": (
+            "Trocas de turno sem sobreposição de jornada acima do teto diário na janela móvel de 24h."
+            if st == "ok"
+            else f"Atenção: {len(det)} troca(s) de turno com risco de hora extra na janela móvel de 24h."
+        ),
+        "details": det,
+    })
+
+    lunch_status = "ok" if lunch_alerts == 0 else "warning"
+    rules.append({
+        "id": "intrajornada_break",
+        "title": "Intervalo Intrajornada (Refeição) e Cobertura de Almoço",
+        "legal_basis": "Art. 71 CLT • Art. 611-A III CLT (CCT)",
+        "status": lunch_status,
+        "summary": (
+            f"Intervalo configurado (mín. {min_break} min) com cobertura confortável (>= 3 frentistas/turno) em todos os dias."
+            if lunch_alerts == 0
+            else f"Intervalo configurado (mín. {min_break} min). {lunch_alerts} dia(s) possuem turno com menos de 3 pessoas (planejar revezamento de almoço)."
+        ),
+        "details": [],
+    })
+
+    st, det = _rule_status({"OJ360_REVEZAMENTO"})
+    rules.append({
+        "id": "night_and_oj360",
+        "title": "Hora Noturna Reduzida (52m30s — 7/8) e Turnos de Revezamento",
+        "legal_basis": "Art. 73 §1º CLT • Art. 7º XIV CF • OJ 360 SDI-1 TST",
+        "status": st,
+        "summary": (
+            f"Redução noturna (22h–05h, fator 8/7) computada integralmente ({total_night_h:g}h noturnas no período) e revezamento regular."
+            if st == "ok"
+            else f"Alternância envolvendo turno noturno acima de 6h sem marcação de CCT ({len(det)} ocorrência(s) — verificar ACT/CCT)."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"ABSENCE_CONFLICT", "WEEKLY_5X2_ABATED", "NO_WEEKLY_DSR"})
+    rules.append({
+        "id": "absences_and_vacations",
+        "title": "Férias, Atestados e Abatimento Proporcional sem Perda de DSR",
+        "legal_basis": "Art. 134 §1º e §3º CLT • Lei nº 605/1949 • Art. 67 CLT",
+        "status": st,
+        "summary": (
+            f"{total_abs_days} dia(s) de ausência respeitados em {emps_with_abs} frentista(s), com abatimento semanal proporcional e preservação de DSR."
+            if st == "ok"
+            else f"Detectado conflito ou descumprimento do abatimento proporcional de férias/atestado ({len(det)} ocorrência(s))."
+        ),
+        "details": det,
+    })
+
+    st, det = _rule_status({"MIN_STAFF", "MISSING_EMPLOYEE", "UNKNOWN_SHIFT"})
+    rules.append({
+        "id": "holidays_and_coverage",
+        "title": "Feriados (Folga Compensatória / Dobra) e Cobertura Mínima",
+        "legal_basis": "Súmula nº 146 TST • Portaria MTE nº 1.316/2026 • Cobertura Operacional",
+        "status": st,
+        "summary": (
+            f"Cobertura mínima atendida em 100% dos turnos. "
+            f"{len(holiday_days)} feriado(s) no período ({total_hol_shifts} plantão(ões) em feriado sinalizado(s) para dobra/folga na folha)."
+            if st == "ok"
+            else f"Cobertura mínima ou consistência de cadastro comprometida em {len(det)} ocorrência(s)."
+        ),
+        "details": det,
+    })
+
+    rules_passed = sum(1 for r in rules if r["status"] == "ok")
+    rules_warning = sum(1 for r in rules if r["status"] == "warning")
+    rules_failed = sum(1 for r in rules if r["status"] == "error")
+    overall = "inconsistente" if rules_failed > 0 else ("ressalvas" if rules_warning > 0 else "conforme")
+
+    return {
+        "overall_status": overall,
+        "period_start": rebuilt_days[0]["date"] if rebuilt_days else "",
+        "period_start_br": rebuilt_days[0].get("date_br", "") if rebuilt_days else "",
+        "period_end": rebuilt_days[-1]["date"] if rebuilt_days else "",
+        "period_end_br": rebuilt_days[-1].get("date_br", "") if rebuilt_days else "",
+        "num_days": len(rebuilt_days),
+        "weekly_cap_hours": weekly_cap,
+        "active_employees_count": len(active_emps),
+        "holidays_count": len(holiday_days),
+        "holiday_shifts_worked": total_hol_shifts,
+        "total_night_hours": total_night_h,
+        "total_absence_days": total_abs_days,
+        "rules_total": len(rules),
+        "rules_passed": rules_passed,
+        "rules_warning": rules_warning,
+        "rules_failed": rules_failed,
+        "rules": rules,
+        "disclaimer": (
+            "Este laudo certifica a verificação algorítmica das regras gerais da CLT, EC nº 141/2026 e jurisprudência do TST "
+            "para a escala gerada. Convenções Coletivas (CCT/ACT) locais, adicionais regionais e fechamento da folha "
+            "permanecem sob validação final do empregador e do escritório contábil."
+        ),
     }

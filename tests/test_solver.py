@@ -304,3 +304,30 @@ def test_auditoria_detecta_violacoes_clt_com_ferias_e_atestado():
             override_ferias[idx]["assignments"]["E1"] = "Manhã"
     aud3 = audit_schedule_consistency(res, shifts, team, override_days=override_ferias)
     assert any(i["code"] == "WEEKLY_5X2_ABATED" and i["severity"] == "error" for i in aud3["consistency"]["issues"])
+
+
+def test_laudo_tecnico_trabalhista_cobre_10_regras_e_reage_a_violacao():
+    shifts = _default_shifts()
+    team = _default_team()
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+    clean = audit_schedule_consistency(res, shifts, team)
+    lr = clean["legal_report"]
+    assert lr["rules_total"] == 10
+    assert lr["rules_failed"] == 0
+    assert lr["overall_status"] in ("conforme", "ressalvas")
+    rule_ids = {r["id"] for r in lr["rules"]}
+    assert {"weekly_5x2_cap", "max_consecutive_dsr", "sunday_rotation", "interjornada_11h", "sumula_110_dsr", "absences_and_vacations"}.issubset(rule_ids)
+
+    # Força violação de interjornada 11h (Tarde -> Manhã) e 2 domingos seguidos para mulher (E3)
+    override_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    override_days[0]["assignments"]["E3"] = "Tarde"
+    override_days[1]["assignments"]["E3"] = "Manhã"
+    override_days[6]["assignments"]["E3"] = "Manhã"
+    override_days[13]["assignments"]["E3"] = "Manhã"
+    broken = audit_schedule_consistency(res, shifts, team, override_days=override_days)
+    lr_bad = broken["legal_report"]
+    assert lr_bad["overall_status"] == "inconsistente"
+    assert lr_bad["rules_failed"] >= 2
+    by_id = {r["id"]: r for r in lr_bad["rules"]}
+    assert by_id["interjornada_11h"]["status"] == "error"
+    assert by_id["sunday_rotation"]["status"] == "error"

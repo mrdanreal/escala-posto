@@ -121,10 +121,26 @@ def init_db():
                 created_by TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS user_stations (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+                PRIMARY KEY (user_id, station_id)
+            );
             """
         )
 
         # Migrações seguras para bancos existentes
+        # Migra vínculo legado users.station_id -> user_stations (N:N) sem perder dados
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO user_stations (user_id, station_id)
+            SELECT u.id, u.station_id
+            FROM users u
+            INNER JOIN stations s ON s.id = u.station_id
+            WHERE u.station_id IS NOT NULL AND u.role != 'admin'
+            """
+        )
         st_cols = [r["name"] for r in conn.execute("PRAGMA table_info(stations)").fetchall()]
         if "holidays_json" not in st_cols:
             conn.execute("ALTER TABLE stations ADD COLUMN holidays_json TEXT NOT NULL DEFAULT '[]'")

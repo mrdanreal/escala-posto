@@ -111,6 +111,40 @@ def _verify_token(token: str) -> Optional[dict]:
         return None
 
 
+def _get_user_station_ids(conn, user_id: int, legacy_station_id: Optional[int], role: str) -> list[int]:
+    if role == "admin":
+        return []
+    rows = conn.execute(
+        "SELECT station_id FROM user_stations WHERE user_id = ? ORDER BY station_id",
+        (user_id,),
+    ).fetchall()
+    ids = [int(r["station_id"]) for r in rows]
+    if not ids and legacy_station_id is not None:
+        return [int(legacy_station_id)]
+    return ids
+
+
+def _resolve_requested_station_ids(conn, role: str, station_id: Optional[int], station_ids: Optional[list[int]]) -> list[int]:
+    if role == "admin":
+        return []
+    raw: list[int] = []
+    if station_ids is not None:
+        raw = [int(s) for s in station_ids if s is not None]
+    elif station_id is not None:
+        raw = [int(station_id)]
+    dedup = sorted(set(raw))
+    if dedup:
+        placeholders = ",".join("?" for _ in dedup)
+        existing = {
+            int(r["id"])
+            for r in conn.execute(f"SELECT id FROM stations WHERE id IN ({placeholders})", dedup).fetchall()
+        }
+        missing = [sid for sid in dedup if sid not in existing]
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Posto(s) não encontrado(s): {missing}.")
+    return dedup
+
+
 def get_current_user(request: Request) -> dict:
     token = request.cookies.get(COOKIE_NAME)
     if not token:
@@ -123,10 +157,11 @@ def get_current_user(request: Request) -> dict:
             "SELECT id, username, role, station_id, must_change_password FROM users WHERE id = ?",
             (data["uid"],),
         ).fetchone()
-    if not user:
-        raise HTTPException(status_code=401, detail="Usuário não encontrado.")
-    u_dict = dict(user)
-    u_dict["must_change_password"] = bool(u_dict["must_change_password"])
+        if not user:
+            raise HTTPException(status_code=401, detail="Usuário não encontrado.")
+        u_dict = dict(user)
+        u_dict["must_change_password"] = bool(u_dict["must_change_password"])
+        u_dict["station_ids"] = _get_user_station_ids(conn, u_dict["id"], u_dict["station_id"], u_dict["role"])
     return u_dict
 
 
@@ -139,7 +174,10 @@ def require_admin(user: dict = Depends(get_current_user)) -> dict:
 def check_station_access(user: dict, station_id: int, write: bool = False):
     if user["role"] == "admin":
         return
-    if user["station_id"] is not None and user["station_id"] != station_id:
+    allowed_ids = user.get("station_ids")
+    if allowed_ids is None:
+        allowed_ids = [user["station_id"]] if user.get("station_id") is not None else []
+    if allowed_ids and station_id not in allowed_ids:
         raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
     if write and user["role"] == "usuario":
         raise HTTPException(status_code=403, detail="Usuário comum possui acesso apenas de leitura.")
@@ -279,6 +317,11 @@ class UserCreatePayload(BaseModel):
     password: str = Field(..., min_length=6)
     role: str = Field(..., pattern="^(admin|gerente|usuario)$")
     station_id: Optional[int] = None
+    station_ids: Optional[list[int]] = None
+
+
+class UserStationsUpdatePayload(BaseModel):
+    station_ids: list[int] = []
 
 
 class ShiftPayload(BaseModel):
@@ -367,6 +410,8 @@ def login(payload: LoginPayload, request: Request, response: Response):
         raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
 
     _login_failures.pop(user_key, None)
+    with get_conn() as conn:
+        station_ids = _get_user_station_ids(conn, user["id"], user["station_id"], user["role"])
     token = _sign_token({"uid": user["id"], "exp": time.time() + 86400 * 7})
     is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", secure=is_https, max_age=86400 * 7)
@@ -375,6 +420,7 @@ def login(payload: LoginPayload, request: Request, response: Response):
         "username": user["username"],
         "role": user["role"],
         "station_id": user["station_id"],
+        "station_ids": station_ids,
         "must_change_password": bool(user["must_change_password"]),
     }
 
@@ -412,10 +458,12 @@ def list_stations(user: dict = Depends(get_current_user)):
         FROM stations s
     """
     with get_conn() as conn:
-        if user["role"] == "admin" or user["station_id"] is None:
+        allowed_ids = user.get("station_ids") or []
+        if user["role"] == "admin" or not allowed_ids:
             rows = conn.execute(query + " ORDER BY s.id").fetchall()
         else:
-            rows = conn.execute(query + " WHERE s.id = ? ORDER BY s.id", (user["station_id"],)).fetchall()
+            placeholders = ",".join("?" for _ in allowed_ids)
+            rows = conn.execute(query + f" WHERE s.id IN ({placeholders}) ORDER BY s.id", allowed_ids).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -781,6 +829,8 @@ def create_station_absence(
 
     return {
         "ok": True,
+        "employee_id": payload.employee_id,
+        "employee_absences": abs_list,
         "absence": new_entry,
         "clt_warnings": clt_warnings,
         "updated_schedules": updated_schedules,
@@ -821,7 +871,7 @@ def delete_station_absence(
                 "UPDATE employees SET absences_json = ? WHERE id = ?",
                 (json.dumps(new_list), emp_row["id"]),
             )
-    return {"ok": True, "removed": removed}
+    return {"ok": True, "removed": removed, "employee_id": payload.employee_id, "employee_absences": new_list}
 
 
 @app.post("/api/stations/{station_id}/generate")
@@ -957,32 +1007,126 @@ def delete_saved_schedule(schedule_id: int, user: dict = Depends(get_current_use
     return {"ok": True}
 
 
+@app.get("/api/schedules/{schedule_id}/export.json")
+def export_schedule_integration_json(schedule_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Escala não encontrada.")
+        check_station_access(user, row["station_id"], write=False)
+        st_row = conn.execute("SELECT id, name, code FROM stations WHERE id = ?", (row["station_id"],)).fetchone()
+        domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+    audited = audit_schedule_consistency(json.loads(row["result_json"]), domain_shifts, domain_emps)
+    return {
+        "schema_version": "1.0",
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "station": {"id": st_row["id"], "name": st_row["name"], "code": st_row["code"]} if st_row else {"id": row["station_id"]},
+        "schedule": {
+            "id": row["id"],
+            "start_date": row["start_date"],
+            "end_date": audited["days"][-1]["date"] if audited.get("days") else row["start_date"],
+            "num_days": row["num_days"],
+            "created_by": row["created_by"],
+            "created_at": row["created_at"],
+            "legal_weekly_cap_hours": audited.get("legal_weekly_cap"),
+        },
+        "shifts": [
+            {
+                "name": s.name,
+                "start_hhmm": s.start_hhmm,
+                "end_hhmm": s.end_hhmm,
+                "break_minutes": s.break_minutes,
+                "min_staff": s.min_staff,
+            }
+            for s in domain_shifts
+        ],
+        "payroll_audit_summary": audited.get("employee_summary", []),
+        "legal_report": audited.get("legal_report"),
+        "consistency": audited.get("consistency"),
+        "daily_assignments": [
+            {
+                "date": d["date"],
+                "weekday": d.get("weekday"),
+                "is_sunday": d.get("is_sunday", False),
+                "is_holiday": d.get("is_holiday", False),
+                "holiday_name": d.get("holiday_name", ""),
+                "assignments": d.get("assignments", {}),
+                "shift_counts": d.get("shift_counts", {}),
+            }
+            for d in audited.get("days", [])
+        ],
+    }
+
+
 @app.get("/api/users")
 def list_users(user: dict = Depends(require_admin)):
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT u.id, u.username, u.role, u.station_id, s.name AS station_name FROM users u LEFT JOIN stations s ON s.id = u.station_id ORDER BY u.id"
+            "SELECT u.id, u.username, u.role, u.station_id FROM users u ORDER BY u.id"
         ).fetchall()
-    return [dict(r) for r in rows]
+        st_rows = conn.execute("SELECT id, name FROM stations ORDER BY id").fetchall()
+        st_name_by_id = {int(s["id"]): s["name"] for s in st_rows}
+        out = []
+        for r in rows:
+            sids = _get_user_station_ids(conn, r["id"], r["station_id"], r["role"])
+            snames = [st_name_by_id[sid] for sid in sids if sid in st_name_by_id]
+            out.append({
+                "id": r["id"],
+                "username": r["username"],
+                "role": r["role"],
+                "station_id": sids[0] if sids else None,
+                "station_ids": sids,
+                "station_names": snames,
+                "station_name": ", ".join(snames) if snames else None,
+            })
+    return out
 
 
 @app.post("/api/users")
 def create_user(payload: UserCreatePayload, user: dict = Depends(require_admin)):
     with get_conn() as conn:
+        resolved_ids = _resolve_requested_station_ids(conn, payload.role, payload.station_id, payload.station_ids)
+        primary_sid = resolved_ids[0] if resolved_ids else None
         try:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO users (username, password_hash, role, station_id, must_change_password, created_at) VALUES (?, ?, ?, ?, 0, ?)",
                 (
                     payload.username.strip(),
                     hash_password(payload.password),
                     payload.role,
-                    None if payload.role == "admin" else payload.station_id,
+                    primary_sid,
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
+            new_uid = cur.lastrowid
+            if resolved_ids:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO user_stations (user_id, station_id) VALUES (?, ?)",
+                    [(new_uid, sid) for sid in resolved_ids],
+                )
         except Exception:
             raise HTTPException(status_code=400, detail="Nome de usuário já existe.")
-    return {"ok": True}
+    return {"ok": True, "station_ids": resolved_ids}
+
+
+@app.put("/api/users/{user_id}/stations")
+def update_user_stations(user_id: int, payload: UserStationsUpdatePayload, user: dict = Depends(require_admin)):
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, role FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+        if row["role"] == "admin":
+            raise HTTPException(status_code=400, detail="Administradores já possuem acesso total a todos os postos.")
+        resolved_ids = _resolve_requested_station_ids(conn, row["role"], None, payload.station_ids)
+        primary_sid = resolved_ids[0] if resolved_ids else None
+        conn.execute("UPDATE users SET station_id = ? WHERE id = ?", (primary_sid, user_id))
+        conn.execute("DELETE FROM user_stations WHERE user_id = ?", (user_id,))
+        if resolved_ids:
+            conn.executemany(
+                "INSERT OR IGNORE INTO user_stations (user_id, station_id) VALUES (?, ?)",
+                [(user_id, sid) for sid in resolved_ids],
+            )
+    return {"ok": True, "station_ids": resolved_ids}
 
 
 @app.post("/api/users/{user_id}/reset-password")

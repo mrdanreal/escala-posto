@@ -334,7 +334,13 @@ function navigateTo(view) {
   }
 
   if (view === "overview") renderOverview();
-  if (view === "absences") renderAbsencesView();
+  if (view === "absences") {
+    const isVac = currentAbsencesTab !== "medical";
+    document.getElementById("absPanel-vacations")?.classList.toggle("hidden", !isVac);
+    document.getElementById("absPanel-medical")?.classList.toggle("hidden", isVac);
+    renderAbsencesView();
+    if (!teamDirty) refreshAbsencesFromServer();
+  }
   if (view === "history") renderHistoryTable();
   if (view === "team") {
     renderShifts();
@@ -493,6 +499,12 @@ async function trocarPosto() {
   consistencyPanelOpen = false;
   closeCellEditPopover();
   clearWizardError();
+  ["vacFilterEmp", "vacStart", "vacEnd", "medStart", "medEnd"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  const medBanner = document.getElementById("medLastActionBanner");
+  if (medBanner) medBanner.innerHTML = "";
 
   const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
   if (!res.ok) {
@@ -719,7 +731,9 @@ function renderOverview() {
     `;
   } else {
     // Checklist guiado apenas durante a configuração inicial do posto
-    const hasManager = adminUsers.some((u) => u.role === "gerente" && (u.station_id === currentStationId || u.station_id === null));
+    const hasManager = adminUsers.some(
+      (u) => u.role === "gerente" && (!(u.station_ids || []).length || (u.station_ids || []).includes(currentStationId))
+    );
     const steps = [
       {
         done: true,
@@ -1697,6 +1711,9 @@ async function gerarEscala() {
     updateTeamDirtyUI();
 
     const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
+    if (Array.isArray(cfg.employees)) {
+      employees = cfg.employees.map((e) => ({ ...e, absences: e.absences || [] }));
+    }
     stationHistory = cfg.history || [];
     latestScheduleRoster = cfg.latest_schedule_roster || null;
     document.getElementById("navHistoryCount").textContent = stationHistory.length;
@@ -2389,6 +2406,134 @@ function renderAuditTable(data) {
     </tr>`;
   }
   document.getElementById("summaryTable").innerHTML = sumHtml + `</tbody>`;
+  renderLegalReport(data);
+}
+
+function renderLegalReport(data) {
+  const wrap = document.getElementById("legalReportSection");
+  if (!wrap) return;
+  const lr = data?.legal_report;
+  if (!lr || !Array.isArray(lr.rules)) {
+    wrap.innerHTML = "";
+    return;
+  }
+
+  const stObj = stations.find((s) => s.id === currentStationId);
+  const stName = stObj ? `${stObj.name}${stObj.code ? ` (${stObj.code})` : ""}` : "Posto";
+
+  const overallMeta =
+    lr.overall_status === "inconsistente"
+      ? {
+          cls: "bg-red-100 text-red-900 border-red-300",
+          label: `Inconsistências detectadas (${lr.rules_failed} violação/ões)`,
+        }
+      : lr.overall_status === "ressalvas"
+        ? {
+            cls: "bg-amber-100 text-amber-950 border-amber-300",
+            label: `Conforme com ${lr.rules_warning} ressalva(s) operacional(is)`,
+          }
+        : {
+            cls: "bg-emerald-100 text-emerald-900 border-emerald-300",
+            label: `100% Conforme (${lr.rules_passed}/${lr.rules_total} regras CLT cobertas)`,
+          };
+
+  const ruleCardsHtml = lr.rules
+    .map((r) => {
+      const badge =
+        r.status === "error"
+          ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-red-600 text-white shrink-0">Violação</span>`
+          : r.status === "warning"
+            ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-500 text-white shrink-0">Atenção</span>`
+            : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-600 text-white shrink-0">Conforme</span>`;
+      const cardCls =
+        r.status === "error"
+          ? "border-red-300 bg-red-50/50"
+          : r.status === "warning"
+            ? "border-amber-200 bg-amber-50/40"
+            : "border-slate-200 bg-slate-50/60";
+      const detailsHtml = (r.details || []).length
+        ? `<ul class="mt-2 pt-2 border-t border-slate-200/80 space-y-1 text-[11px] ${r.status === "error" ? "text-red-900" : "text-amber-950"}">
+            ${r.details.map((d) => `<li>&bull; ${esc(d)}</li>`).join("")}
+          </ul>`
+        : "";
+      return `
+        <div class="rounded-xl border p-3.5 ${cardCls}">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-slate-900 leading-snug">${esc(r.title)}</div>
+              <div class="text-[11px] font-medium text-teal-800 mt-0.5">${esc(r.legal_basis)}</div>
+            </div>
+            ${badge}
+          </div>
+          <p class="text-[11px] text-slate-700 mt-2 leading-relaxed">${esc(r.summary)}</p>
+          ${detailsHtml}
+        </div>
+      `;
+    })
+    .join("");
+
+  const nowStr = new Date().toLocaleString("pt-BR");
+  wrap.innerHTML = `
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="font-display text-base font-bold text-slate-900">Laudo Técnico-Trabalhista da Escala</h3>
+          <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${overallMeta.cls}">${overallMeta.label}</span>
+        </div>
+        <p class="text-xs text-slate-500 mt-0.5">
+          <strong>${esc(stName)}</strong> • Período ${esc(lr.period_start_br)} a ${esc(lr.period_end_br)} (${lr.num_days} dias) • Teto EC 141: <strong>${lr.weekly_cap_hours}h/sem</strong> • ${lr.active_employees_count} frentista(s) ativo(s)
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 no-print shrink-0">
+        <button type="button" onclick="exportarJSONIntegracao()" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer">
+          Exportar JSON (RH / Folha)
+        </button>
+        <button type="button" onclick="imprimirLaudoLegal()" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
+          Imprimir Laudo &amp; Auditoria
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      ${ruleCardsHtml}
+    </div>
+
+    <div class="rounded-xl bg-slate-100/80 border border-slate-200 p-3.5 text-[11px] text-slate-600 space-y-1">
+      <div class="font-semibold text-slate-800">Nota Técnica e Rastreabilidade</div>
+      <p>${esc(lr.disclaimer || "")}</p>
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-[10px] text-slate-500">
+        <span>Escala #${activeScheduleId || "prévia"} • Emitido em ${esc(nowStr)} por ${esc(currentUser?.username || "sistema")}</span>
+        <span>Feriados no período: ${lr.holidays_count} (${lr.holiday_shifts_worked} plantão/ões) • Horas noturnas: ${lr.total_night_hours}h • Ausências: ${lr.total_absence_days} dia(s)</span>
+      </div>
+    </div>
+  `;
+}
+
+function imprimirLaudoLegal() {
+  if (!lastResult) return;
+  if (currentScheduleSubtab !== "audit") switchScheduleSubtab("audit");
+  document.body.classList.add("print-audit-mode");
+  window.print();
+  document.body.classList.remove("print-audit-mode");
+}
+
+async function exportarJSONIntegracao() {
+  if (!activeScheduleId) {
+    showToast("Salve a escala antes de exportar o JSON de integração.", "warning");
+    return;
+  }
+  const res = await fetch(`/api/schedules/${activeScheduleId}/export.json`, noCache);
+  if (!res.ok) {
+    showToast("Erro ao gerar JSON de integração.", "error");
+    return;
+  }
+  const payload = await res.json();
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `escala_${activeScheduleId}_rh_folha.json`;
+  a.click();
+  showToast("JSON estruturado (Auditoria + Laudo CLT + Escala) exportado!", "success");
 }
 
 function imprimirMural() {
@@ -3031,14 +3176,35 @@ function switchAbsencesTab(tab) {
   renderAbsencesView();
 }
 
+async function refreshAbsencesFromServer() {
+  if (!currentStationId) return;
+  const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
+  if (!res.ok) return;
+  const data = await res.json();
+  if (Array.isArray(data.employees)) {
+    employees = data.employees.map((e) => ({ ...e, absences: e.absences || [] }));
+  }
+  stationHistory = data.history || stationHistory;
+  latestScheduleRoster = data.latest_schedule_roster || latestScheduleRoster;
+  if (currentView === "absences") renderAbsencesView();
+}
+
 function abrirFeriasParaFrentista(empId) {
   currentAbsencesTab = "vacations";
   navigateTo("absences");
+  switchAbsencesTab("vacations");
   const sel = document.getElementById("vacEmpSelect");
   const flt = document.getElementById("vacFilterEmp");
   if (sel && employees.some((e) => e.id === empId)) sel.value = empId;
   if (flt && employees.some((e) => e.id === empId)) flt.value = empId;
-  renderAbsencesView();
+  updateVacDurationPreview();
+  renderVacationSummaryAndList();
+}
+
+function limparFiltroFerias() {
+  const flt = document.getElementById("vacFilterEmp");
+  if (flt) flt.value = "";
+  renderVacationSummaryAndList();
 }
 
 function findHolidayProximityForVacation(startIso) {
@@ -3185,18 +3351,68 @@ function renderAbsencesView() {
 function renderVacationSummaryAndList() {
   const sumEl = document.getElementById("vacEmployeeSummary");
   const listEl = document.getElementById("vacScheduleList");
+  const boardEl = document.getElementById("vacTimelineBoard");
+  const filterBannerEl = document.getElementById("vacFilterBanner");
+  const manualNoteEl = document.getElementById("vacManualScheduleNote");
+  const yearSel = document.getElementById("vacYearSelect");
   const filterEmp = document.getElementById("vacFilterEmp")?.value || "";
   if (!sumEl || !listEl) return;
 
   if (!employees.length) {
     sumEl.innerHTML = `<div class="text-slate-400 text-center py-3">Nenhum frentista cadastrado.</div>`;
     listEl.innerHTML = `<div class="text-slate-400 text-center py-8">Cadastre a equipe primeiro em Equipe &amp; Turnos.</div>`;
+    if (boardEl) boardEl.innerHTML = "";
+    if (filterBannerEl) filterBannerEl.innerHTML = "";
+    if (manualNoteEl) manualNoteEl.innerHTML = "";
     return;
+  }
+
+  const normType = (a) => String(a?.type || "").trim().toLowerCase();
+
+  // Populate year selector with all years present in programmed vacations + current/next year
+  const yearsSet = new Set();
+  const baseYear = +(document.getElementById("vacStart")?.value?.slice(0, 4) || new Date().getFullYear());
+  yearsSet.add(baseYear);
+  yearsSet.add(baseYear + 1);
+  for (const e of employees) {
+    for (const a of e.absences || []) {
+      const t = normType(a);
+      if ((t === "ferias" || t === "folga") && a.start) {
+        yearsSet.add(+String(a.start).slice(0, 4));
+        if (a.end) yearsSet.add(+String(a.end).slice(0, 4));
+      }
+    }
+  }
+  const sortedYears = Array.from(yearsSet).filter((y) => !Number.isNaN(y) && y > 2000).sort((a, b) => a - b);
+  let selectedYear = +(yearSel?.value || 0);
+  if (!selectedYear || !sortedYears.includes(selectedYear)) {
+    // Prefer first year that actually has a vacation, otherwise baseYear
+    const yearWithVac = sortedYears.find((y) =>
+      employees.some((e) => (e.absences || []).some((a) => normType(a) === "ferias" && String(a.start || "").startsWith(String(y))))
+    );
+    selectedYear = yearWithVac || baseYear;
+  }
+  if (yearSel) {
+    yearSel.innerHTML = sortedYears.map((y) => `<option value="${y}" ${y === selectedYear ? "selected" : ""}>${y}</option>`).join("");
+  }
+
+  if (filterBannerEl) {
+    if (filterEmp) {
+      const fEmpObj = employees.find((e) => e.id === filterEmp);
+      filterBannerEl.innerHTML = `
+        <div class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-xs text-teal-900">
+          <span>Filtrando calendário por: <strong>${esc(fEmpObj?.name || filterEmp)}</strong></span>
+          <button type="button" onclick="limparFiltroFerias()" class="font-bold text-teal-800 hover:underline cursor-pointer">Mostrar todos</button>
+        </div>
+      `;
+    } else {
+      filterBannerEl.innerHTML = "";
+    }
   }
 
   sumEl.innerHTML = employees
     .map((e) => {
-      const vacs = (e.absences || []).filter((a) => a.type === "ferias");
+      const vacs = (e.absences || []).filter((a) => normType(a) === "ferias");
       const totalDays = vacs.reduce((acc, a) => acc + diffCalendarDaysISO(a.start, a.end || a.start), 0);
       const count = vacs.length;
       const has14 = vacs.some((a) => diffCalendarDaysISO(a.start, a.end || a.start) >= 14);
@@ -3215,54 +3431,151 @@ function renderVacationSummaryAndList() {
     })
     .join("");
 
+  // Visual 12-month vacation board (Quadro Anual de Férias)
+  if (boardEl) {
+    const months = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+    const visibleEmps = filterEmp ? employees.filter((e) => e.id === filterEmp) : employees;
+    const rowsHtml = visibleEmps
+      .map((e) => {
+        const empItems = (e.absences || []).filter((a) => {
+          const t = normType(a);
+          return t === "ferias" || t === "folga";
+        });
+        const cells = months
+          .map((_, mIdx) => {
+            const mStr = String(mIdx + 1).padStart(2, "0");
+            const mStart = `${selectedYear}-${mStr}-01`;
+            const lastD = new Date(selectedYear, mIdx + 1, 0).getDate();
+            const mEnd = `${selectedYear}-${mStr}-${String(lastD).padStart(2, "0")}`;
+            let feriasDays = 0;
+            let folgaDays = 0;
+            const tips = [];
+            for (const a of empItems) {
+              const aStart = a.start;
+              const aEnd = a.end || a.start;
+              if (!aStart || aEnd < mStart || aStart > mEnd) continue;
+              const cStart = aStart > mStart ? aStart : mStart;
+              const cEnd = aEnd < mEnd ? aEnd : mEnd;
+              const d = diffCalendarDaysISO(cStart, cEnd);
+              if (normType(a) === "ferias") {
+                feriasDays += d;
+                tips.push(`Férias: ${formatBR(aStart)} a ${formatBR(aEnd)}`);
+              } else {
+                folgaDays += d;
+                tips.push(`Folga: ${formatBR(aStart)} a ${formatBR(aEnd)}`);
+              }
+            }
+            if (feriasDays > 0) {
+              return `<td class="p-1 text-center border-l border-slate-100" title="${esc(tips.join(" | "))}"><span class="inline-block w-full px-1 py-0.5 rounded bg-blue-600 text-white font-bold text-[10px]">${feriasDays}d</span></td>`;
+            }
+            if (folgaDays > 0) {
+              return `<td class="p-1 text-center border-l border-slate-100" title="${esc(tips.join(" | "))}"><span class="inline-block w-full px-1 py-0.5 rounded bg-amber-200 text-amber-950 font-bold text-[10px]">${folgaDays}f</span></td>`;
+            }
+            return `<td class="p-1 text-center border-l border-slate-100 text-slate-300">&middot;</td>`;
+          })
+          .join("");
+        return `
+          <tr class="border-t border-slate-100 hover:bg-slate-50/70">
+            <td class="py-1.5 pr-2 pl-2 font-semibold text-slate-800 whitespace-nowrap">${esc(e.name)}</td>
+            ${cells}
+          </tr>
+        `;
+      })
+      .join("");
+
+    boardEl.innerHTML = `
+      <div class="rounded-xl border border-slate-200 overflow-hidden bg-white">
+        <table class="w-full text-[11px] border-collapse">
+          <thead>
+            <tr class="bg-slate-100 text-slate-600">
+              <th class="py-1.5 px-2 text-left font-bold">Frentista (${selectedYear})</th>
+              ${months.map((m) => `<th class="py-1.5 px-1 text-center font-bold border-l border-slate-200/70">${m}</th>`).join("")}
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
   const items = [];
   for (const e of employees) {
     if (filterEmp && e.id !== filterEmp) continue;
     for (const a of e.absences || []) {
-      if (a.type === "ferias" || a.type === "folga") {
-        items.push({ empId: e.id, empName: e.name, ...a, end: a.end || a.start });
+      const t = normType(a);
+      if (t === "ferias" || t === "folga") {
+        items.push({ empId: e.id, empName: e.name, ...a, type: t, end: a.end || a.start });
       }
     }
   }
   items.sort((a, b) => a.start.localeCompare(b.start));
 
   if (!items.length) {
-    listEl.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">Nenhuma férias ou folga futura programada${filterEmp ? " para este frentista" : ""}.<br /><span class="text-[11px] text-slate-400">Use o formulário ao lado para agendar férias (inclusive parceladas em até 3 períodos CLT).</span></div>`;
-    return;
+    listEl.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-slate-500">Nenhuma férias ou folga futura programada${filterEmp ? " para este frentista" : ""}.<br /><span class="text-[11px] text-slate-400">Use o formulário ao lado para agendar férias (inclusive parceladas em até 3 períodos CLT).</span></div>`;
+  } else {
+    const latest = getLatestScheduleMeta();
+    listEl.innerHTML = items
+      .map((it) => {
+        const days = diffCalendarDaysISO(it.start, it.end);
+        const isFerias = it.type === "ferias";
+        const badge = isFerias
+          ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">FÉRIAS (${days}d)</span>`
+          : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">FOLGA SOLIC. (${days}d)</span>`;
+        const timingTag =
+          latest && it.end < latest.start_date
+            ? `<span class="text-[10px] text-slate-400">Passado</span>`
+            : latest && it.start <= latest.end_date && it.end >= latest.start_date
+              ? `<span class="text-[10px] font-semibold text-amber-700">Escala vigente</span>`
+              : `<span class="text-[10px] font-semibold text-teal-700">Próxima(s) escala(s)</span>`;
+        return `
+          <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-50">
+            <div class="space-y-0.5 min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <strong class="text-slate-900">${esc(it.empName)}</strong>
+                ${badge}
+                ${timingTag}
+              </div>
+              <div class="text-slate-600">${formatBR(it.start)} a ${formatBR(it.end)} ${it.note ? `• <span class="text-slate-500">${esc(it.note)}</span>` : ""}</div>
+            </div>
+            <button type="button" onclick="removerAusenciaPersistida('${esc(it.empId)}','${esc(it.start)}','${esc(it.end)}','${esc(it.type)}')"
+              class="text-xs font-semibold text-red-600 hover:text-red-800 px-2.5 py-1 rounded-lg hover:bg-red-50 cursor-pointer shrink-0">
+              Remover
+            </button>
+          </div>
+        `;
+      })
+      .join("");
   }
 
-  const latest = getLatestScheduleMeta();
-  listEl.innerHTML = items
-    .map((it) => {
-      const days = diffCalendarDaysISO(it.start, it.end);
-      const isFerias = it.type === "ferias";
-      const badge = isFerias
-        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">FÉRIAS (${days}d)</span>`
-        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">FOLGA SOLIC. (${days}d)</span>`;
-      const timingTag =
-        latest && it.end < latest.start_date
-          ? `<span class="text-[10px] text-slate-400">Passado</span>`
-          : latest && it.start <= latest.end_date && it.end >= latest.start_date
-            ? `<span class="text-[10px] font-semibold text-amber-700">Escala vigente</span>`
-            : `<span class="text-[10px] font-semibold text-teal-700">Próxima(s) escala(s)</span>`;
-      return `
-        <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-50">
-          <div class="space-y-0.5 min-w-0">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <strong class="text-slate-900">${esc(it.empName)}</strong>
-              ${badge}
-              ${timingTag}
-            </div>
-            <div class="text-slate-600">${formatBR(it.start)} a ${formatBR(it.end)} ${it.note ? `• <span class="text-slate-500">${esc(it.note)}</span>` : ""}</div>
-          </div>
-          <button type="button" onclick="removerAusenciaPersistida('${esc(it.empId)}','${esc(it.start)}','${esc(it.end)}','${esc(it.type)}','${esc(it.empName)}')"
-            class="text-xs font-semibold text-red-600 hover:text-red-800 px-2.5 py-1 rounded-lg hover:bg-red-50 cursor-pointer shrink-0">
-            Remover
-          </button>
-        </div>
-      `;
-    })
-    .join("");
+  // Detect any manual FÉRIAS cells in active schedule that aren't registered in employees.absences
+  if (manualNoteEl) {
+    const manualOnly = [];
+    if (lastResult?.days?.length) {
+      for (const e of employees) {
+        if (filterEmp && e.id !== filterEmp) continue;
+        const regDates = new Set();
+        for (const a of e.absences || []) {
+          if (normType(a) !== "ferias") continue;
+          let cur = a.start;
+          const end = a.end || a.start;
+          let guard = 0;
+          while (cur && cur <= end && guard++ < 120) {
+            regDates.add(cur);
+            cur = addDaysISO(cur, 1);
+          }
+        }
+        const extraDays = lastResult.days.filter((d) => d.assignments?.[e.id] === "FÉRIAS" && !regDates.has(d.date));
+        if (extraDays.length) {
+          manualOnly.push(`${e.name} (${extraDays.length} dia(s): ${extraDays[0].date_br} a ${extraDays[extraDays.length - 1].date_br})`);
+        }
+      }
+    }
+    manualNoteEl.innerHTML = manualOnly.length
+      ? `<div class="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-[11px] text-blue-950">
+          <strong>Observação:</strong> a escala vigente também possui dias marcados manualmente como <code>FÉRIAS</code> diretamente no mural para: ${esc(manualOnly.join("; "))}. Para que constem no histórico anual e nas próximas escalas, registre o período no formulário ao lado.
+        </div>`
+      : "";
+  }
 }
 
 function renderMedicalHistoryList() {
@@ -3342,6 +3655,21 @@ async function salvarFeriasOuFolga() {
   }
 
   document.getElementById("vacNote").value = "";
+  // Atualiza estado local imediatamente a partir da resposta da API e garante visibilidade no quadro
+  if (Array.isArray(data.employee_absences)) {
+    const targetEmp = employees.find((e) => e.id === empId);
+    if (targetEmp) targetEmp.absences = data.employee_absences;
+  }
+  const fltEl = document.getElementById("vacFilterEmp");
+  if (fltEl && fltEl.value && fltEl.value !== empId) {
+    fltEl.value = "";
+  }
+  const yrEl = document.getElementById("vacYearSelect");
+  if (yrEl && start) {
+    const savedYr = start.slice(0, 4);
+    if (Array.from(yrEl.options).some((o) => o.value === savedYr)) yrEl.value = savedYr;
+  }
+  renderAbsencesView();
   await refreshStationConfigKeepView();
   renderAbsencesView();
 
@@ -3423,7 +3751,8 @@ async function lancarAtestadoMedico() {
 }
 
 async function removerAusenciaPersistida(empId, start, end, type, empName) {
-  if (!confirm(`Remover este registro (${formatBR(start)} a ${formatBR(end)}) de ${empName}?`)) return;
+  const displayName = empName || employees.find((e) => e.id === empId)?.name || empId;
+  if (!confirm(`Remover este registro (${formatBR(start)} a ${formatBR(end)}) de ${displayName}?`)) return;
   const res = await fetch(`/api/stations/${currentStationId}/absences`, {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
@@ -3433,6 +3762,12 @@ async function removerAusenciaPersistida(empId, start, end, type, empName) {
     showToast("Erro ao remover ausência.", "error");
     return;
   }
+  const data = await res.json().catch(() => ({}));
+  if (Array.isArray(data.employee_absences)) {
+    const targetEmp = employees.find((e) => e.id === empId);
+    if (targetEmp) targetEmp.absences = data.employee_absences;
+  }
+  renderAbsencesView();
   await refreshStationConfigKeepView();
   renderAbsencesView();
   showToast("Registro removido.", "info");
@@ -3514,7 +3849,7 @@ function abrirModalAtestadoRapido() {
     const uncov = sc?.uncovered_days || [];
     if (uncov.length) {
       consistencyPanelOpen = true;
-      renderSchedule(lastResult);
+      renderResult(lastResult);
       showToast(`Atestado aplicado! ${uncov.length} turno(s) abaixo do mínimo — clique na célula do mural para cobrir.`, "warning", 6500);
     } else {
       showToast("Atestado aplicado na escala vigente e validado na CLT.", "success");
@@ -3613,10 +3948,48 @@ function confirmarExcluirEscala(id, startLabel) {
 /* ===================== VIEW: ADMINISTRAÇÃO ===================== */
 
 function onNewUserRoleChange() {
-  const role = document.getElementById("newUserRole").value;
-  const stSel = document.getElementById("newUserStation");
-  stSel.disabled = role === "admin";
-  if (role === "admin") stSel.value = "";
+  const role = document.getElementById("newUserRole")?.value;
+  const wrap = document.getElementById("newUserStationsWrap");
+  if (!wrap) return;
+  const isAdm = role === "admin";
+  wrap.classList.toggle("opacity-50", isAdm);
+  wrap.classList.toggle("pointer-events-none", isAdm);
+  if (isAdm) {
+    const allCb = document.getElementById("newUserAllStations");
+    if (allCb) allCb.checked = true;
+    toggleNewUserAllStations();
+  }
+}
+
+function toggleNewUserAllStations() {
+  const allChecked = !!document.getElementById("newUserAllStations")?.checked;
+  const box = document.getElementById("newUserStationsBox");
+  if (!box) return;
+  box.querySelectorAll("input[type='checkbox']").forEach((cb) => {
+    cb.disabled = allChecked;
+    if (allChecked) cb.checked = false;
+  });
+}
+
+function onNewUserStationCheckboxChange() {
+  const allCb = document.getElementById("newUserAllStations");
+  const box = document.getElementById("newUserStationsBox");
+  if (!allCb || !box) return;
+  const anyChecked = Array.from(box.querySelectorAll("input[type='checkbox']")).some((cb) => cb.checked);
+  if (anyChecked && allCb.checked) {
+    allCb.checked = false;
+    toggleNewUserAllStations();
+  }
+}
+
+function getSelectedNewUserStationIds() {
+  const role = document.getElementById("newUserRole")?.value;
+  if (role === "admin") return [];
+  const allChecked = !!document.getElementById("newUserAllStations")?.checked;
+  if (allChecked) return [];
+  const box = document.getElementById("newUserStationsBox");
+  if (!box) return [];
+  return Array.from(box.querySelectorAll("input[type='checkbox']:checked")).map((cb) => +cb.value);
 }
 
 async function selecionarPostoEInicio(stationId) {
@@ -3650,8 +4023,20 @@ async function carregarAdminDados() {
     )
     .join("");
 
-  document.getElementById("newUserStation").innerHTML =
-    `<option value="">Todos os postos</option>` + stations.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
+  const stBox = document.getElementById("newUserStationsBox");
+  if (stBox) {
+    stBox.innerHTML = stations
+      .map(
+        (s) => `
+        <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 bg-slate-50/70 hover:bg-slate-100 cursor-pointer truncate">
+          <input type="checkbox" value="${s.id}" onchange="onNewUserStationCheckboxChange()" class="accent-teal-700 shrink-0" />
+          <span class="truncate">${esc(s.name)}</span>
+        </label>
+      `
+      )
+      .join("");
+  }
+  toggleNewUserAllStations();
   onNewUserRoleChange();
 
   const roleBadge = {
@@ -3661,21 +4046,31 @@ async function carregarAdminDados() {
   };
 
   document.getElementById("adminUsersList").innerHTML = adminUsers
-    .map(
-      (u) => `
-      <div class="flex items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs">
-        <div class="min-w-0">
-          <span class="font-bold text-slate-900">${esc(u.username)}</span>
-          <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${roleBadge[u.role] || roleBadge.usuario}">${u.role}</span>
-          <div class="text-[11px] text-slate-500 mt-0.5">${esc(u.station_name || "Acesso a todos os postos")}</div>
+    .map((u) => {
+      const sNames = u.station_names || [];
+      const stationBadgesHtml =
+        u.role === "admin" || !sNames.length
+          ? `<span class="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">Acesso a todos os postos</span>`
+          : sNames
+              .map((sn) => `<span class="inline-block px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-900 text-[10px] font-semibold">${esc(sn)}</span>`)
+              .join(" ");
+      return `
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs">
+        <div class="min-w-0 space-y-1">
+          <div>
+            <span class="font-bold text-slate-900">${esc(u.username)}</span>
+            <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${roleBadge[u.role] || roleBadge.usuario}">${u.role}</span>
+          </div>
+          <div class="flex flex-wrap gap-1">${stationBadgesHtml}</div>
         </div>
         <div class="flex items-center gap-2.5 shrink-0">
+          ${u.role !== "admin" ? `<button onclick="abrirModalEditarPostosUsuario(${u.id})" class="text-slate-700 hover:text-slate-950 hover:underline font-semibold cursor-pointer">Editar Postos</button>` : ""}
           <button onclick="abrirModalResetSenha(${u.id})" class="text-teal-700 hover:underline font-semibold cursor-pointer">Resetar Senha</button>
           ${u.id !== currentUser.id ? `<button onclick="confirmarExcluirUsuario(${u.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>` : ""}
         </div>
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 }
 
@@ -3771,8 +4166,13 @@ function confirmarExcluirPosto(id) {
 }
 
 async function criarUsuario() {
-  const st = document.getElementById("newUserStation").value;
   const role = document.getElementById("newUserRole").value;
+  const allChecked = !!document.getElementById("newUserAllStations")?.checked;
+  const stationIds = getSelectedNewUserStationIds();
+  if (role !== "admin" && !allChecked && !stationIds.length) {
+    showToast("Selecione ao menos 1 posto ou marque 'Todos os postos'.", "warning");
+    return;
+  }
   const res = await fetch("/api/users", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3780,7 +4180,7 @@ async function criarUsuario() {
       username: document.getElementById("newUsername").value.trim(),
       password: document.getElementById("newUserPass").value,
       role,
-      station_id: role === "admin" ? null : st ? +st : null,
+      station_ids: role === "admin" || allChecked ? [] : stationIds,
     }),
   });
   if (!res.ok) {
@@ -3790,9 +4190,80 @@ async function criarUsuario() {
   }
   document.getElementById("newUsername").value = "";
   document.getElementById("newUserPass").value = "";
+  const allCb = document.getElementById("newUserAllStations");
+  if (allCb) allCb.checked = true;
   await carregarAdminDados();
   renderOverview();
   showToast("Usuário criado com sucesso!", "success");
+}
+
+function abrirModalEditarPostosUsuario(id) {
+  const u = adminUsers.find((item) => item.id === id);
+  if (!u || u.role === "admin") return;
+  const curIds = new Set(u.station_ids || []);
+  const isAll = curIds.size === 0;
+
+  openGenericModal({
+    title: `Postos de ${u.username} (${u.role})`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-600">Marque os postos que este usuário pode acessar${u.role === "gerente" ? " e administrar" : ""}.</p>
+        <label class="flex items-center gap-2 p-2.5 rounded-lg bg-teal-50 border border-teal-200 font-semibold text-teal-900 cursor-pointer">
+          <input id="modUsrAllStations" type="checkbox" ${isAll ? "checked" : ""} class="accent-teal-700" />
+          Acesso a todos os postos da rede
+        </label>
+        <div id="modUsrStationsList" class="space-y-1.5 max-h-56 overflow-y-auto thin-scroll">
+          ${stations
+            .map(
+              (s) => `
+              <label class="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 cursor-pointer">
+                <input type="checkbox" value="${s.id}" ${!isAll && curIds.has(s.id) ? "checked" : ""} ${isAll ? "disabled" : ""} class="accent-teal-700" />
+                <span class="font-medium text-slate-800">${esc(s.name)} ${s.code ? `<span class="text-slate-500">(${esc(s.code)})</span>` : ""}</span>
+              </label>
+            `
+            )
+            .join("")}
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaveUsrStations" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Vínculos</button>
+    `,
+  });
+
+  const allCb = document.getElementById("modUsrAllStations");
+  const listEl = document.getElementById("modUsrStationsList");
+  allCb.onchange = () => {
+    listEl.querySelectorAll("input[type='checkbox']").forEach((cb) => {
+      cb.disabled = allCb.checked;
+      if (allCb.checked) cb.checked = false;
+    });
+  };
+
+  document.getElementById("btnSaveUsrStations").onclick = async () => {
+    const selected = allCb.checked
+      ? []
+      : Array.from(listEl.querySelectorAll("input[type='checkbox']:checked")).map((cb) => +cb.value);
+    if (!allCb.checked && !selected.length) {
+      showToast("Marque ao menos 1 posto ou selecione 'Acesso a todos os postos'.", "warning");
+      return;
+    }
+    const res = await fetch(`/api/users/${id}/stations`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ station_ids: selected }),
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      showToast(extractApiError(b, "Erro ao atualizar vínculos do usuário."), "error");
+      return;
+    }
+    closeGenericModal();
+    await carregarAdminDados();
+    renderOverview();
+    showToast(`Postos de "${u.username}" atualizados!`, "success");
+  };
 }
 
 function abrirModalResetSenha(id) {

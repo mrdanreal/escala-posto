@@ -445,3 +445,77 @@ def test_ferias_parceladas_clt_e_atestado_escala_vigente(tmp_path):
     )
     assert r_del.status_code == 200
     assert r_del.json()["removed"] == 1
+    assert isinstance(r_del.json()["employee_absences"], list)
+
+
+def test_gerente_multi_posto_e_exportacao_json_laudo(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # Cria Posto 2 e Posto 3 (Posto 1 já existe no seed)
+    r2 = client.post("/api/stations", json={"name": "Posto 2 - Centro", "code": "P02"})
+    r3 = client.post("/api/stations", json={"name": "Posto 3 - Rodovia", "code": "P03"})
+    assert r2.status_code == 200 and r3.status_code == 200
+    st2_id = r2.json()["id"]
+    st3_id = r3.json()["id"]
+
+    # Cria gerente vinculado a 2 postos (1 e st2_id), sem acesso a st3_id
+    r_u = client.post(
+        "/api/users",
+        json={"username": "gerente_rede", "password": "Password123", "role": "gerente", "station_ids": [1, st2_id]},
+    )
+    assert r_u.status_code == 200
+    assert r_u.json()["station_ids"] == sorted([1, st2_id])
+
+    users = client.get("/api/users").json()
+    mgr = next(u for u in users if u["username"] == "gerente_rede")
+    assert mgr["station_ids"] == sorted([1, st2_id])
+    assert len(mgr["station_names"]) == 2
+
+    # Gera uma escala no Posto 1 para validar export.json + legal_report
+    cfg1 = client.get("/api/stations/1/config").json()
+    r_gen = client.post(
+        "/api/stations/1/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": [],
+            "shifts": cfg1["shifts"],
+            "employees": cfg1["employees"],
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    assert r_gen.json()["legal_report"]["rules_total"] == 10
+    sched_id = client.get("/api/stations/1/config").json()["history"][0]["id"]
+
+    # Login como gerente_rede: vê postos 1 e 2, bloqueado no posto 3
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "gerente_rede", "password": "Password123"}).status_code == 200
+    vis_ids = [s["id"] for s in client.get("/api/stations").json()]
+    assert vis_ids == sorted([1, st2_id])
+    assert client.get("/api/stations/1/config").status_code == 200
+    assert client.get(f"/api/stations/{st2_id}/config").status_code == 200
+    assert client.get(f"/api/stations/{st3_id}/config").status_code == 403
+
+    # Export JSON estruturado (RH/Folha + Laudo) acessível ao gerente do Posto 1
+    exp = client.get(f"/api/schedules/{sched_id}/export.json")
+    assert exp.status_code == 200
+    body = exp.json()
+    assert body["schema_version"] == "1.0"
+    assert body["legal_report"]["rules_total"] == 10
+    assert len(body["payroll_audit_summary"]) == len(cfg1["employees"])
+    assert len(body["daily_assignments"]) == 30
+
+    # Admin reatribui gerente_rede para [st2_id, st3_id] via PUT /api/users/{id}/stations
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    r_upd = client.put(f"/api/users/{mgr['id']}/stations", json={"station_ids": [st2_id, st3_id]})
+    assert r_upd.status_code == 200
+
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "gerente_rede", "password": "Password123"}).status_code == 200
+    vis_ids2 = [s["id"] for s in client.get("/api/stations").json()]
+    assert vis_ids2 == sorted([st2_id, st3_id])
+    assert client.get("/api/stations/1/config").status_code == 403
+    assert client.get(f"/api/stations/{st3_id}/config").status_code == 200
