@@ -690,6 +690,9 @@
                 <button type="button" onclick="cancelarEdicaoManual()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 cursor-pointer">
                   Descartar
                 </button>
+                <button type="button" onclick="abrirModalReparo()" title="Mantém suas alterações e ajusta o restante com a menor mudança possível" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-teal-50 border border-teal-400 text-teal-800 cursor-pointer">
+                  Resolver automaticamente
+                </button>
                 <button id="btnSaveManualEdit" type="button" onclick="salvarEdicaoManual()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white shadow-xs cursor-pointer">
                   Salvar Alterações
                 </button>
@@ -802,6 +805,9 @@
               <button onclick="salvarCadastroPosto()" class="bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
                 Salvar Turnos e Equipe
               </button>
+              <button onclick="abrirModalAppEquipe()" title="Links pessoais para cada frentista ver a escala, receber avisos e fazer solicitações" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
+                App da Equipe
+              </button>
               <button onclick="abrirWizardNovaEscala('auto')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
                 Ir para Nova Escala &rarr;
               </button>
@@ -880,6 +886,9 @@
               </button>
               <button type="button" id="absTab-medical" onclick="switchAbsencesTab('medical')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
                 Atestados (Escala Vigente)
+              </button>
+              <button type="button" id="absTab-requests" onclick="switchAbsencesTab('requests')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
+                Solicitações da Equipe <span id="absTabRequestsBadge" class="hidden ml-1 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">0</span>
               </button>
             </div>
           </div>
@@ -1010,6 +1019,18 @@
                 <div id="medHistoryList" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll text-xs"></div>
               </div>
             </div>
+          </div>
+
+          <!-- Painel 3: Solicitações feitas pelos frentistas no App da Equipe -->
+          <div id="absPanel-requests" class="hidden bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="font-display text-sm font-bold text-slate-900">Solicitações da Equipe</h3>
+                <p class="text-[11px] text-slate-500">Pedidos de folga, férias, troca de turno e atestados enviados pelos frentistas no app. Toda resposta gera aviso para quem pediu; aprovações de ausência já entram nas escalas.</p>
+              </div>
+              <button type="button" onclick="abrirModalAppEquipe()" class="text-xs bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-semibold px-3 py-1.5 rounded-lg cursor-pointer">Links do App da Equipe</button>
+            </div>
+            <div id="crewRequestsList" class="space-y-2"></div>
           </div>
         </section>
 
@@ -1145,6 +1166,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

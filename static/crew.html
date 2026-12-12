@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Minha Escala — Escala Legal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <div id="toastContainer" class="fixed top-3 inset-x-3 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <div id="crewLocked" class="hidden min-h-screen flex items-center justify-center p-6">
+    <div class="max-w-sm w-full bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-3 shadow-xs">
+      <div class="w-12 h-12 mx-auto rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center font-bold text-lg">EL</div>
+      <h1 class="font-display text-lg font-bold">Minha Escala</h1>
+      <p id="crewLockedMsg" class="text-sm text-slate-600">Abra o link pessoal enviado pelo seu gerente para ver sua escala.</p>
+    </div>
+  </div>
+
+  <div id="crewApp" class="hidden max-w-lg mx-auto pb-24">
+    <header class="bg-teal-800 text-white px-4 pt-5 pb-4 rounded-b-3xl shadow-sm">
+      <div class="text-[11px] uppercase tracking-wider text-teal-200 font-semibold" id="crewStation"></div>
+      <div class="font-display text-xl font-extrabold" id="crewName"></div>
+      <div class="text-xs text-teal-100" id="crewMeta"></div>
+      <div id="crewNext" class="mt-3"></div>
+    </header>
+
+    <nav class="sticky top-0 z-10 bg-slate-50/95 backdrop-blur px-3 pt-3 pb-2">
+      <div class="grid grid-cols-3 bg-white border border-slate-200 rounded-xl p-1 text-xs font-semibold">
+        <button type="button" data-tab="schedule" class="crew-tab py-2 rounded-lg cursor-pointer">Escala</button>
+        <button type="button" data-tab="notices" class="crew-tab py-2 rounded-lg cursor-pointer">Avisos <span id="crewNoticeBadge" class="hidden ml-0.5 px-1.5 rounded-full bg-red-600 text-white text-[10px]">0</span></button>
+        <button type="button" data-tab="requests" class="crew-tab py-2 rounded-lg cursor-pointer">Solicitar</button>
+      </div>
+    </nav>
+
+    <main class="px-3 space-y-3">
+      <section id="tab-schedule" class="space-y-3"></section>
+      <section id="tab-notices" class="hidden space-y-2"></section>
+      <section id="tab-requests" class="hidden space-y-3"></section>
+    </main>
+  </div>
+
+  <script src="/static/crew.js?v=1"></script>
+</body>
+</html>

@@ -139,6 +139,69 @@ def init_db():
                 station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
                 PRIMARY KEY (user_id, station_id)
             );
+
+            CREATE TABLE IF NOT EXISTS schedule_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_id INTEGER NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+                version INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                legal_hash TEXT NOT NULL DEFAULT '',
+                published_at TEXT,
+                published_by TEXT,
+                effective_from TEXT,
+                reason TEXT NOT NULL DEFAULT '',
+                archived_reason TEXT NOT NULL DEFAULT '',
+                archived_by TEXT NOT NULL,
+                archived_at TEXT NOT NULL
+            );
+
+            -- Acesso do frentista é ligado ao ext_id (estável), pois a tabela employees é regravada a cada salvamento.
+            CREATE TABLE IF NOT EXISTS crew_access (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+                employee_ext_id TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT,
+                revoked_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS crew_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+                employee_ext_id TEXT NOT NULL,
+                schedule_id INTEGER REFERENCES schedules(id) ON DELETE CASCADE,
+                schedule_version INTEGER,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                urgent INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                acknowledged_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS crew_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+                employee_ext_id TEXT NOT NULL,
+                employee_name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                desired_shift TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                response_note TEXT NOT NULL DEFAULT '',
+                decided_by TEXT,
+                decided_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_crew_notifications_emp ON crew_notifications(station_id, employee_ext_id);
+            CREATE INDEX IF NOT EXISTS idx_crew_requests_station ON crew_requests(station_id, status);
             """
         )
 
@@ -194,6 +257,12 @@ def init_db():
             conn.execute("ALTER TABLE schedules ADD COLUMN published_by TEXT")
         if "legal_hash" not in sched_cols:
             conn.execute("ALTER TABLE schedules ADD COLUMN legal_hash TEXT NOT NULL DEFAULT ''")
+        if "version" not in sched_cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+        if "effective_from" not in sched_cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN effective_from TEXT")
+        if "retification_reason" not in sched_cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN retification_reason TEXT NOT NULL DEFAULT ''")
 
         for st in conn.execute("SELECT id, holidays_json FROM stations").fetchall():
             norm = _normalize_legacy_holidays_json(st["holidays_json"])
