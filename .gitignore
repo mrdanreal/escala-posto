@@ -2,5 +2,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.env
 escala.db
+escala.db-wal
+escala.db-shm
 .secret_key

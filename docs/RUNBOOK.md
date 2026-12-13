@@ -1,0 +1,186 @@
+# Runbook de Produção, Suporte e Troubleshooting
+
+Este runbook cobre operação, backup/restore (PostgreSQL e SQLite), e-mail transacional, limitações conhecidas e resposta a incidentes do **Escala Legal 5x2** em produção no **Railway**.
+
+---
+
+## 1. Topologia de Produção (Railway)
+
+Configuração definida em `railway.json` e `.python-version` (`3.12`):
+
+- **Builder:** `RAILPACK`
+- **Start command:**
+  ```bash
+  python -m uvicorn main:app --host 0.0.0.0 --port $PORT \
+    --proxy-headers \
+    --forwarded-allow-ips=127.0.0.1,::1,10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10
+  ```
+- **Healthcheck:** `GET /` (serve `static/index.html`; **não existe** endpoint `/health` dedicado que valide conectividade com o banco).
+- **Restart policy:** `ON_FAILURE`
+- **Réplicas / Workers:**
+  - **Com SQLite (`DATABASE_URL` vazia):** **OBRIGATÓRIO manter exatamente 1 réplica / 1 worker** (SQLite em volume local `/data/escala.db`).
+  - **Com PostgreSQL (`DATABASE_URL` definida):** o banco suporta concorrência, mas o rate limiting (`_login_failures`, `_public_rate_limits`) continua **em memória por processo** — se escalar para >1 réplica no futuro, considerar migrar rate limit para Redis/DB.
+
+### Checklist Obrigatório de Provisionamento / Re-deploy
+
+1. **Persistência:**
+   - **Modo SaaS recomendado:** anexar serviço **PostgreSQL** no Railway e definir `DATABASE_URL=${{Postgres.DATABASE_URL}}`.
+   - **Modo SQLite (legado/single-instance):** criar e montar Volume persistente em `/data` e definir `DATA_DIR=/data`.
+2. **Variáveis obrigatórias:**
+   - `APP_SECRET=<64 chars hex aleatórios>`
+   - `ADMIN_INITIAL_PASSWORD=<senha forte != admin123>`
+   - `APP_BASE_URL=https://<seu-dominio-publico>` (para links de reset de senha corretos)
+3. **E-mail transacional (opcional, mas obrigatório para reset de senha e e-mail automático de escala em produção):**
+   - Definir `RESEND_API_KEY` + `MAIL_FROM` **ou** `SMTP_HOST` + `SMTP_PORT` + `SMTP_USER` + `SMTP_PASSWORD`. Sem nenhum dos dois, `mailer.py` opera em `log_fallback` (não entrega e-mails externos).
+4. **Validação pós-deploy:**
+   - `GET /` e `GET /equipe` retornam `200 OK`.
+   - `GET /api/public/signup-config` retorna JSON com `active_terms_version` e `public_signup_enabled`.
+   - Login como `admin` (`superadmin`) via HTTPS gera cookie `escala_session` com `HttpOnly`, `SameSite=Lax` e `Secure`.
+   - Confirmar persistência dos dados após restart do container.
+
+> **PERIGO — `popular_teste.py`:** **NUNCA** executar `python popular_teste.py` contra o banco de produção. O script executa `DELETE` em `schedules`, `employees`, `shifts`, `users` (não-admin) e `stations` (disparando `ON DELETE CASCADE` em versões, tokens `/equipe`, avisos e solicitações) e cria contas fictícias com senha `senha123`.
+
+---
+
+## 2. Gestão de Segredos e Variáveis de Ambiente
+
+- **`APP_SECRET`:** se ausente, `database.get_app_secret()` gera e grava `<DATA_DIR>/.secret_key`. Em produção (especialmente com PostgreSQL sem volume `/data`), defina sempre via variável de ambiente. **Rotacionar `APP_SECRET` invalida imediatamente todos os cookies `escala_session` ativos** (tokens `/equipe`, tokens de reset e API Tokens `Bearer` não são afetados).
+- **`ADMIN_INITIAL_PASSWORD`:**
+  - Banco novo: cria `admin` com `role = 'superadmin'` e `must_change_password = 0`.
+  - Banco existente que subiu anteriormente com `admin123` + `must_change_password = 1`: promove a senha automaticamente no próximo boot e zera `must_change_password`.
+  - Após o `admin` alterar a senha pela UI (`must_change_password = 0`): a variável não sobrescreve a senha escolhida.
+  - Em bancos legados que ainda tinham `admin` com `role = 'admin'` (e nenhum `superadmin`), `init_db()` promove automaticamente o usuário `admin` a `superadmin`.
+
+---
+
+## 3. Backup e Restore
+
+### 3.1 PostgreSQL (`DATABASE_URL` configurada)
+
+**Backup lógico consistente (`pg_dump`):**
+```bash
+pg_dump "$DATABASE_URL" --format=custom --no-owner --no-privileges \
+  --file="escala-pg-$(date -u +%Y%m%d-%H%M%S).dump"
+```
+
+**Restore:**
+```bash
+# Em um banco limpo ou com manutenção ativa (interrompa o serviço web antes)
+pg_restore --dbname="$DATABASE_URL" --clean --if-exists --no-owner --no-privileges \
+  escala-pg-YYYYMMDD-HHMMSS.dump
+```
+Após restaurar, reinicie o serviço web (`init_db()` é idempotente) e verifique `GET /api/superadmin/organizations` e `integrity_valid: true` nas escalas publicadas.
+
+### 3.2 SQLite (`/data/escala.db`)
+
+**Backup seguro (online):** não copie com `cp` durante escritas ativas; use a API de backup do SQLite via Python do próprio container:
+```bash
+python - <<'PY'
+import sqlite3, datetime
+ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+dst_path = f"/data/escala-backup-{ts}.db"
+with sqlite3.connect("/data/escala.db") as src, sqlite3.connect(dst_path) as dst:
+    src.backup(dst)
+print("Backup concluído:", dst_path)
+PY
+```
+
+Verifique integridade:
+```bash
+python -c "import sqlite3; c=sqlite3.connect('/data/escala-backup-YYYYMMDD-HHMMSS.db'); print(c.execute('PRAGMA integrity_check').fetchall())"
+# Esperado: [('ok',)]
+```
+
+**Restore (SQLite):**
+1. Pare o serviço web no Railway para fechar todas as conexões ao arquivo.
+2. Renomeie o arquivo atual (`mv /data/escala.db /data/escala.db.broken-...`) e remova eventuais `-wal`/`-shm`.
+3. Copie o backup validado para `/data/escala.db` e reinicie o serviço.
+4. Guarde cópias dos backups **fora** do volume `/data` (falha do volume apaga banco e backups locais juntos).
+
+---
+
+## 4. Limitações Conhecidas em Produção (Importante para Suporte)
+
+1. **SQLite sem `WAL` e sem `busy_timeout`:** quando rodando em SQLite, `database.get_conn()` ativa `PRAGMA foreign_keys = ON`, mas usa `journal_mode = DELETE` e timeout padrão (`5s`). Cada acesso ao `/equipe` atualiza `crew_access.last_seen_at`, podendo gerar `database is locked` sob escritas simultâneas — para múltiplos tenants simultâneos, **migre para PostgreSQL (`DATABASE_URL`)**.
+2. **Sem pool de conexões PostgreSQL:** `database.get_conn()` abre uma nova conexão `psycopg2.connect(...)` por bloco `with get_conn()` e fecha no `__exit__`. Sob picos de tráfego elevados no PostgreSQL, monitore o limite `max_connections` do plano Railway.
+3. **Webhooks e e-mails síncronos, sem fila e sem retry:** `_dispatch_webhook()` (`timeout=5s`) e `mailer.send_email()` (`Resend 8s`, `SMTP 10s`) rodam sincronamente dentro de `/signup`, `/forgot-password`, `/publish` e `/retify`. Se o provedor externo falhar, o resultado volta no JSON (ou log warning em `escala.mailer`) e não há reenvio automático.
+4. **E-mail em `log_fallback` se sem credenciais:** sem `RESEND_API_KEY` nem `SMTP_HOST`, `mailer.py` retorna `{"sent": True, "provider": "log_fallback"}` e grava apenas no log e em `_dev_outbox` em memória — usuários não receberão o link de reset de senha na caixa de entrada.
+5. **Rate limiting em memória:** `_login_failures` e `_public_rate_limits` ficam na RAM do processo e zeram a cada restart/deploy.
+6. **Cache HTTP no `/equipe`:** `security_headers_middleware` aplica `Cache-Control: no-cache` em `/` e `/static/*`, mas não explicitamente no caminho `/equipe` (embora `/static/crew.js?v=1` e `/api/crew/*` tenham cache controlado).
+7. **Dependências externas no navegador:** `index.html` e `crew.html` carregam Tailwind CSS CDN (`https://cdn.tailwindcss.com`) e Google Fonts.
+8. **CPU do OR-Tools CP-SAT:** `generate_schedule` (`15s`) e `plan_schedule_repair` (`10s`, `8` workers) competem por CPU se várias organizações gerarem escalas simultaneamente na mesma instância.
+
+---
+
+## 5. Playbooks de Troubleshooting
+
+### 5.1 `HTTP 429` no `/api/login`, `/api/signup` ou `/api/auth/forgot-password`
+- **Causa:**
+  - Login: 5 falhas em 5 min por `(IP, username)` ou 15 falhas em 5 min por `IP`.
+  - Signup / Forgot-password: 10 tentativas em 5 min por `IP`.
+- **Diagnóstico:** confirme que `--proxy-headers --forwarded-allow-ips=...` está ativo (conforme `railway.json`); caso contrário todos os clientes compartilham o IP interno do proxy.
+- **Resolução:** aguardar 5 min ou, em emergência, reiniciar o container (limpa mapas em memória).
+
+### 5.2 `HTTP 428 Precondition Required` — "Aceite obrigatório dos Termos de Uso e Marco Legal pendente"
+- **Causa:** o usuário (`admin`, `gerente` ou `usuario`) ainda não aceitou a `active_terms_version` vigente em `app_settings` (ocorre em usuários migrados ou quando o `superadmin` incrementa `active_terms_version`). O `superadmin` é isento.
+- **Resolução:** o usuário deve aceitar os termos pela UI (`POST /api/legal/accept`). Para auditoria, o `superadmin` consulta `GET /api/superadmin/legal-acceptances`.
+
+### 5.3 `HTTP 403` — "Conta suspensa"
+- **Causa:** a organização do usuário está com `organizations.status = 'suspended'`.
+- **Resolução:** o `superadmin` reativa pelo painel global ou via `POST /api/superadmin/organizations/{org_id}/reactivate` (com opção de `extend_trial_days` ou novo `status`).
+
+### 5.4 Usuário não recebe e-mail de recuperação de senha ou boas-vindas
+- **Diagnóstico:**
+  1. Confirme nos logs do Railway se aparece `[MAILER FALLBACK]` (significa que nem `RESEND_API_KEY` nem `SMTP_HOST` estão configurados) ou `Resend HTTP error` / `SMTP send error`.
+  2. Verifique se o usuário tem `email` preenchido em `users` (`forgot-password` sempre retorna `200` genérico por segurança contra enumeração de contas).
+  3. Verifique se `APP_BASE_URL` aponta para o domínio HTTPS correto (senão o link `#reset-token=...` pode sair com URL interna).
+  4. Lembre que o token expira em **60 minutos** (`PASSWORD_RESET_TTL_MINUTES`) e é de uso único (`used_at`).
+
+### 5.5 Perda de senha do `admin` (`superadmin`) — Lockout total
+Via shell do serviço no Railway (funciona tanto em PostgreSQL quanto em SQLite):
+```bash
+python - <<'PY'
+from database import get_conn, hash_password
+nova_senha = "NOVA_SENHA_FORTE_AQUI"
+with get_conn() as conn:
+    conn.execute(
+        "UPDATE users SET password_hash = ?, must_change_password = 1 WHERE username = 'admin'",
+        (hash_password(nova_senha),),
+    )
+print("Senha do superadmin redefinida.")
+PY
+```
+
+### 5.6 `sqlite3.OperationalError: database is locked`
+- **Causa:** contenção de escrita em SQLite (ver seção 4.1) ou mais de 1 réplica usando `/data/escala.db`.
+- **Resolução:** confirmar **1 réplica**, encerrar sessões `sqlite3` abertas manualmente e, para operação SaaS multi-tenant, migrar para PostgreSQL via `DATABASE_URL`.
+
+### 5.7 `HTTP 400` — "Escala inviável" ou plano de reparo `feasible: false`
+- **Verificações com o gerente:**
+  1. Capacidade mínima 5x2 (cada frentista trabalha no máx. 5/7 dias; domingos `F 1x1`, `M 2x1`; férias/atestados abatem o teto semanal).
+  2. OJ 360: com 2+ turnos incluindo turno noturno `> 6h` computadas, frentistas sem `fixed_shift` não podem pegar esse turno salvo `allow_8h_revezamento_cct=True`.
+  3. Carryover (`prev_consecutive_days` / `prev_sundays_streak`) travando os primeiros dias.
+  4. No reparo mid-month: conferir `timed_out` em `attempts`, remover células fixadas (`pinned`) conflitantes ou usar modo `coverage_gap` (Plano B com furo explícito).
+
+### 5.8 `HTTP 402` ao configurar/testar webhook ou chamar API Pull
+- **Causa:** `stations.billing_status != 'active'` (padrão `'trial'`).
+- **Resolução:** o `admin` da organização (ou `superadmin`) deve atualizar o status de faturamento do posto para `'active'` em Integrações (`PUT /api/stations/{station_id}/integrations`).
+
+### 5.9 `HTTP 409` ao editar escala, retificar, aceitar termos ou enviar pedido no `/equipe`
+Quatro causas distintas retornam `409`:
+1. `PUT /api/schedules/{id}` em escala `published` (use `/retify` ou `/reopen`).
+2. `/repair/plan` ou `/retify` alterando dia `< cutoff_date` (passado imutável — lance ausência retroativa primeiro em `/absences`).
+3. `POST /api/signup` ou `POST /api/legal/accept` com `terms_version` desatualizada em relação a `app_settings.active_terms_version`.
+4. `POST /api/crew/requests` com solicitação `pending` duplicada no mesmo tipo e período.
+
+### 5.10 Webhook não chega no sistema externo
+- Teste via `POST /api/stations/{station_id}/integrations/test-webhook` e inspecione `delivery` (`sent`, `http_status`, `error`).
+- Causas frequentes: bloqueio SSRF (IP privado/localhost/DNS interno), timeout > 5s no receptor, erro na validação de `X-EscalaLegal-Signature: sha256=<hex>` sobre o corpo bruto, ou `auto_send` desativado / `billing_status != 'active'`.
+
+### 5.11 Link `/equipe` perdido, vazado ou erro "Cadastro não encontrado"
+- **Novo link / rotação:** `POST /api/stations/{station_id}/crew/{employee_id}/link` revoga automaticamente o anterior e gera um novo `/equipe#t=...`.
+- **Revogação imediata (desligamento/vazamento):** `DELETE /api/stations/{station_id}/crew/{employee_id}/link`.
+- **Cadastro não encontrado:** verifique se o `ext_id` do frentista foi alterado no salvamento de `PUT /api/stations/{id}/config`.
+
+### 5.12 `integrity_valid: false` em escala publicada
+- O `schedules.legal_hash` divergiu do recomputado por `compute_schedule_legal_hash()`. Investigue edição direta no banco em `result_json` ou regressão no esquema canônico `escala-legal-hash-v1` e compare contra `schedule_versions`.

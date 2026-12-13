@@ -1,0 +1,150 @@
+# Referência da API REST e Integrações (`main.py`)
+
+O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/api/*`). A especificação OpenAPI interativa fica disponível em `/docs` (Swagger UI) e `/redoc`.
+
+---
+
+## 1. Convenções Gerais e Códigos de Erro
+
+- **Autenticação Painel:** cookie `escala_session` (definido em `POST /api/login` ou `POST /api/signup`).
+- **Autenticação App da Equipe:** header `X-Crew-Token: <token>`.
+- **Autenticação API Pull Externa:** header `Authorization: Bearer <el_token>`.
+- **Formato de erro:** `{"detail": "mensagem legível em português"}` (ou lista Pydantic em `422`).
+
+| HTTP | Significado recorrente na API |
+| --- | --- |
+| `400` | Regra de negócio/CLT violada (férias < 5 dias ou 2 dias pré-feriado, CPF mod11 inválido, CPF/matrícula duplicado, escala inviável, publicação com `error_count > 0`, limite `max_stations` da organização atingido, token de reset expirado/inválido, motivo de retificação < 5 chars). |
+| `401` | Cookie ausente/expirado, credenciais inválidas, `X-Crew-Token` inválido/revogado ou `Bearer` API Token inválido. |
+| `402` | Gate comercial: integrações pagas (webhook, API Pull, rotação de segredos/tokens, `auto_send`) exigem `stations.billing_status == 'active'`. |
+| `403` | RBAC, recurso de outra `organization_id`, organização com `status == 'suspended'`, cadastro público desabilitado ou escrita por `usuario`. |
+| `404` | Organização, posto, escala, frentista, campanha, solicitação, notificação ou competência `YYYY-MM` não encontrada. |
+| `409` | Conflito de estado/imutabilidade: `PUT` em escala `published`, alteração de dia `< cutoff_date` no reparo/retificação, `terms_version` desatualizada no signup/aceite legal, ou solicitação `pending` duplicada no `/equipe`. |
+| `428` | `Precondition Required`: aceite do Marco Legal / Termos de Uso vigente (`app_settings.active_terms_version`) pendente para o usuário. |
+| `429` | Rate limit em memória atingido (login: 5/5 min por `(IP, user)` ou 15/5 min por `IP`; signup e forgot-password: 10/5 min por `IP`). |
+
+---
+
+## 2. Catálogo Completo das 69 Rotas
+
+### 2.1 Páginas Web, Sessão, Signup Público, Marco Legal e Recuperação de Senha (14 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/` | Público | Serve a SPA de gestão (`static/index.html`). |
+| `GET` | `/equipe` | Público | Serve o App mobile da equipe (`static/crew.html`). |
+| `POST` | `/api/login` | Público (rate limit) | Autentica `{username, password}` e define cookie `escala_session` (7 dias). |
+| `POST` | `/api/logout` | Público | Remove cookie `escala_session`. |
+| `GET` | `/api/me` | Autenticado | Contexto completo do usuário (`role`, `organization`, `station_ids`, `legal_acceptance_required`, `active_terms_version`, `must_change_password`). |
+| `POST` | `/api/change-password` | Autenticado | Troca a própria senha (`{current_password, new_password >= 6}`) e zera `must_change_password`. |
+| `GET` | `/api/public/signup-config` | Público | Retorna `public_signup_enabled`, `default_trial_days`, `default_max_stations_trial`, `active_terms_version`, `support_email` e `legal_terms`. |
+| `GET` | `/api/public/promo/{code}` | Público | Valida cupom promocional (ativo, não expirado, não esgotado) e retorna dias totais de trial e benefícios. |
+| `POST` | `/api/signup` | Público (rate limit) | Cria organização em trial, 1º posto + turnos padrão, usuário `admin`, grava `legal_acceptances`, autentica via cookie e dispara e-mail de boas-vindas. |
+| `GET` | `/api/legal/terms` | Público | Retorna o documento estruturado dos Termos de Uso e Marco Legal para `active_terms_version`. |
+| `GET` | `/api/legal/status` | Autenticado | Status de aceite do usuário logado (`active_terms_version`, `accepted_terms_version`, `legal_acceptance_required`). |
+| `POST` | `/api/legal/accept` | Autenticado | Registra aceite auditável em `legal_acceptances` (`{accepted: true, terms_version?}`); retorna `409` se versão enviada divergir da vigente. |
+| `POST` | `/api/auth/forgot-password` | Público (rate limit) | Recebe `{identifier}` (e-mail ou username), invalida tokens anteriores, gera token SHA-256 (60 min) e envia e-mail de reset (resposta genérica anti-enumeração). |
+| `POST` | `/api/auth/reset-password` | Público | Valida `{token, new_password >= 6}`, atualiza senha (zerando `must_change_password`) e marca `used_at`. |
+
+### 2.2 Postos, Configuração, Feriados, Carryover e Ausências (11 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/api/stations` | Operacional (`428`/`403`) | Lista postos acessíveis na organização do usuário com contadores e flags de integração. |
+| `POST` | `/api/stations` | `admin` / `superadmin` | Cria posto `{name, code}` na organização respeitando `organizations.max_stations` (com turnos padrão `Manhã` e `Tarde`). |
+| `PUT` | `/api/stations/{station_id}` | `admin` / `superadmin` | Renomeia posto/código (validando unicidade na organização). |
+| `DELETE` | `/api/stations/{station_id}` | `admin` / `superadmin` | Exclui posto e cascateia dados (`400` se for o único posto da organização). |
+| `GET` | `/api/stations/{station_id}/config` | Leitura posto | Retorna `holidays`, defaults, `billing_status`, `shifts`, `employees`, últimos 20 de `history` e `latest_schedule_roster`. |
+| `PUT` | `/api/stations/{station_id}/config` | Escrita posto | Substitui turnos e equipe; valida CPF mod11 e unicidade de CPF e matrícula por posto. |
+| `GET` | `/api/stations/{station_id}/carryover` | Leitura posto | Query `?start_date=YYYY-MM-DD`. Calcula carryover da escala imediatamente anterior (`cpf` → `registration_code` → `ext_id` → `name`). |
+| `PUT` | `/api/stations/{station_id}/holidays` | Escrita posto | Salva feriados `[{date, name}]` e opcionalmente `default_start_date` / `default_num_days` (30–90). |
+| `POST` | `/api/stations/{station_id}/absences` | Escrita posto | Cadastra férias/atestado/folga com validação CLT Art. 134 §1º/§3º. Com `apply_to_schedules: true`, aplica em `draft` e reporta `skipped_published_schedules`. |
+| `DELETE` | `/api/stations/{station_id}/absences` | Escrita posto | Remove ausência `{employee_id, start, end, type}` do cadastro do frentista. |
+| `POST` | `/api/stations/{station_id}/generate` | Escrita posto | Salva config + feriados, executa `solver.generate_schedule` (30–90 dias), grava escala `draft` (se `save_to_history=true`) e retorna auditoria CLT. |
+
+### 2.3 Escalas, Edição Manual, Publicação, Reparo e Retificação (10 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/api/schedules/{schedule_id}` | Leitura posto | Retorna escala + auditoria (`published_snapshot` se publicada) + `legal_hash` + `integrity_valid` + versão. |
+| `POST` | `/api/schedules/{schedule_id}/validate` | Escrita posto | Preview de edição manual (`{days}`) com reauditoria CLT sem persistir. |
+| `PUT` | `/api/schedules/{schedule_id}` | Escrita posto | Persiste edição manual em escala `draft` (`409` se `published`). |
+| `DELETE` | `/api/schedules/{schedule_id}` | Escrita posto | Exclui escala do histórico (cascateia versões e notificações). |
+| `POST` | `/api/schedules/{schedule_id}/publish` | Escrita posto | Exige `error_count == 0`, congela snapshot, calcula SHA-256, notifica equipe e dispara webhook + e-mail `schedule.published` (se elegível). |
+| `POST` | `/api/schedules/{schedule_id}/reopen` | Escrita posto | Arquiva versão publicada em `schedule_versions`, incrementa `version` e retorna escala para `draft`. |
+| `POST` | `/api/schedules/{schedule_id}/coverage-candidates` | Escrita posto | `{days, date, shift}` — ranqueia quem pode cobrir o plantão sem novos erros CLT. |
+| `POST` | `/api/schedules/{schedule_id}/repair/plan` | Escrita posto | `{days, cutoff_date?, mode}` (`auto` \| `minimal` \| `flex_fixed` \| `coverage_gap` \| `regenerate`). Valida passado imutável (`409`) e retorna proposta + `affected_employees` + `urgent_count`. |
+| `POST` | `/api/schedules/{schedule_id}/retify` | Escrita posto | `{days, cutoff_date?, reason, source}`. Em `published`, exige `reason >= 5`, arquiva versão vigente, grava `v+1`, republica se sem erros (avisando afetados + webhook/e-mail `schedule.retified`) ou salva `v+1` em `draft`. |
+| `GET` | `/api/schedules/{schedule_id}/versions` | Leitura posto | Versão atual + histórico `schedule_versions` + contagem de ciência (`team_ack`) e pendências. |
+
+### 2.4 App da Equipe (`/equipe`) e Solicitações (11 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/api/stations/{station_id}/crew` | Escrita posto | Lista frentistas com status de link (`has_link`, `last_seen_at`), pendências de ciência e `pending_requests`. |
+| `POST` | `/api/stations/{station_id}/crew/{employee_id}/link` | Escrita posto | Revoga link anterior e gera novo token `{token, path: "/equipe#t=..."}`. |
+| `DELETE` | `/api/stations/{station_id}/crew/{employee_id}/link` | Escrita posto | Revoga link ativo (`revoked_at`). |
+| `GET` | `/api/crew/me` | `X-Crew-Token` | Posto, frentista (`cpf_masked`), data local, turnos, até 3 escalas publicadas e `pending_acknowledgements`. |
+| `GET` | `/api/crew/notifications` | `X-Crew-Token` | Últimas 50 notificações do frentista (marca `read_at`). |
+| `POST` | `/api/crew/notifications/{notification_id}/ack` | `X-Crew-Token` | Registra ciência formal (`acknowledged_at`). |
+| `GET` | `/api/crew/requests` | `X-Crew-Token` | Lista últimas 50 solicitações do frentista. |
+| `POST` | `/api/crew/requests` | `X-Crew-Token` | Cria solicitação (`folga`, `ferias`, `troca_turno`, `atestado`, `outro`; máx. 31 dias; `409` se duplicada `pending`). |
+| `POST` | `/api/crew/requests/{request_id}/cancel` | `X-Crew-Token` | Cancela solicitação própria ainda `pending`. |
+| `GET` | `/api/stations/{station_id}/crew-requests` | Leitura posto | Lista solicitações do posto (`?status=pending\|approved\|rejected\|cancelled`, máx. 200). |
+| `POST` | `/api/crew-requests/{request_id}/decision` | Escrita posto | `{decision: "approve"\|"reject", response_note}`. Aprovar `folga`/`ferias`/`atestado` cria ausência automaticamente (`apply_to_schedules=true`) e retorna `needs_retification`. |
+
+### 2.5 Exportações e Integrações Pagas (7 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/api/schedules/{schedule_id}/export.json` | Leitura posto | Exportação JSON `schema_version: "1.1"` (`?competence=YYYY-MM`). |
+| `GET` | `/api/schedules/{schedule_id}/export-payroll.csv` | Leitura posto | CSV Folha (`;` + BOM UTF-8, `?competence=YYYY-MM`). |
+| `GET` | `/api/schedules/{schedule_id}/export-rep.csv` | Leitura posto | CSV Ponto REP-P (`;` + BOM UTF-8, `?competence=YYYY-MM`). |
+| `GET` | `/api/stations/{station_id}/integrations` | `admin` / `superadmin` | Estado de billing, webhook, previews mascarados, `emails`, `auto_send`, `pull_endpoint`, `email_provider` e `integration_readiness`. |
+| `PUT` | `/api/stations/{station_id}/integrations` | `admin` / `superadmin` | Atualiza integrações e rotaciona `el_...` / `whsec_...` (valores em claro retornados apenas no momento da geração). Gate `402` se `billing_status != 'active'`. |
+| `POST` | `/api/stations/{station_id}/integrations/test-webhook` | `admin` / `superadmin` | Envia evento `integration.test` assinado HMAC-SHA256 e retorna `{ok, delivery}`. Gate `402`. |
+| `GET` | `/api/integrations/stations/{station_id}/latest-export.json` | `Bearer el_...` | API Pull da última escala publicada (ou última geral se `published_only=false`, `?competence=YYYY-MM`). Gate `402`. |
+
+### 2.6 Administração de Usuários da Organização (5 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/api/users` | `admin` / `superadmin` | Lista usuários da própria organização com `email`, `station_ids` e `station_names`. |
+| `POST` | `/api/users` | `admin` / `superadmin` | Cria usuário (`admin`, `gerente` ou `usuario`) na organização e vincula `user_stations`. |
+| `PUT` | `/api/users/{user_id}/stations` | `admin` / `superadmin` | Substitui os postos vinculados (`station_ids`) de `gerente` ou `usuario` da organização. |
+| `POST` | `/api/users/{user_id}/reset-password` | `admin` / `superadmin` | Redefine senha (`{new_password >= 6}`) de usuário da organização e zera `must_change_password`. |
+| `DELETE` | `/api/users/{user_id}` | `admin` / `superadmin` | Exclui usuário da organização (`400` para o próprio usuário). |
+
+### 2.7 Painel Global do Superadmin (11 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/api/superadmin/settings` | `superadmin` | Retorna parâmetros globais (`default_trial_days`, `public_signup_enabled`, `active_terms_version`, `default_max_stations_trial`, `support_email`, `db_backend`, `email_provider`). |
+| `PUT` | `/api/superadmin/settings` | `superadmin` | Atualiza parâmetros globais em `app_settings` (alterar `active_terms_version` dispara gate `428` para todos os usuários não-superadmin até novo aceite). |
+| `GET` | `/api/superadmin/campaigns` | `superadmin` | Lista todas as campanhas promocionais com flags `expired` e `exhausted`. |
+| `POST` | `/api/superadmin/campaigns` | `superadmin` | Cria campanha promocional `{code, description, extra_trial_days, grant_plan, grant_max_stations, discount_percent, max_uses, valid_until, active}`. |
+| `PUT` | `/api/superadmin/campaigns/{campaign_id}` | `superadmin` | Edita parâmetros ou ativa/pausa campanha existente. |
+| `DELETE` | `/api/superadmin/campaigns/{campaign_id}` | `superadmin` | Exclui campanha promocional. |
+| `GET` | `/api/superadmin/organizations` | `superadmin` | Lista todas as organizações com contadores (`station_count`, `user_count`, `legal_accepted_count`), admins e status de trial/suspensão. |
+| `PUT` | `/api/superadmin/organizations/{org_id}` | `superadmin` | Edita `name`, `plan`, `status`, `max_stations`, `trial_ends_at`, `extend_trial_days` e `billing_customer_id`. |
+| `POST` | `/api/superadmin/organizations/{org_id}/suspend` | `superadmin` | Suspende organização imediatamente (`status='suspended'`, `{reason}`); bloqueia a organização do próprio superadmin (`400`). |
+| `POST` | `/api/superadmin/organizations/{org_id}/reactivate` | `superadmin` | Reativa organização (`status` opcional + `extend_trial_days`), limpando `suspended_reason` e `suspended_at`. |
+| `GET` | `/api/superadmin/legal-acceptances` | `superadmin` | Trilha de auditoria dos aceites do Marco Legal (filtros opcionais `?organization_id=&terms_version=`, máx. 200). |
+
+---
+
+## 3. Contratos de Exportação e Webhooks
+
+### 3.1 Chave de Integração (`integration_key`)
+Prioridade resolvida por `_resolve_integration_key`:
+1. `cpf:<11 dígitos>` (`key_source = "cpf"`) — padrão eSocial.
+2. `mat:<matricula>` (`key_source = "registration_code"`).
+3. `local:<station_id>:<ext_id>` (`key_source = "local_id"`).
+
+### 3.2 Colunas dos CSVs (delimitador `;`, UTF-8 com BOM `\ufeff`)
+- **Folha (`export-payroll.csv`):** `posto;competencia;chave_integracao;matricula;cpf;nome;genero;turno_padrao;dias_trabalhados;folgas_dsr;ferias_dias;atestado_dias;folga_solic_dias;domingos_trab;feriados_100;horas_noturnas_52m30s;max_horas_semana;trocas_turno;conforme_clt;status_escala;hash_laudo_sha256`
+- **Ponto REP-P (`export-rep.csv`):** `data;dia_semana;chave_integracao;matricula;cpf;nome;tipo_dia;turno;entrada;saida;intervalo_min;eh_feriado;feriado_nome;status_escala`
+
+### 3.3 Eventos e Verificação de Assinatura de Webhooks
+- **Eventos (`X-EscalaLegal-Event`):** `schedule.published`, `schedule.retified`, `integration.test`.
+- **Headers enviados:** `Content-Type: application/json; charset=utf-8`, `User-Agent: EscalaLegal-Webhook/1.0`, `X-EscalaLegal-Event`, `X-EscalaLegal-Signature: sha256=<hex_hmac>`.
+- **Validação no receptor (Python):**
+  ```python
+  import hashlib, hmac
+
+  def verify_webhook(raw_body: bytes, signature_header: str, secret: str) -> bool:
+      expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+      return hmac.compare_digest(expected, signature_header or "")
+  ```
