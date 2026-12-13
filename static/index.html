@@ -68,8 +68,8 @@
     </div>
 
     <!-- Lado Formulário -->
-    <div class="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 bg-white">
-      <div class="w-full max-w-md space-y-7">
+    <div class="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 bg-white overflow-y-auto">
+      <div class="w-full max-w-md space-y-6">
         <div class="flex items-center gap-3 lg:hidden">
           <div class="w-10 h-10 rounded-xl bg-slate-900 flex items-center justify-center">
             <svg class="w-6 h-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -84,35 +84,198 @@
           </div>
         </div>
 
-        <div class="space-y-1.5">
-          <h2 class="font-display text-2xl font-bold text-slate-900">Acesse sua conta</h2>
-          <p class="text-sm text-slate-500">Entre com seu usuário e senha para gerenciar as escalas do posto.</p>
+        <!-- PAINEL: LOGIN -->
+        <div id="authLoginPanel" class="space-y-5">
+          <div class="space-y-1.5">
+            <h2 class="font-display text-2xl font-bold text-slate-900">Acesse sua conta</h2>
+            <p class="text-sm text-slate-500">Entre com seu usuário ou e-mail para gerenciar as escalas do posto.</p>
+          </div>
+
+          <div id="loginError" class="hidden bg-red-50 text-red-700 border border-red-200 rounded-xl p-3.5 text-sm font-medium"></div>
+
+          <form onsubmit="event.preventDefault(); fazerLogin();" class="space-y-4">
+            <div>
+              <label for="loginUser" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">Usuário ou E-mail</label>
+              <input id="loginUser" type="text" autocomplete="username" required
+                class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 outline-none rounded-xl px-3.5 py-2.5 text-sm transition"
+                placeholder="Digite seu usuário ou e-mail" />
+            </div>
+            <div>
+              <div class="flex items-center justify-between mb-1.5">
+                <label for="loginPass" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide">Senha</label>
+                <button type="button" onclick="switchAuthMode('forgot')" class="text-xs font-semibold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer">
+                  Esqueci minha senha
+                </button>
+              </div>
+              <input id="loginPass" type="password" autocomplete="current-password" required
+                class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 outline-none rounded-xl px-3.5 py-2.5 text-sm transition"
+                placeholder="••••••••" />
+            </div>
+            <button id="btnLoginSubmit" type="submit"
+              class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-3 rounded-xl text-sm shadow-sm transition flex items-center justify-center gap-2 cursor-pointer">
+              <span>Entrar no Sistema</span>
+            </button>
+          </form>
+
+          <div id="signupCtaBox" class="hidden rounded-xl border border-teal-200 bg-teal-50/70 p-4 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-xs font-bold text-teal-950">Novo no Escala Legal?</div>
+              <span id="signupCtaTrialBadge" class="px-2 py-0.5 rounded-full bg-teal-700 text-white text-[10px] font-bold">Teste grátis</span>
+            </div>
+            <p class="text-xs text-teal-900 leading-relaxed">Crie sua organização e monte a primeira escala CLT 5x2 auditada em menos de 3 minutos — sem cartão.</p>
+            <button type="button" onclick="switchAuthMode('signup')"
+              class="w-full bg-white hover:bg-teal-100 border border-teal-300 text-teal-900 font-semibold py-2 rounded-lg text-xs transition cursor-pointer">
+              Criar Conta Grátis &rarr;
+            </button>
+          </div>
         </div>
 
-        <div id="loginError" class="hidden bg-red-50 text-red-700 border border-red-200 rounded-xl p-3.5 text-sm font-medium"></div>
+        <!-- PAINEL: CADASTRO SELF-SERVICE (SIGNUP) -->
+        <div id="authSignupPanel" class="hidden space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h2 class="font-display text-xl font-bold text-slate-900">Criar conta grátis</h2>
+              <p id="signupTrialSubtitle" class="text-xs text-slate-500 mt-0.5">Teste gratuito completo sem cartão de crédito.</p>
+            </div>
+            <button type="button" onclick="switchAuthMode('login')" class="text-xs font-semibold text-teal-700 hover:underline shrink-0 cursor-pointer">&larr; Login</button>
+          </div>
 
-        <form onsubmit="event.preventDefault(); fazerLogin();" class="space-y-4">
-          <div>
-            <label for="loginUser" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">Usuário</label>
-            <input id="loginUser" type="text" autocomplete="username" required
-              class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 outline-none rounded-xl px-3.5 py-2.5 text-sm transition"
-              placeholder="Digite seu usuário (ex: admin)" />
+          <div id="signupError" class="hidden bg-red-50 text-red-700 border border-red-200 rounded-xl p-3 text-xs font-medium"></div>
+
+          <form onsubmit="event.preventDefault(); fazerSignup();" class="space-y-3 text-xs">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="sm:col-span-2">
+                <label for="signupOrgName" class="block font-semibold text-slate-700 mb-1">Nome da Empresa / Rede de Postos *</label>
+                <input id="signupOrgName" required minlength="2" maxlength="120" placeholder="Ex.: Rede Auto Posto Avenida"
+                  class="w-full border border-slate-300 focus:border-teal-600 rounded-lg px-3 py-2 outline-none" />
+              </div>
+              <div>
+                <label for="signupStationName" class="block font-semibold text-slate-700 mb-1">Nome do 1º Posto *</label>
+                <input id="signupStationName" required minlength="2" maxlength="120" placeholder="Ex.: Posto Matriz"
+                  class="w-full border border-slate-300 focus:border-teal-600 rounded-lg px-3 py-2 outline-none" />
+              </div>
+              <div>
+                <label for="signupStationCode" class="block font-semibold text-slate-700 mb-1">Sigla (opcional)</label>
+                <input id="signupStationCode" maxlength="20" placeholder="Ex.: P01"
+                  class="w-full border border-slate-300 focus:border-teal-600 rounded-lg px-3 py-2 outline-none" />
+              </div>
+              <div>
+                <label for="signupUsername" class="block font-semibold text-slate-700 mb-1">Usuário Admin *</label>
+                <input id="signupUsername" required minlength="3" maxlength="60" placeholder="Ex.: joao.gestor"
+                  class="w-full border border-slate-300 focus:border-teal-600 rounded-lg px-3 py-2 outline-none" />
+              </div>
+              <div>
+                <label for="signupEmail" class="block font-semibold text-slate-700 mb-1">E-mail corporativo *</label>
+                <input id="signupEmail" type="email" required maxlength="160" placeholder="gestor@seuposto.com.br"
+                  class="w-full border border-slate-300 focus:border-teal-600 rounded-lg px-3 py-2 outline-none" />
+              </div>
+              <div class="sm:col-span-2">
+                <label for="signupPassword" class="block font-semibold text-slate-700 mb-1">Senha (mínimo 6 caracteres) *</label>
+                <input id="signupPassword" type="password" required minlength="6" maxlength="128" placeholder="••••••••"
+                  class="w-full border border-slate-300 focus:border-teal-600 rounded-lg px-3 py-2 outline-none" />
+              </div>
+            </div>
+
+            <!-- Cupom promocional -->
+            <div class="space-y-1.5">
+              <label for="signupPromoCode" class="block font-semibold text-slate-700">Cupom promocional (opcional)</label>
+              <div class="flex gap-2">
+                <input id="signupPromoCode" maxlength="40" placeholder="Ex.: LANCAMENTO30"
+                  class="flex-1 uppercase border border-slate-300 focus:border-teal-600 rounded-lg px-3 py-2 outline-none" />
+                <button type="button" onclick="validarCupomSignup()"
+                  class="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-semibold cursor-pointer">
+                  Aplicar
+                </button>
+              </div>
+              <div id="signupPromoFeedback" class="hidden text-[11px] rounded-lg px-2.5 py-1.5"></div>
+            </div>
+
+            <!-- Bloco Marco Legal e Termos de Uso -->
+            <div class="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-slate-900 text-[11px] uppercase tracking-wide">Marco Legal &amp; Termos de Uso</span>
+                <span id="signupTermsVersionBadge" class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">v2026.1</span>
+              </div>
+              <div id="signupTermsBox" class="max-h-36 overflow-y-auto thin-scroll bg-white border border-slate-200 rounded-lg p-2.5 text-[11px] text-slate-700 space-y-2 leading-relaxed"></div>
+              <label class="flex items-start gap-2 cursor-pointer pt-1">
+                <input id="signupAcceptTerms" type="checkbox" required class="mt-0.5 accent-teal-700 shrink-0" />
+                <span id="signupTermsCheckboxLabel" class="text-[11px] text-slate-800 font-medium leading-snug">
+                  Li e aceito integralmente os Termos de Uso e Marco Legal, assumindo responsabilidade pela conferência de dados, CCT/ACT local, revisão final e fechamento de folha/ponto.
+                </span>
+              </label>
+            </div>
+
+            <button id="btnSignupSubmit" type="submit"
+              class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-2.5 rounded-xl text-sm shadow-sm transition cursor-pointer">
+              Criar Conta e Começar Teste Grátis
+            </button>
+          </form>
+        </div>
+
+        <!-- PAINEL: ESQUECI MINHA SENHA -->
+        <div id="authForgotPanel" class="hidden space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h2 class="font-display text-xl font-bold text-slate-900">Recuperar senha</h2>
+              <p class="text-xs text-slate-500 mt-0.5">Informe seu e-mail ou usuário para receber o link de redefinição.</p>
+            </div>
+            <button type="button" onclick="switchAuthMode('login')" class="text-xs font-semibold text-teal-700 hover:underline shrink-0 cursor-pointer">&larr; Login</button>
           </div>
-          <div>
-            <label for="loginPass" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">Senha</label>
-            <input id="loginPass" type="password" autocomplete="current-password" required
-              class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 outline-none rounded-xl px-3.5 py-2.5 text-sm transition"
-              placeholder="••••••••" />
+          <div id="forgotFeedback" class="hidden rounded-xl p-3 text-xs font-medium"></div>
+          <form onsubmit="event.preventDefault(); solicitarRecuperacaoSenha();" class="space-y-3">
+            <div>
+              <label for="forgotIdentifier" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">E-mail ou Usuário</label>
+              <input id="forgotIdentifier" required minlength="3" placeholder="gestor@seuposto.com.br ou usuario"
+                class="w-full border border-slate-300 focus:border-teal-600 rounded-xl px-3.5 py-2.5 text-sm outline-none" />
+            </div>
+            <button id="btnForgotSubmit" type="submit"
+              class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-2.5 rounded-xl text-sm transition cursor-pointer">
+              Enviar Instruções de Recuperação
+            </button>
+          </form>
+          <div class="text-center">
+            <button type="button" onclick="switchAuthMode('reset')" class="text-xs font-semibold text-slate-600 hover:text-teal-800 hover:underline cursor-pointer">
+              Já tenho um código/token de recuperação
+            </button>
           </div>
-          <button id="btnLoginSubmit" type="submit"
-            class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-3 rounded-xl text-sm shadow-sm transition flex items-center justify-center gap-2 cursor-pointer">
-            <span>Entrar no Sistema</span>
-          </button>
-        </form>
+        </div>
+
+        <!-- PAINEL: REDEFINIR SENHA COM TOKEN -->
+        <div id="authResetPanel" class="hidden space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h2 class="font-display text-xl font-bold text-slate-900">Definir nova senha</h2>
+              <p class="text-xs text-slate-500 mt-0.5">Cole o código recebido por e-mail e escolha sua nova senha.</p>
+            </div>
+            <button type="button" onclick="switchAuthMode('login')" class="text-xs font-semibold text-teal-700 hover:underline shrink-0 cursor-pointer">&larr; Login</button>
+          </div>
+          <div id="resetFeedback" class="hidden rounded-xl p-3 text-xs font-medium"></div>
+          <form onsubmit="event.preventDefault(); confirmarRedefinicaoSenha();" class="space-y-3">
+            <div>
+              <label for="resetToken" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1">Token de recuperação</label>
+              <input id="resetToken" required minlength="16" placeholder="Cole o token enviado no e-mail"
+                class="w-full border border-slate-300 focus:border-teal-600 rounded-xl px-3 py-2 text-xs font-mono outline-none" />
+            </div>
+            <div>
+              <label for="resetNewPassword" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1">Nova senha (mín. 6 caracteres)</label>
+              <input id="resetNewPassword" type="password" required minlength="6" placeholder="••••••••"
+                class="w-full border border-slate-300 focus:border-teal-600 rounded-xl px-3.5 py-2.5 text-sm outline-none" />
+            </div>
+            <div>
+              <label for="resetConfirmPassword" class="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1">Confirmar nova senha</label>
+              <input id="resetConfirmPassword" type="password" required minlength="6" placeholder="••••••••"
+                class="w-full border border-slate-300 focus:border-teal-600 rounded-xl px-3.5 py-2.5 text-sm outline-none" />
+            </div>
+            <button id="btnResetSubmit" type="submit"
+              class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-2.5 rounded-xl text-sm transition cursor-pointer">
+              Redefinir Senha
+            </button>
+          </form>
+        </div>
 
         <div class="pt-4 border-t border-slate-100 text-xs text-slate-400 flex items-center justify-between">
           <span>Acesso protegido por sessão criptografada</span>
-          <span class="font-medium text-slate-500">v2.0</span>
+          <span class="font-medium text-slate-500">SaaS v2.2</span>
         </div>
       </div>
     </div>
@@ -190,16 +353,28 @@
         </button>
 
         <div id="navAdminSection" class="hidden pt-4">
-          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-3 pb-1">Gestão da Rede</div>
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-3 pb-1">Gestão da Organização</div>
           <button id="nav-admin" onclick="navigateTo('admin')" class="nav-item">
             <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"/></svg>
             <span>Postos &amp; Usuários</span>
+          </button>
+        </div>
+
+        <div id="navSuperadminSection" class="hidden pt-4">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-amber-300/90 px-3 pb-1">Plataforma SaaS</div>
+          <button id="nav-superadmin" onclick="navigateTo('superadmin')" class="nav-item">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+            <span>Painel Superadmin</span>
           </button>
         </div>
       </nav>
 
       <!-- Rodapé Usuário -->
       <div class="p-4 border-t border-white/10 space-y-2.5">
+        <div id="sidebarOrgCard" class="hidden rounded-lg bg-white/5 border border-white/10 px-2.5 py-2 text-[11px] space-y-1">
+          <div id="sidebarOrgName" class="font-semibold text-white truncate"></div>
+          <div id="sidebarOrgMeta" class="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-300"></div>
+        </div>
         <div class="flex items-center gap-2.5">
           <div id="userAvatar" class="w-9 h-9 rounded-full bg-teal-600/30 border border-teal-400/40 text-teal-200 font-display font-bold text-sm flex items-center justify-center uppercase">A</div>
           <div class="min-w-0 flex-1">
@@ -1055,9 +1230,12 @@
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <!-- Gestão de Postos -->
             <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
-              <div>
-                <h2 class="font-display text-base font-bold text-slate-900">Postos da Rede</h2>
-                <p class="text-xs text-slate-500">Cada posto possui turnos, equipe, feriados e histórico independentes.</p>
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 class="font-display text-base font-bold text-slate-900">Postos da Organização</h2>
+                  <p class="text-xs text-slate-500">Cada posto possui turnos, equipe, feriados e histórico independentes.</p>
+                </div>
+                <span id="adminStationQuotaBadge" class="px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold"></span>
               </div>
               <form onsubmit="event.preventDefault(); criarPosto();" class="flex gap-2">
                 <input id="newStationName" required placeholder="Nome do Posto (ex: Posto Rodovia)" class="flex-1 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
@@ -1071,16 +1249,17 @@
             <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
               <div>
                 <h2 class="font-display text-base font-bold text-slate-900">Usuários e Permissões</h2>
-                <p class="text-xs text-slate-500">Vincule gerentes e usuários a um, vários ou todos os postos da rede.</p>
+                <p class="text-xs text-slate-500">Vincule gerentes e usuários a um, vários ou todos os postos desta organização.</p>
               </div>
               <form onsubmit="event.preventDefault(); criarUsuario();" class="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input id="newUsername" required minlength="3" placeholder="Usuário (mín. 3 letras)" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600" />
+                  <input id="newUserEmail" type="email" placeholder="E-mail (opcional, p/ recuperação)" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600" />
                   <input id="newUserPass" required minlength="6" type="password" placeholder="Senha (mín. 6 caracteres)" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600" />
-                  <select id="newUserRole" onchange="onNewUserRoleChange()" class="sm:col-span-2 border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600">
-                    <option value="gerente">Gerente (edita os postos vinculados)</option>
-                    <option value="usuario">Usuário (somente visualização nos postos vinculados)</option>
-                    <option value="admin">Admin (acesso total à rede)</option>
+                  <select id="newUserRole" onchange="onNewUserRoleChange()" class="border border-slate-300 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-teal-600">
+                    <option value="gerente">Gerente (edita postos vinculados)</option>
+                    <option value="usuario">Usuário (somente leitura)</option>
+                    <option value="admin">Admin da Organização</option>
                   </select>
                 </div>
                 <div id="newUserStationsWrap" class="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5 text-xs">
@@ -1096,6 +1275,148 @@
                 <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2 rounded-lg text-xs cursor-pointer">+ Criar Usuário</button>
               </form>
               <div id="adminUsersList" class="space-y-2 max-h-80 overflow-y-auto thin-scroll"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW: SUPERADMIN DA PLATAFORMA ==================== -->
+        <section id="view-superadmin" class="hidden space-y-5 no-print">
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 class="font-display text-base font-bold text-slate-900">Painel Global da Plataforma (Superadmin)</h2>
+              <p class="text-xs text-slate-500 mt-0.5">Gerencie organizações multi-tenant, limites de postos, suspensão manual, campanhas promocionais, parâmetros globais e auditoria de aceite legal.</p>
+            </div>
+            <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start shrink-0">
+              <button type="button" id="saTab-orgs" onclick="switchSuperadminTab('orgs')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer">
+                Contas / Organizações
+              </button>
+              <button type="button" id="saTab-campaigns" onclick="switchSuperadminTab('campaigns')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
+                Campanhas &amp; Cupons
+              </button>
+              <button type="button" id="saTab-settings" onclick="switchSuperadminTab('settings')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
+                Parâmetros &amp; Termos
+              </button>
+            </div>
+          </div>
+
+          <!-- Sub-aba 1: Organizações -->
+          <div id="saPanel-orgs" class="space-y-4">
+            <div id="saOrgsKpiGrid" class="grid grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-display text-sm font-bold text-slate-900">Organizações Cadastradas</h3>
+                <div class="flex items-center gap-2">
+                  <input id="saOrgSearch" type="text" oninput="renderSuperadminOrgs()" placeholder="Buscar organização ou cupom..."
+                    class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600 w-52" />
+                  <button type="button" onclick="carregarSuperadminDados()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer">Atualizar</button>
+                </div>
+              </div>
+              <div id="saOrgsList" class="space-y-2.5"></div>
+            </div>
+          </div>
+
+          <!-- Sub-aba 2: Campanhas & Cupons -->
+          <div id="saPanel-campaigns" class="hidden grid grid-cols-1 xl:grid-cols-12 gap-5">
+            <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <div>
+                <h3 class="font-display text-sm font-bold text-slate-900">Nova Campanha / Cupom Promocional</h3>
+                <p class="text-[11px] text-slate-500 mt-0.5">Aplicável no formulário de cadastro público para conceder dias extras de trial, desconto ou upgrade de limite de postos.</p>
+              </div>
+              <form onsubmit="event.preventDefault(); criarCampanhaSuperadmin();" class="space-y-3 text-xs">
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Código *</label>
+                    <input id="saCampCode" required minlength="2" maxlength="40" placeholder="Ex.: LANCAMENTO30" class="w-full uppercase border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Dias extras de trial</label>
+                    <input id="saCampExtraDays" type="number" min="0" max="365" value="16" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div class="col-span-2">
+                    <label class="block font-semibold text-slate-700 mb-1">Descrição</label>
+                    <input id="saCampDesc" maxlength="250" placeholder="Ex.: Campanha de lançamento +16 dias extras (30 dias total)" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Plano concedido (opc.)</label>
+                    <select id="saCampGrantPlan" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+                      <option value="">Manter trial padrão</option>
+                      <option value="posto_unico">Posto Único</option>
+                      <option value="rede">Rede</option>
+                      <option value="corporativo">Corporativo</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Limite postos (opc.)</label>
+                    <input id="saCampMaxStations" type="number" min="1" max="500" placeholder="Ex.: 5" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Desconto (%)</label>
+                    <input id="saCampDiscount" type="number" min="0" max="100" value="0" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Limite de usos (opc.)</label>
+                    <input id="saCampMaxUses" type="number" min="1" placeholder="Ilimitado" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div class="col-span-2">
+                    <label class="block font-semibold text-slate-700 mb-1">Validade até (opcional)</label>
+                    <input id="saCampValidUntil" type="date" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                </div>
+                <button type="submit" class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
+                  + Criar Campanha Promocional
+                </button>
+              </form>
+            </div>
+
+            <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <h3 class="font-display text-sm font-bold text-slate-900">Campanhas Cadastradas</h3>
+              <div id="saCampaignsList" class="space-y-2.5 max-h-[520px] overflow-y-auto thin-scroll"></div>
+            </div>
+          </div>
+
+          <!-- Sub-aba 3: Parâmetros Globais & Termos Legais -->
+          <div id="saPanel-settings" class="hidden grid grid-cols-1 xl:grid-cols-12 gap-5">
+            <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <div>
+                <h3 class="font-display text-sm font-bold text-slate-900">Parâmetros Globais do SaaS</h3>
+                <p class="text-[11px] text-slate-500 mt-0.5">Alterar a versão dos Termos de Uso exige novo aceite imediato de todos os usuários no próximo acesso.</p>
+              </div>
+              <form onsubmit="event.preventDefault(); salvarParametrosGlobais();" class="space-y-3 text-xs">
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Dias padrão de Trial</label>
+                    <input id="saSetTrialDays" type="number" min="1" max="365" required class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Máx. postos no Trial</label>
+                    <input id="saSetMaxStationsTrial" type="number" min="1" max="100" required class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Versão vigente dos Termos</label>
+                    <input id="saSetTermsVersion" required minlength="2" maxlength="40" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                  <div>
+                    <label class="block font-semibold text-slate-700 mb-1">E-mail de suporte</label>
+                    <input id="saSetSupportEmail" type="email" required maxlength="160" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+                  </div>
+                </div>
+                <label class="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                  <input id="saSetPublicSignup" type="checkbox" class="accent-teal-700" />
+                  <span class="text-xs font-semibold text-slate-800">Cadastro público self-service habilitado (<code>/api/signup</code>)</span>
+                </label>
+                <div id="saInfraStatusBox" class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-[11px] text-slate-600 space-y-1"></div>
+                <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
+                  Salvar Parâmetros Globais
+                </button>
+              </form>
+            </div>
+
+            <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <div>
+                <h3 class="font-display text-sm font-bold text-slate-900">Auditoria de Aceites do Marco Legal</h3>
+                <p class="text-[11px] text-slate-500 mt-0.5">Registros imutáveis de ciência com usuário, organização, versão do termo, data/hora UTC e IP.</p>
+              </div>
+              <div id="saLegalAcceptancesList" class="overflow-x-auto thin-scroll max-h-[460px]"></div>
             </div>
           </div>
         </section>
@@ -1163,9 +1484,56 @@
     </div>
   </div>
 
+  <!-- ================= SPLASH BLOQUEANTE: ACEITE DE MARCO LEGAL E TERMOS ================= -->
+  <div id="legalAcceptModal" class="hidden fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 z-[80] no-print">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+        <div>
+          <div class="text-[11px] font-bold uppercase tracking-wider text-amber-300">Aceite Obrigatório para Acesso Operacional</div>
+          <h3 id="legalModalTitle" class="font-display text-base sm:text-lg font-bold">Termos de Uso, Marco Legal Trabalhista e Responsabilidade Técnica</h3>
+        </div>
+        <span id="legalModalVersionBadge" class="px-2.5 py-1 rounded-full bg-white/15 text-teal-200 text-xs font-bold shrink-0">v2026.1</span>
+      </div>
+      <div id="legalModalSubtitle" class="px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 font-medium"></div>
+      <div id="legalModalBody" class="p-6 overflow-y-auto thin-scroll space-y-4 text-xs sm:text-sm text-slate-700 leading-relaxed"></div>
+      <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 space-y-3">
+        <label class="flex items-start gap-2.5 cursor-pointer">
+          <input id="legalModalCheckbox" type="checkbox" class="mt-0.5 accent-teal-700 shrink-0" />
+          <span id="legalModalCheckboxText" class="text-xs font-semibold text-slate-900 leading-snug"></span>
+        </label>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <button type="button" onclick="fazerLogout()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">
+            Sair da Conta
+          </button>
+          <button id="btnConfirmLegalAccept" type="button" onclick="confirmarAceiteTermosModal()" class="px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-teal-700 hover:bg-teal-800 text-white shadow-xs cursor-pointer">
+            Li e Aceito — Liberar Acesso
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= TELA BLOQUEANTE: CONTA SUSPENSA ================= -->
+  <div id="suspendedView" class="hidden fixed inset-0 bg-slate-950/90 flex items-center justify-center p-4 z-[85] no-print">
+    <div class="bg-white rounded-2xl shadow-2xl border border-red-200 w-full max-w-lg p-6 sm:p-8 space-y-4 text-center">
+      <div class="w-12 h-12 rounded-2xl bg-red-100 text-red-700 mx-auto flex items-center justify-center">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+      </div>
+      <h2 class="font-display text-xl font-bold text-slate-900">Acesso da Organização Suspenso</h2>
+      <p id="suspendedOrgName" class="text-sm font-semibold text-slate-700"></p>
+      <div id="suspendedReasonBox" class="rounded-xl bg-red-50 border border-red-200 p-4 text-xs sm:text-sm text-red-900 text-left"></div>
+      <p id="suspendedSupportText" class="text-xs text-slate-500"></p>
+      <div class="pt-2">
+        <button type="button" onclick="fazerLogout()" class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer">
+          Sair da Conta
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

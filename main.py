@@ -5,6 +5,7 @@ import hmac
 import io
 import ipaddress
 import json
+import os
 import re
 import secrets
 import socket
@@ -21,7 +22,23 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from database import get_app_secret, get_conn, hash_password, init_db, verify_password
+from database import (
+    DB_INTEGRITY_ERRORS,
+    DEFAULT_APP_SETTINGS,
+    get_app_secret,
+    get_conn,
+    get_db_backend,
+    hash_password,
+    init_db,
+    verify_password,
+)
+from legal import DEFAULT_TERMS_VERSION, get_legal_terms_document
+from mailer import (
+    get_email_provider_info,
+    send_password_reset_email,
+    send_schedule_published_email,
+    send_welcome_email,
+)
 from solver import (
     ABSENCE_LABELS,
     LEGAL_RULESET_VERSION,
@@ -58,9 +75,15 @@ def _today_local() -> date:
     return datetime.now(LOCAL_TZ).date()
 
 _login_failures: dict[str, list[float]] = {}
+_public_rate_hits: dict[str, list[float]] = {}
 MAX_LOGIN_ATTEMPTS = 5
 MAX_IP_ATTEMPTS = 15
 LOGIN_WINDOW_SEC = 300
+PUBLIC_ACTION_WINDOW_SEC = 600
+MAX_SIGNUPS_PER_IP = 10
+MAX_PASSWORD_RESETS_PER_IP = 10
+PASSWORD_RESET_TTL_MINUTES = 60
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _TRUSTED_PROXY_NETWORKS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("::1/128"),
@@ -125,6 +148,16 @@ def _record_failure(key: str):
     _login_failures[key] = recent
 
 
+def _check_public_rate_limit(bucket: str, ip: str, limit: int, message: str):
+    key = f"{bucket}:{ip}"
+    now = time.time()
+    recent = [t for t in _public_rate_hits.get(key, []) if now - t < PUBLIC_ACTION_WINDOW_SEC]
+    if len(recent) >= limit:
+        raise HTTPException(status_code=429, detail=message)
+    recent.append(now)
+    _public_rate_hits[key] = recent
+
+
 def _sign_token(payload: dict) -> str:
     raw = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8").rstrip("=")
     sig = hmac.new(get_app_secret(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -146,21 +179,124 @@ def _verify_token(token: str) -> Optional[dict]:
         return None
 
 
-def _get_user_station_ids(conn, user_id: int, legacy_station_id: Optional[int], role: str) -> list[int]:
-    if role == "admin":
+def _get_app_settings_raw(conn) -> dict[str, str]:
+    settings = dict(DEFAULT_APP_SETTINGS)
+    for r in conn.execute("SELECT key, value FROM app_settings").fetchall():
+        settings[r["key"]] = r["value"]
+    return settings
+
+
+def _get_parsed_app_settings(conn) -> dict:
+    raw = _get_app_settings_raw(conn)
+    try:
+        trial_days = max(1, min(365, int(raw.get("default_trial_days", "14"))))
+    except Exception:
+        trial_days = 14
+    try:
+        max_st = max(1, min(100, int(raw.get("default_max_stations_trial", "1"))))
+    except Exception:
+        max_st = 1
+    signup_enabled = str(raw.get("public_signup_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
+    active_terms = (raw.get("active_terms_version") or DEFAULT_TERMS_VERSION).strip() or DEFAULT_TERMS_VERSION
+    support_email = (raw.get("support_email") or "suporte@escalalegal.com.br").strip()
+    return {
+        "default_trial_days": trial_days,
+        "public_signup_enabled": signup_enabled,
+        "active_terms_version": active_terms,
+        "default_max_stations_trial": max_st,
+        "support_email": support_email,
+        "email_provider": get_email_provider_info(),
+        "db_backend": get_db_backend(),
+    }
+
+
+def _set_app_setting(conn, key: str, value: str, updated_by: str) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        "UPDATE app_settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = ?",
+        (value, now_iso, updated_by, key),
+    )
+    if cur.rowcount == 0:
+        conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)",
+            (key, value, now_iso, updated_by),
+        )
+
+
+def _format_org_summary(org_row) -> Optional[dict]:
+    if not org_row:
+        return None
+    d = dict(org_row)
+    trial_ends = d.get("trial_ends_at")
+    trial_days_remaining = None
+    trial_expired = False
+    if d.get("status") == "trial" and trial_ends:
+        try:
+            end_dt = datetime.fromisoformat(trial_ends.replace("Z", "+00:00"))
+            if end_dt.tzinfo is None:
+                end_dt = end_dt.replace(tzinfo=timezone.utc)
+            delta = (end_dt - datetime.now(timezone.utc)).total_seconds()
+            trial_days_remaining = max(0, int((delta + 86399) // 86400)) if delta > 0 else 0
+            trial_expired = delta <= 0
+        except Exception:
+            pass
+    return {
+        "id": d["id"],
+        "name": d["name"],
+        "plan": d["plan"],
+        "status": d["status"],
+        "trial_ends_at": trial_ends,
+        "trial_days_remaining": trial_days_remaining,
+        "trial_expired": trial_expired,
+        "max_stations": int(d.get("max_stations") or 1),
+        "promo_code": d.get("promo_code") or "",
+        "billing_customer_id": d.get("billing_customer_id") or "",
+        "created_at": d.get("created_at"),
+        "suspended_reason": d.get("suspended_reason") or "",
+        "suspended_at": d.get("suspended_at"),
+    }
+
+
+def _get_user_station_ids(conn, user_id: int, legacy_station_id: Optional[int], role: str, org_id: Optional[int] = None) -> list[int]:
+    if role in ("admin", "superadmin"):
         return []
-    rows = conn.execute(
-        "SELECT station_id FROM user_stations WHERE user_id = ? ORDER BY station_id",
-        (user_id,),
-    ).fetchall()
+    if org_id is not None:
+        rows = conn.execute(
+            """
+            SELECT us.station_id
+            FROM user_stations us
+            INNER JOIN stations s ON s.id = us.station_id
+            WHERE us.user_id = ? AND s.organization_id = ?
+            ORDER BY us.station_id
+            """,
+            (user_id, org_id),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT station_id FROM user_stations WHERE user_id = ? ORDER BY station_id",
+            (user_id,),
+        ).fetchall()
     ids = [int(r["station_id"]) for r in rows]
     if not ids and legacy_station_id is not None:
-        return [int(legacy_station_id)]
+        if org_id is None:
+            return [int(legacy_station_id)]
+        st = conn.execute(
+            "SELECT id FROM stations WHERE id = ? AND organization_id = ?",
+            (legacy_station_id, org_id),
+        ).fetchone()
+        if st:
+            return [int(legacy_station_id)]
     return ids
 
 
-def _resolve_requested_station_ids(conn, role: str, station_id: Optional[int], station_ids: Optional[list[int]]) -> list[int]:
-    if role == "admin":
+def _resolve_requested_station_ids(
+    conn,
+    role: str,
+    station_id: Optional[int],
+    station_ids: Optional[list[int]],
+    organization_id: int,
+) -> list[int]:
+    if role in ("admin", "superadmin"):
         return []
     raw: list[int] = []
     if station_ids is not None:
@@ -172,12 +308,49 @@ def _resolve_requested_station_ids(conn, role: str, station_id: Optional[int], s
         placeholders = ",".join("?" for _ in dedup)
         existing = {
             int(r["id"])
-            for r in conn.execute(f"SELECT id FROM stations WHERE id IN ({placeholders})", dedup).fetchall()
+            for r in conn.execute(
+                f"SELECT id FROM stations WHERE organization_id = ? AND id IN ({placeholders})",
+                [organization_id, *dedup],
+            ).fetchall()
         }
         missing = [sid for sid in dedup if sid not in existing]
         if missing:
-            raise HTTPException(status_code=400, detail=f"Posto(s) não encontrado(s): {missing}.")
+            raise HTTPException(status_code=400, detail=f"Posto(s) não encontrado(s) nesta organização: {missing}.")
     return dedup
+
+
+def _build_user_context(conn, user_row) -> dict:
+    u_dict = dict(user_row)
+    u_dict["must_change_password"] = bool(u_dict["must_change_password"])
+    u_dict["email"] = u_dict.get("email") or ""
+    org_id = u_dict.get("organization_id")
+    org_row = (
+        conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if org_id is not None
+        else None
+    )
+    settings = _get_parsed_app_settings(conn)
+    active_terms = settings["active_terms_version"]
+
+    active_acc = conn.execute(
+        "SELECT terms_version, accepted_at FROM legal_acceptances WHERE user_id = ? AND terms_version = ? ORDER BY id DESC LIMIT 1",
+        (u_dict["id"], active_terms),
+    ).fetchone()
+    latest_acc = active_acc or conn.execute(
+        "SELECT terms_version, accepted_at FROM legal_acceptances WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        (u_dict["id"],),
+    ).fetchone()
+
+    u_dict["station_ids"] = _get_user_station_ids(conn, u_dict["id"], u_dict["station_id"], u_dict["role"], org_id)
+    u_dict["organization"] = _format_org_summary(org_row)
+    u_dict["is_superadmin"] = u_dict["role"] == "superadmin"
+    u_dict["is_org_admin"] = u_dict["role"] in ("admin", "superadmin")
+    u_dict["active_terms_version"] = active_terms
+    u_dict["accepted_terms_version"] = latest_acc["terms_version"] if latest_acc else None
+    u_dict["accepted_terms_at"] = latest_acc["accepted_at"] if latest_acc else None
+    u_dict["legal_acceptance_required"] = (u_dict["role"] != "superadmin") and (active_acc is None)
+    u_dict["support_email"] = settings["support_email"]
+    return u_dict
 
 
 def get_current_user(request: Request) -> dict:
@@ -189,33 +362,79 @@ def get_current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Sessão expirada.")
     with get_conn() as conn:
         user = conn.execute(
-            "SELECT id, username, role, station_id, must_change_password FROM users WHERE id = ?",
+            "SELECT id, username, email, role, organization_id, station_id, must_change_password FROM users WHERE id = ?",
             (data["uid"],),
         ).fetchone()
         if not user:
             raise HTTPException(status_code=401, detail="Usuário não encontrado.")
-        u_dict = dict(user)
-        u_dict["must_change_password"] = bool(u_dict["must_change_password"])
-        u_dict["station_ids"] = _get_user_station_ids(conn, u_dict["id"], u_dict["station_id"], u_dict["role"])
-    return u_dict
+        return _build_user_context(conn, user)
+
+
+def _assert_org_not_suspended(user: dict) -> None:
+    if user.get("role") == "superadmin":
+        return
+    org = user.get("organization") or {}
+    if org.get("status") == "suspended":
+        reason = (org.get("suspended_reason") or "").strip()
+        detail = f"Conta suspensa: {reason}" if reason else "Conta suspensa pela administração da plataforma."
+        support = user.get("support_email") or "suporte@escalalegal.com.br"
+        raise HTTPException(
+            status_code=403,
+            detail=f"{detail} Entre em contato com {support} para regularização.",
+        )
+
+
+def _assert_legal_accepted(user: dict) -> None:
+    if user.get("role") == "superadmin":
+        return
+    if user.get("legal_acceptance_required"):
+        ver = user.get("active_terms_version") or DEFAULT_TERMS_VERSION
+        raise HTTPException(
+            status_code=428,
+            detail=(
+                f"Aceite obrigatório dos Termos de Uso e Marco Legal (versão {ver}) pendente. "
+                "Aceite os termos vigentes para liberar o acesso operacional."
+            ),
+        )
+
+
+def get_operational_user(user: dict = Depends(get_current_user)) -> dict:
+    _assert_org_not_suspended(user)
+    _assert_legal_accepted(user)
+    return user
 
 
 def require_admin(user: dict = Depends(get_current_user)) -> dict:
-    if user["role"] != "admin":
+    _assert_org_not_suspended(user)
+    if user["role"] not in ("admin", "superadmin"):
         raise HTTPException(status_code=403, detail="Acesso restrito ao administrador.")
+    _assert_legal_accepted(user)
+    return user
+
+
+def require_superadmin(user: dict = Depends(get_current_user)) -> dict:
+    if user["role"] != "superadmin":
+        raise HTTPException(status_code=403, detail="Acesso restrito ao superadmin da plataforma.")
     return user
 
 
 def check_station_access(user: dict, station_id: int, write: bool = False):
-    if user["role"] == "admin":
-        return
-    allowed_ids = user.get("station_ids")
-    if allowed_ids is None:
-        allowed_ids = [user["station_id"]] if user.get("station_id") is not None else []
-    if station_id not in allowed_ids:
+    _assert_org_not_suspended(user)
+    with get_conn() as conn:
+        st = conn.execute("SELECT id, organization_id FROM stations WHERE id = ?", (station_id,)).fetchone()
+    if not st:
+        raise HTTPException(status_code=404, detail="Posto não encontrado.")
+    if st["organization_id"] != user.get("organization_id"):
         raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
-    if write and user["role"] == "usuario":
-        raise HTTPException(status_code=403, detail="Usuário comum possui acesso apenas de leitura.")
+    if user["role"] not in ("admin", "superadmin"):
+        allowed_ids = user.get("station_ids")
+        if allowed_ids is None:
+            allowed_ids = [user["station_id"]] if user.get("station_id") is not None else []
+        if station_id not in allowed_ids:
+            raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
+        if write and user["role"] == "usuario":
+            raise HTTPException(status_code=403, detail="Usuário comum possui acesso apenas de leitura.")
+    _assert_legal_accepted(user)
 
 
 class HolidayPayload(BaseModel):
@@ -360,11 +579,88 @@ class StationHolidaysPayload(BaseModel):
 
 
 class UserCreatePayload(BaseModel):
-    username: str = Field(..., min_length=3)
-    password: str = Field(..., min_length=6)
+    username: str = Field(..., min_length=3, max_length=60)
+    email: str = Field("", max_length=160)
+    password: str = Field(..., min_length=6, max_length=128)
     role: str = Field(..., pattern="^(admin|gerente|usuario)$")
     station_id: Optional[int] = None
     station_ids: Optional[list[int]] = None
+
+
+class SignupPayload(BaseModel):
+    organization_name: str = Field(..., min_length=2, max_length=120)
+    station_name: str = Field(..., min_length=2, max_length=120)
+    station_code: str = Field("", max_length=20)
+    username: str = Field(..., min_length=3, max_length=60)
+    email: str = Field(..., min_length=5, max_length=160)
+    password: str = Field(..., min_length=6, max_length=128)
+    promo_code: str = Field("", max_length=40)
+    accepted_terms: bool = False
+    terms_version: Optional[str] = None
+
+
+class LegalAcceptPayload(BaseModel):
+    accepted: bool = True
+    terms_version: Optional[str] = None
+
+
+class ForgotPasswordPayload(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=160)
+
+
+class ResetPasswordPayload(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class SuperadminSettingsPayload(BaseModel):
+    default_trial_days: Optional[int] = Field(None, ge=1, le=365)
+    public_signup_enabled: Optional[bool] = None
+    active_terms_version: Optional[str] = Field(None, min_length=2, max_length=40)
+    default_max_stations_trial: Optional[int] = Field(None, ge=1, le=100)
+    support_email: Optional[str] = Field(None, max_length=160)
+
+
+class PromoCampaignCreatePayload(BaseModel):
+    code: str = Field(..., min_length=2, max_length=40)
+    description: str = Field("", max_length=250)
+    extra_trial_days: int = Field(0, ge=0, le=365)
+    grant_plan: str = Field("", max_length=40)
+    grant_max_stations: Optional[int] = Field(None, ge=1, le=500)
+    discount_percent: int = Field(0, ge=0, le=100)
+    max_uses: Optional[int] = Field(None, ge=1, le=1000000)
+    valid_until: Optional[str] = None
+    active: bool = True
+
+
+class PromoCampaignUpdatePayload(BaseModel):
+    description: Optional[str] = Field(None, max_length=250)
+    extra_trial_days: Optional[int] = Field(None, ge=0, le=365)
+    grant_plan: Optional[str] = Field(None, max_length=40)
+    grant_max_stations: Optional[int] = Field(None, ge=1, le=500)
+    discount_percent: Optional[int] = Field(None, ge=0, le=100)
+    max_uses: Optional[int] = Field(None, ge=1, le=1000000)
+    valid_until: Optional[str] = None
+    active: Optional[bool] = None
+
+
+class SuperadminOrgUpdatePayload(BaseModel):
+    name: Optional[str] = Field(None, min_length=2, max_length=120)
+    plan: Optional[str] = Field(None, min_length=2, max_length=40)
+    status: Optional[str] = Field(None, pattern="^(trial|active|past_due|suspended)$")
+    max_stations: Optional[int] = Field(None, ge=1, le=10000)
+    trial_ends_at: Optional[str] = None
+    extend_trial_days: Optional[int] = Field(None, ge=1, le=365)
+    billing_customer_id: Optional[str] = Field(None, max_length=120)
+
+
+class SuspendOrgPayload(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=400)
+
+
+class ReactivateOrgPayload(BaseModel):
+    status: Optional[str] = Field(None, pattern="^(trial|active)$")
+    extend_trial_days: Optional[int] = Field(None, ge=1, le=365)
 
 
 class UserStationsUpdatePayload(BaseModel):
@@ -451,6 +747,61 @@ def index():
     return FileResponse("static/index.html")
 
 
+def _normalize_email(raw: str, required: bool = False) -> str:
+    em = (raw or "").strip().lower()
+    if not em:
+        if required:
+            raise HTTPException(status_code=400, detail="Informe um e-mail válido.")
+        return ""
+    if not _EMAIL_RE.match(em):
+        raise HTTPException(status_code=400, detail=f"E-mail inválido: '{raw}'.")
+    return em
+
+
+def _is_campaign_expired(valid_until: Optional[str]) -> bool:
+    if not valid_until:
+        return False
+    raw = str(valid_until).strip()
+    if not raw:
+        return False
+    try:
+        if len(raw) == 10:
+            end_dt = datetime.fromisoformat(f"{raw}T23:59:59+00:00")
+        else:
+            end_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if end_dt.tzinfo is None:
+                end_dt = end_dt.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) > end_dt
+    except Exception:
+        return False
+
+
+def _validate_promo_campaign(conn, raw_code: str) -> dict:
+    code = (raw_code or "").strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="Informe um código promocional.")
+    row = conn.execute("SELECT * FROM promo_campaigns WHERE UPPER(code) = ?", (code,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=400, detail=f"Cupom promocional '{code}' não encontrado.")
+    if not bool(row["active"]):
+        raise HTTPException(status_code=400, detail=f"Cupom promocional '{code}' está inativo.")
+    if _is_campaign_expired(row["valid_until"]):
+        raise HTTPException(status_code=400, detail=f"Cupom promocional '{code}' está expirado.")
+    if row["max_uses"] is not None and int(row["uses_count"] or 0) >= int(row["max_uses"]):
+        raise HTTPException(status_code=400, detail=f"Cupom promocional '{code}' atingiu o limite máximo de usos.")
+    return dict(row)
+
+
+def _hash_reset_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _set_session_cookie(request: Request, response: Response, user_id: int) -> None:
+    token = _sign_token({"uid": user_id, "exp": time.time() + 86400 * 7})
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", secure=is_https, max_age=86400 * 7)
+
+
 @app.post("/api/login")
 def login(payload: LoginPayload, request: Request, response: Response):
     ip = _get_client_ip(request)
@@ -462,25 +813,22 @@ def login(payload: LoginPayload, request: Request, response: Response):
 
     with get_conn() as conn:
         user = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
-    if not user or not verify_password(payload.password, user["password_hash"]):
-        _record_failure(ip_key)
-        _record_failure(user_key)
-        raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
+        if not user and "@" in uname:
+            user = conn.execute(
+                "SELECT * FROM users WHERE LOWER(email) = ? AND email != ''",
+                (uname.lower(),),
+            ).fetchone()
+        if not user or not verify_password(payload.password, user["password_hash"]):
+            _record_failure(ip_key)
+            _record_failure(user_key)
+            raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
 
+        ctx = _build_user_context(conn, user)
+
+    _assert_org_not_suspended(ctx)
     _login_failures.pop(user_key, None)
-    with get_conn() as conn:
-        station_ids = _get_user_station_ids(conn, user["id"], user["station_id"], user["role"])
-    token = _sign_token({"uid": user["id"], "exp": time.time() + 86400 * 7})
-    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", secure=is_https, max_age=86400 * 7)
-    return {
-        "id": user["id"],
-        "username": user["username"],
-        "role": user["role"],
-        "station_id": user["station_id"],
-        "station_ids": station_ids,
-        "must_change_password": bool(user["must_change_password"]),
-    }
+    _set_session_cookie(request, response, user["id"])
+    return ctx
 
 
 @app.post("/api/logout")
@@ -505,6 +853,346 @@ def change_password(payload: ChangePasswordPayload, user: dict = Depends(get_cur
             (hash_password(payload.new_password), user["id"]),
         )
     return {"ok": True}
+
+
+@app.get("/api/public/signup-config")
+def get_public_signup_config():
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+    return {
+        "public_signup_enabled": settings["public_signup_enabled"],
+        "default_trial_days": settings["default_trial_days"],
+        "default_max_stations_trial": settings["default_max_stations_trial"],
+        "active_terms_version": settings["active_terms_version"],
+        "support_email": settings["support_email"],
+        "legal_terms": get_legal_terms_document(settings["active_terms_version"]),
+    }
+
+
+@app.get("/api/public/promo/{code}")
+def preview_promo_code(code: str):
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+        camp = _validate_promo_campaign(conn, code)
+    extra_days = int(camp.get("extra_trial_days") or 0)
+    total_days = settings["default_trial_days"] + extra_days
+    return {
+        "valid": True,
+        "code": camp["code"],
+        "description": camp.get("description") or "",
+        "extra_trial_days": extra_days,
+        "total_trial_days": total_days,
+        "discount_percent": int(camp.get("discount_percent") or 0),
+        "grant_plan": camp.get("grant_plan") or "",
+        "grant_max_stations": camp.get("grant_max_stations"),
+    }
+
+
+@app.post("/api/signup")
+def public_signup(payload: SignupPayload, request: Request, response: Response):
+    ip = _get_client_ip(request)
+    _check_public_rate_limit(
+        "signup",
+        ip,
+        MAX_SIGNUPS_PER_IP,
+        "Muitas tentativas de cadastro a partir deste IP. Aguarde alguns minutos.",
+    )
+    if not payload.accepted_terms:
+        raise HTTPException(
+            status_code=400,
+            detail="É obrigatório ler e aceitar o Marco Legal e os Termos de Uso para criar sua conta.",
+        )
+
+    org_name = payload.organization_name.strip()
+    station_name = payload.station_name.strip()
+    station_code = payload.station_code.strip()
+    username = payload.username.strip()
+    email = _normalize_email(payload.email, required=True)
+    promo_raw = payload.promo_code.strip().upper()
+    if len(username) < 3 or " " in username:
+        raise HTTPException(status_code=400, detail="Informe um nome de usuário válido (mínimo 3 caracteres, sem espaços).")
+
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    user_agent = (request.headers.get("user-agent") or "")[:300]
+
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+        if not settings["public_signup_enabled"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Cadastro público temporariamente desabilitado. Entre em contato com o suporte.",
+            )
+
+        active_terms = settings["active_terms_version"]
+        if payload.terms_version and payload.terms_version.strip() != active_terms:
+            raise HTTPException(
+                status_code=409,
+                detail=f"A versão dos Termos de Uso foi atualizada para {active_terms}. Recarregue e confirme o aceite vigente.",
+            )
+
+        dup_user = conn.execute(
+            "SELECT id FROM users WHERE LOWER(username) = ? OR (email != '' AND LOWER(email) = ?)",
+            (username.lower(), email),
+        ).fetchone()
+        if dup_user:
+            raise HTTPException(status_code=400, detail="Nome de usuário ou e-mail já está em uso.")
+
+        promo_applied = None
+        extra_days = 0
+        grant_plan = ""
+        grant_max_stations = None
+        if promo_raw:
+            camp = _validate_promo_campaign(conn, promo_raw)
+            extra_days = int(camp.get("extra_trial_days") or 0)
+            grant_plan = (camp.get("grant_plan") or "").strip()
+            grant_max_stations = camp.get("grant_max_stations")
+            promo_applied = {
+                "id": camp["id"],
+                "code": camp["code"],
+                "description": camp.get("description") or "",
+                "extra_trial_days": extra_days,
+                "discount_percent": int(camp.get("discount_percent") or 0),
+                "grant_plan": grant_plan,
+                "grant_max_stations": grant_max_stations,
+            }
+
+        total_trial_days = settings["default_trial_days"] + extra_days
+        trial_ends_at = (now_dt + timedelta(days=total_trial_days)).isoformat()
+        plan = grant_plan or "trial"
+        max_stations = max(settings["default_max_stations_trial"], int(grant_max_stations or 0))
+
+        cur_org = conn.execute(
+            """
+            INSERT INTO organizations (name, plan, status, trial_ends_at, max_stations, promo_code, billing_customer_id, created_at, suspended_reason, suspended_at)
+            VALUES (?, ?, 'trial', ?, ?, ?, '', ?, '', NULL)
+            """,
+            (org_name, plan, trial_ends_at, max_stations, promo_applied["code"] if promo_applied else "", now_iso),
+        )
+        org_id = cur_org.lastrowid
+
+        try:
+            cur_st = conn.execute(
+                """
+                INSERT INTO stations (organization_id, name, code, holidays_json, default_start_date, default_num_days, billing_status, created_at)
+                VALUES (?, ?, ?, '[]', '2026-12-21', 35, 'trial', ?)
+                """,
+                (org_id, station_name, station_code, now_iso),
+            )
+        except DB_INTEGRITY_ERRORS:
+            # Compatibilidade com bancos SQLite legados que ainda tenham UNIQUE global em stations.name
+            fallback_name = f"{station_name} ({org_name})"
+            cur_st = conn.execute(
+                """
+                INSERT INTO stations (organization_id, name, code, holidays_json, default_start_date, default_num_days, billing_status, created_at)
+                VALUES (?, ?, ?, '[]', '2026-12-21', 35, 'trial', ?)
+                """,
+                (org_id, fallback_name, station_code, now_iso),
+            )
+            station_name = fallback_name
+        st_id = cur_st.lastrowid
+
+        conn.executemany(
+            "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (st_id, "Manhã", "05:00", "13:00", 60, 2),
+                (st_id, "Tarde", "13:00", "22:00", 60, 2),
+            ],
+        )
+
+        cur_u = conn.execute(
+            """
+            INSERT INTO users (username, email, password_hash, role, organization_id, station_id, must_change_password, created_at)
+            VALUES (?, ?, ?, 'admin', ?, NULL, 0, ?)
+            """,
+            (username, email, hash_password(payload.password), org_id, now_iso),
+        )
+        user_id = cur_u.lastrowid
+
+        conn.execute(
+            """
+            INSERT INTO legal_acceptances (user_id, organization_id, terms_version, accepted_at, ip_address, user_agent)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, org_id, active_terms, now_iso, ip, user_agent),
+        )
+
+        if promo_applied:
+            conn.execute(
+                "UPDATE promo_campaigns SET uses_count = uses_count + 1 WHERE id = ?",
+                (promo_applied["id"],),
+            )
+
+        user_row = conn.execute(
+            "SELECT id, username, email, role, organization_id, station_id, must_change_password FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        ctx = _build_user_context(conn, user_row)
+
+    _set_session_cookie(request, response, user_id)
+    email_result = send_welcome_email(
+        to_email=email,
+        username=username,
+        org_name=org_name,
+        trial_days=total_trial_days,
+        promo_code=promo_applied["code"] if promo_applied else "",
+    )
+    return {
+        "ok": True,
+        "user": ctx,
+        "organization": ctx["organization"],
+        "station": {"id": st_id, "name": station_name, "code": station_code},
+        "trial_days": total_trial_days,
+        "promo_applied": promo_applied,
+        "terms_version": active_terms,
+        "email_dispatch": email_result,
+    }
+
+
+@app.get("/api/legal/terms")
+def get_legal_terms():
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+    return get_legal_terms_document(settings["active_terms_version"])
+
+
+@app.get("/api/legal/status")
+def get_legal_status(user: dict = Depends(get_current_user)):
+    return {
+        "active_terms_version": user["active_terms_version"],
+        "accepted_terms_version": user["accepted_terms_version"],
+        "accepted_terms_at": user["accepted_terms_at"],
+        "legal_acceptance_required": user["legal_acceptance_required"],
+    }
+
+
+@app.post("/api/legal/accept")
+def accept_legal_terms(payload: LegalAcceptPayload, request: Request, user: dict = Depends(get_current_user)):
+    if not payload.accepted:
+        raise HTTPException(
+            status_code=400,
+            detail="É obrigatório confirmar o aceite integral dos Termos de Uso e Marco Legal.",
+        )
+    ip = _get_client_ip(request)
+    user_agent = (request.headers.get("user-agent") or "")[:300]
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+        active_ver = settings["active_terms_version"]
+        if payload.terms_version and payload.terms_version.strip() != active_ver:
+            raise HTTPException(
+                status_code=409,
+                detail=f"A versão vigente dos termos é {active_ver}. Recarregue o documento antes de aceitar.",
+            )
+        conn.execute(
+            """
+            INSERT INTO legal_acceptances (user_id, organization_id, terms_version, accepted_at, ip_address, user_agent)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user["id"], user["organization_id"], active_ver, now_iso, ip, user_agent),
+        )
+    return {
+        "ok": True,
+        "terms_version": active_ver,
+        "accepted_at": now_iso,
+        "ip_address": ip,
+    }
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(payload: ForgotPasswordPayload, request: Request):
+    ip = _get_client_ip(request)
+    _check_public_rate_limit(
+        "forgot_pw",
+        ip,
+        MAX_PASSWORD_RESETS_PER_IP,
+        "Muitas solicitações de recuperação de senha. Aguarde alguns minutos.",
+    )
+    ident = payload.identifier.strip()
+    generic_msg = (
+        "Se existir uma conta correspondente com e-mail cadastrado, enviaremos as instruções de recuperação de senha."
+    )
+    with get_conn() as conn:
+        user = conn.execute(
+            "SELECT id, username, email, organization_id FROM users WHERE LOWER(email) = ? AND email != ''",
+            (ident.lower(),),
+        ).fetchone()
+        if not user:
+            user = conn.execute(
+                "SELECT id, username, email, organization_id FROM users WHERE username = ?",
+                (ident,),
+            ).fetchone()
+        if not user or not (user["email"] or "").strip():
+            return {"ok": True, "message": generic_msg}
+
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)).isoformat()
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = _hash_reset_token(raw_token)
+
+        conn.execute(
+            "UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+            (now_iso, user["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, used_at, created_at, request_ip)
+            VALUES (?, ?, ?, NULL, ?, ?)
+            """,
+            (user["id"], token_hash, expires_iso, now_iso, ip),
+        )
+
+    base_url = (os.environ.get("APP_BASE_URL") or str(request.base_url)).rstrip("/")
+    reset_url = f"{base_url}/#reset-token={raw_token}"
+    send_password_reset_email(
+        to_email=user["email"],
+        username=user["username"],
+        reset_url=reset_url,
+        token=raw_token,
+        expires_minutes=PASSWORD_RESET_TTL_MINUTES,
+    )
+    return {"ok": True, "message": generic_msg}
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(payload: ResetPasswordPayload):
+    token_hash = _hash_reset_token(payload.token.strip())
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM password_reset_tokens WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()
+        if not row or row["used_at"] is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="Token de recuperação inválido ou já utilizado. Solicite um novo link.",
+            )
+        try:
+            exp_dt = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            exp_dt = now_dt - timedelta(seconds=1)
+        if now_dt > exp_dt:
+            raise HTTPException(
+                status_code=400,
+                detail="Token de recuperação expirado. Solicite um novo link.",
+            )
+
+        conn.execute(
+            "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
+            (hash_password(payload.new_password), row["user_id"]),
+        )
+        conn.execute(
+            "UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+            (now_iso, row["user_id"]),
+        )
+    return {"ok": True, "message": "Senha redefinida com sucesso. Faça login com sua nova senha."}
 
 
 def _is_valid_cpf_digits(digits: str) -> bool:
@@ -713,9 +1401,10 @@ def _row_get(row, key: str, default=None):
 
 
 @app.get("/api/stations")
-def list_stations(user: dict = Depends(get_current_user)):
+def list_stations(user: dict = Depends(get_operational_user)):
+    org_id = user["organization_id"]
     query = """
-        SELECT s.id, s.name, s.code, s.created_at,
+        SELECT s.id, s.organization_id, s.name, s.code, s.created_at,
                s.billing_status,
                s.integration_auto_send,
                CASE WHEN s.integration_webhook_url != '' THEN 1 ELSE 0 END AS has_webhook,
@@ -723,60 +1412,99 @@ def list_stations(user: dict = Depends(get_current_user)):
                (SELECT COUNT(*) FROM employees e WHERE e.station_id = s.id) AS emp_count,
                (SELECT COUNT(*) FROM schedules sc WHERE sc.station_id = s.id) AS schedule_count
         FROM stations s
+        WHERE s.organization_id = ?
     """
     with get_conn() as conn:
         allowed_ids = user.get("station_ids") or []
-        if user["role"] == "admin":
-            rows = conn.execute(query + " ORDER BY s.id").fetchall()
+        if user["role"] in ("admin", "superadmin"):
+            rows = conn.execute(query + " ORDER BY s.id", (org_id,)).fetchall()
         elif not allowed_ids:
             rows = []
         else:
             placeholders = ",".join("?" for _ in allowed_ids)
-            rows = conn.execute(query + f" WHERE s.id IN ({placeholders}) ORDER BY s.id", allowed_ids).fetchall()
+            rows = conn.execute(
+                query + f" AND s.id IN ({placeholders}) ORDER BY s.id",
+                [org_id, *allowed_ids],
+            ).fetchall()
     return [dict(r) for r in rows]
 
 
 @app.post("/api/stations")
 def create_station(payload: StationPayload, user: dict = Depends(require_admin)):
+    org_id = user["organization_id"]
+    name_clean = payload.name.strip()
+    code_clean = payload.code.strip()
     with get_conn() as conn:
+        org = conn.execute("SELECT max_stations FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        max_stations = int(org["max_stations"]) if org else 1
+        current_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM stations WHERE organization_id = ?",
+            (org_id,),
+        ).fetchone()["c"]
+        if user["role"] != "superadmin" and current_count >= max_stations:
+            raise HTTPException(
+                status_code=402,
+                detail=(
+                    f"Limite do plano atingido: sua organização permite até {max_stations} posto(s). "
+                    "Faça upgrade de plano ou solicite ampliação do limite."
+                ),
+            )
+        dup = conn.execute(
+            "SELECT id FROM stations WHERE organization_id = ? AND LOWER(name) = ?",
+            (org_id, name_clean.lower()),
+        ).fetchone()
+        if dup:
+            raise HTTPException(status_code=400, detail="Já existe um posto com esse nome nesta organização.")
         try:
             cur = conn.execute(
-                "INSERT INTO stations (name, code, holidays_json, default_start_date, default_num_days, created_at) VALUES (?, ?, '[]', '2026-12-21', 35, ?)",
-                (payload.name.strip(), payload.code.strip(), datetime.now(timezone.utc).isoformat()),
+                "INSERT INTO stations (organization_id, name, code, holidays_json, default_start_date, default_num_days, created_at) VALUES (?, ?, ?, '[]', '2026-12-21', 35, ?)",
+                (org_id, name_clean, code_clean, datetime.now(timezone.utc).isoformat()),
             )
             st_id = cur.lastrowid
             conn.executemany(
                 "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff) VALUES (?, ?, ?, ?, ?, ?)",
                 [(st_id, "Manhã", "05:00", "13:00", 60, 2), (st_id, "Tarde", "13:00", "22:00", 60, 2)],
             )
-        except Exception:
+        except DB_INTEGRITY_ERRORS:
             raise HTTPException(status_code=400, detail="Já existe um posto com esse nome.")
-    return {"id": st_id, "name": payload.name.strip(), "code": payload.code.strip()}
+    return {"id": st_id, "organization_id": org_id, "name": name_clean, "code": code_clean}
 
 
 @app.put("/api/stations/{station_id}")
 def update_station(station_id: int, payload: StationPayload, user: dict = Depends(require_admin)):
+    check_station_access(user, station_id, write=True)
+    org_id = user["organization_id"]
+    name_clean = payload.name.strip()
+    code_clean = payload.code.strip()
     with get_conn() as conn:
-        row = conn.execute("SELECT id FROM stations WHERE id = ?", (station_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Posto não encontrado.")
+        dup = conn.execute(
+            "SELECT id FROM stations WHERE organization_id = ? AND LOWER(name) = ? AND id != ?",
+            (org_id, name_clean.lower(), station_id),
+        ).fetchone()
+        if dup:
+            raise HTTPException(status_code=400, detail="Já existe outro posto com esse nome.")
         try:
             conn.execute(
-                "UPDATE stations SET name = ?, code = ? WHERE id = ?",
-                (payload.name.strip(), payload.code.strip(), station_id),
+                "UPDATE stations SET name = ?, code = ? WHERE id = ? AND organization_id = ?",
+                (name_clean, code_clean, station_id, org_id),
             )
-        except Exception:
+        except DB_INTEGRITY_ERRORS:
             raise HTTPException(status_code=400, detail="Já existe outro posto com esse nome.")
     return {"ok": True}
 
 
 @app.delete("/api/stations/{station_id}")
 def delete_station(station_id: int, user: dict = Depends(require_admin)):
+    check_station_access(user, station_id, write=True)
+    org_id = user["organization_id"]
     with get_conn() as conn:
-        count = conn.execute("SELECT COUNT(*) AS c FROM stations").fetchone()["c"]
+        count = conn.execute(
+            "SELECT COUNT(*) AS c FROM stations WHERE organization_id = ?",
+            (org_id,),
+        ).fetchone()["c"]
         if count <= 1:
             raise HTTPException(status_code=400, detail="Não é possível excluir o único posto cadastrado.")
-        conn.execute("DELETE FROM stations WHERE id = ?", (station_id,))
+        conn.execute("DELETE FROM stations WHERE id = ? AND organization_id = ?", (station_id, org_id))
     return {"ok": True}
 
 
@@ -1566,12 +2294,23 @@ def _dispatch_publication_integrations(st_row, refreshed, domain_shifts, domain_
     if webhook_url:
         export_payload = _build_export_json_payload(refreshed, st_row, domain_shifts, domain_emps)
         webhook_result = _dispatch_webhook(webhook_url, st_row["integration_webhook_secret"] or "", event, export_payload)
+    email_result = None
+    if emails:
+        email_result = send_schedule_published_email(
+            to_emails=emails,
+            station_name=st_row["name"],
+            start_date=refreshed["start_date"],
+            end_date=_schedule_end_iso(refreshed),
+            legal_hash=refreshed["legal_hash"] or "",
+            event=event,
+        )
     return {
         "eligible": True,
         "billing_status": "active",
         "webhook_configured": bool(webhook_url),
         "webhook_result": webhook_result,
         "auto_email_targets": emails,
+        "email_result": email_result,
     }
 
 
@@ -2029,6 +2768,20 @@ def get_current_crew(request: Request) -> dict:
         ).fetchone()
         if not acc:
             raise HTTPException(status_code=401, detail="Link de acesso expirado ou revogado. Peça um novo link ao seu gerente.")
+        org = conn.execute(
+            """
+            SELECT o.status, o.suspended_reason
+            FROM stations s
+            INNER JOIN organizations o ON o.id = s.organization_id
+            WHERE s.id = ?
+            """,
+            (acc["station_id"],),
+        ).fetchone()
+        if org and org["status"] == "suspended":
+            raise HTTPException(
+                status_code=403,
+                detail="Acesso temporariamente suspenso para esta organização. Contate o gerente do posto.",
+            )
         emp = conn.execute(
             "SELECT ext_id, name, gender, fixed_shift, cpf FROM employees WHERE station_id = ? AND ext_id = ?",
             (acc["station_id"], acc["employee_ext_id"]),
@@ -2565,15 +3318,16 @@ def export_schedule_rep_csv(
 
 @app.get("/api/stations/{station_id}/integrations")
 def get_station_integrations(station_id: int, user: dict = Depends(require_admin)):
+    check_station_access(user, station_id, write=False)
     with get_conn() as conn:
         st_row = conn.execute(
             """
             SELECT id, name, code, billing_status, integration_webhook_url,
                    integration_webhook_secret, integration_api_token,
                    integration_emails_json, integration_auto_send
-            FROM stations WHERE id = ?
+            FROM stations WHERE id = ? AND organization_id = ?
             """,
-            (station_id,),
+            (station_id, user["organization_id"]),
         ).fetchone()
         if not st_row:
             raise HTTPException(status_code=404, detail="Posto não encontrado.")
@@ -2606,16 +3360,24 @@ def update_station_integrations(
     payload: StationIntegrationsPayload,
     user: dict = Depends(require_admin),
 ):
+    check_station_access(user, station_id, write=True)
     webhook_url = _validate_webhook_url(payload.webhook_url)
     cleaned_emails: list[str] = []
     for raw_em in payload.emails:
         em = raw_em.strip().lower()
         if not em:
             continue
-        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", em):
+        if not _EMAIL_RE.match(em):
             raise HTTPException(status_code=400, detail=f"E-mail inválido para integração: '{raw_em}'.")
         if em not in cleaned_emails:
             cleaned_emails.append(em)
+
+    org_status = (user.get("organization") or {}).get("status") or "trial"
+    if user["role"] != "superadmin" and payload.billing_status == "active" and org_status != "active":
+        raise HTTPException(
+            status_code=402,
+            detail="Ativação de integrações pagas requer assinatura ativa da organização.",
+        )
 
     if payload.auto_send and payload.billing_status != "active":
         raise HTTPException(
@@ -2630,8 +3392,8 @@ def update_station_integrations(
 
     with get_conn() as conn:
         st_row = conn.execute(
-            "SELECT id, integration_webhook_secret, integration_api_token FROM stations WHERE id = ?",
-            (station_id,),
+            "SELECT id, integration_webhook_secret, integration_api_token FROM stations WHERE id = ? AND organization_id = ?",
+            (station_id, user["organization_id"]),
         ).fetchone()
         if not st_row:
             raise HTTPException(status_code=404, detail="Posto não encontrado.")
@@ -2660,7 +3422,7 @@ def update_station_integrations(
                 integration_api_token = ?,
                 integration_emails_json = ?,
                 integration_auto_send = ?
-            WHERE id = ?
+            WHERE id = ? AND organization_id = ?
             """,
             (
                 payload.billing_status,
@@ -2670,6 +3432,7 @@ def update_station_integrations(
                 json.dumps(cleaned_emails),
                 effective_auto_send,
                 station_id,
+                user["organization_id"],
             ),
         )
 
@@ -2683,10 +3446,11 @@ def update_station_integrations(
 
 @app.post("/api/stations/{station_id}/integrations/test-webhook")
 def test_station_webhook(station_id: int, user: dict = Depends(require_admin)):
+    check_station_access(user, station_id, write=True)
     with get_conn() as conn:
         st_row = conn.execute(
-            "SELECT id, name, code, billing_status, integration_webhook_url, integration_webhook_secret FROM stations WHERE id = ?",
-            (station_id,),
+            "SELECT id, name, code, billing_status, integration_webhook_url, integration_webhook_secret FROM stations WHERE id = ? AND organization_id = ?",
+            (station_id, user["organization_id"]),
         ).fetchone()
         if not st_row:
             raise HTTPException(status_code=404, detail="Posto não encontrado.")
@@ -2730,7 +3494,13 @@ def external_pull_latest_export(
 
     with get_conn() as conn:
         st_row = conn.execute(
-            "SELECT id, name, code, billing_status, integration_api_token FROM stations WHERE id = ?",
+            """
+            SELECT s.id, s.name, s.code, s.billing_status, s.integration_api_token,
+                   o.status AS org_status, o.suspended_reason AS org_suspended_reason
+            FROM stations s
+            LEFT JOIN organizations o ON o.id = s.organization_id
+            WHERE s.id = ?
+            """,
             (station_id,),
         ).fetchone()
         if not st_row:
@@ -2738,6 +3508,11 @@ def external_pull_latest_export(
         expected_token = st_row["integration_api_token"] or ""
         if not expected_token or not hmac.compare_digest(provided_token, expected_token):
             raise HTTPException(status_code=401, detail="API Token inválido para este posto.")
+        if st_row["org_status"] == "suspended":
+            raise HTTPException(
+                status_code=403,
+                detail=f"Integração API bloqueada: organização suspensa ({st_row['org_suspended_reason'] or 'contate o suporte'}).",
+            )
         if (st_row["billing_status"] or "trial") != "active":
             raise HTTPException(
                 status_code=402,
@@ -2761,20 +3536,24 @@ def external_pull_latest_export(
 
 @app.get("/api/users")
 def list_users(user: dict = Depends(require_admin)):
+    org_id = user["organization_id"]
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT u.id, u.username, u.role, u.station_id FROM users u ORDER BY u.id"
+            "SELECT u.id, u.username, u.email, u.role, u.station_id, u.organization_id FROM users u WHERE u.organization_id = ? ORDER BY u.id",
+            (org_id,),
         ).fetchall()
-        st_rows = conn.execute("SELECT id, name FROM stations ORDER BY id").fetchall()
+        st_rows = conn.execute("SELECT id, name FROM stations WHERE organization_id = ? ORDER BY id", (org_id,)).fetchall()
         st_name_by_id = {int(s["id"]): s["name"] for s in st_rows}
         out = []
         for r in rows:
-            sids = _get_user_station_ids(conn, r["id"], r["station_id"], r["role"])
+            sids = _get_user_station_ids(conn, r["id"], r["station_id"], r["role"], org_id)
             snames = [st_name_by_id[sid] for sid in sids if sid in st_name_by_id]
             out.append({
                 "id": r["id"],
                 "username": r["username"],
+                "email": r["email"] or "",
                 "role": r["role"],
+                "organization_id": r["organization_id"],
                 "station_id": sids[0] if sids else None,
                 "station_ids": sids,
                 "station_names": snames,
@@ -2785,16 +3564,25 @@ def list_users(user: dict = Depends(require_admin)):
 
 @app.post("/api/users")
 def create_user(payload: UserCreatePayload, user: dict = Depends(require_admin)):
+    org_id = user["organization_id"]
+    email_norm = _normalize_email(payload.email, required=False)
+    uname = payload.username.strip()
     with get_conn() as conn:
-        resolved_ids = _resolve_requested_station_ids(conn, payload.role, payload.station_id, payload.station_ids)
+        if email_norm:
+            dup_em = conn.execute("SELECT id FROM users WHERE LOWER(email) = ? AND email != ''", (email_norm,)).fetchone()
+            if dup_em:
+                raise HTTPException(status_code=400, detail="Este e-mail já está em uso por outro usuário.")
+        resolved_ids = _resolve_requested_station_ids(conn, payload.role, payload.station_id, payload.station_ids, org_id)
         primary_sid = resolved_ids[0] if resolved_ids else None
         try:
             cur = conn.execute(
-                "INSERT INTO users (username, password_hash, role, station_id, must_change_password, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                "INSERT INTO users (username, email, password_hash, role, organization_id, station_id, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
                 (
-                    payload.username.strip(),
+                    uname,
+                    email_norm,
                     hash_password(payload.password),
                     payload.role,
+                    org_id,
                     primary_sid,
                     datetime.now(timezone.utc).isoformat(),
                 ),
@@ -2805,20 +3593,24 @@ def create_user(payload: UserCreatePayload, user: dict = Depends(require_admin))
                     "INSERT OR IGNORE INTO user_stations (user_id, station_id) VALUES (?, ?)",
                     [(new_uid, sid) for sid in resolved_ids],
                 )
-        except Exception:
+        except DB_INTEGRITY_ERRORS:
             raise HTTPException(status_code=400, detail="Nome de usuário já existe.")
-    return {"ok": True, "station_ids": resolved_ids}
+    return {"ok": True, "id": new_uid, "station_ids": resolved_ids}
 
 
 @app.put("/api/users/{user_id}/stations")
 def update_user_stations(user_id: int, payload: UserStationsUpdatePayload, user: dict = Depends(require_admin)):
+    org_id = user["organization_id"]
     with get_conn() as conn:
-        row = conn.execute("SELECT id, role FROM users WHERE id = ?", (user_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Usuário não encontrado.")
-        if row["role"] == "admin":
-            raise HTTPException(status_code=400, detail="Administradores já possuem acesso total a todos os postos.")
-        resolved_ids = _resolve_requested_station_ids(conn, row["role"], None, payload.station_ids)
+        row = conn.execute(
+            "SELECT id, role, organization_id FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row or row["organization_id"] != org_id:
+            raise HTTPException(status_code=404, detail="Usuário não encontrado nesta organização.")
+        if row["role"] in ("admin", "superadmin"):
+            raise HTTPException(status_code=400, detail="Administradores já possuem acesso total a todos os postos da organização.")
+        resolved_ids = _resolve_requested_station_ids(conn, row["role"], None, payload.station_ids, org_id)
         primary_sid = resolved_ids[0] if resolved_ids else None
         conn.execute("UPDATE users SET station_id = ? WHERE id = ?", (primary_sid, user_id))
         conn.execute("DELETE FROM user_stations WHERE user_id = ?", (user_id,))
@@ -2832,10 +3624,16 @@ def update_user_stations(user_id: int, payload: UserStationsUpdatePayload, user:
 
 @app.post("/api/users/{user_id}/reset-password")
 def admin_reset_password(user_id: int, payload: AdminResetPasswordPayload, user: dict = Depends(require_admin)):
+    org_id = user["organization_id"]
     with get_conn() as conn:
-        row = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+        row = conn.execute(
+            "SELECT id, role, organization_id FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row or row["organization_id"] != org_id:
+            raise HTTPException(status_code=404, detail="Usuário não encontrado nesta organização.")
+        if row["role"] == "superadmin" and user["role"] != "superadmin":
+            raise HTTPException(status_code=403, detail="Sem permissão para alterar senha de superadmin.")
         conn.execute(
             "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
             (hash_password(payload.new_password), user_id),
@@ -2847,6 +3645,340 @@ def admin_reset_password(user_id: int, payload: AdminResetPasswordPayload, user:
 def delete_user(user_id: int, user: dict = Depends(require_admin)):
     if user_id == user["id"]:
         raise HTTPException(status_code=400, detail="Você não pode excluir o próprio usuário.")
+    org_id = user["organization_id"]
     with get_conn() as conn:
-        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        row = conn.execute(
+            "SELECT id, role, organization_id FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row or row["organization_id"] != org_id:
+            raise HTTPException(status_code=404, detail="Usuário não encontrado nesta organização.")
+        if row["role"] == "superadmin" and user["role"] != "superadmin":
+            raise HTTPException(status_code=403, detail="Sem permissão para excluir um superadmin.")
+        conn.execute("DELETE FROM users WHERE id = ? AND organization_id = ?", (user_id, org_id))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Painel Global do Superadmin: parâmetros globais, campanhas e controle de contas
+# ---------------------------------------------------------------------------
+
+@app.get("/api/superadmin/settings")
+def superadmin_get_settings(user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        return _get_parsed_app_settings(conn)
+
+
+@app.put("/api/superadmin/settings")
+def superadmin_update_settings(payload: SuperadminSettingsPayload, user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        if payload.default_trial_days is not None:
+            _set_app_setting(conn, "default_trial_days", str(payload.default_trial_days), user["username"])
+        if payload.public_signup_enabled is not None:
+            _set_app_setting(conn, "public_signup_enabled", "true" if payload.public_signup_enabled else "false", user["username"])
+        if payload.active_terms_version is not None:
+            ver = payload.active_terms_version.strip()
+            if len(ver) < 2:
+                raise HTTPException(status_code=400, detail="Versão de termos inválida.")
+            _set_app_setting(conn, "active_terms_version", ver, user["username"])
+        if payload.default_max_stations_trial is not None:
+            _set_app_setting(conn, "default_max_stations_trial", str(payload.default_max_stations_trial), user["username"])
+        if payload.support_email is not None:
+            em = _normalize_email(payload.support_email, required=True)
+            _set_app_setting(conn, "support_email", em, user["username"])
+        return _get_parsed_app_settings(conn)
+
+
+def _format_campaign_row(r) -> dict:
+    d = dict(r)
+    d["active"] = bool(d.get("active"))
+    d["expired"] = _is_campaign_expired(d.get("valid_until"))
+    d["exhausted"] = d["max_uses"] is not None and int(d.get("uses_count") or 0) >= int(d["max_uses"])
+    return d
+
+
+@app.get("/api/superadmin/campaigns")
+def superadmin_list_campaigns(user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM promo_campaigns ORDER BY id DESC").fetchall()
+    return [_format_campaign_row(r) for r in rows]
+
+
+@app.post("/api/superadmin/campaigns")
+def superadmin_create_campaign(payload: PromoCampaignCreatePayload, user: dict = Depends(require_superadmin)):
+    code = re.sub(r"\s+", "", payload.code.strip().upper())
+    if len(code) < 2:
+        raise HTTPException(status_code=400, detail="Informe um código promocional válido (mínimo 2 caracteres).")
+    valid_until = (payload.valid_until or "").strip() or None
+    if valid_until:
+        try:
+            date.fromisoformat(valid_until[:10])
+        except Exception:
+            raise HTTPException(status_code=400, detail="Data de validade inválida. Use o formato YYYY-MM-DD.")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        dup = conn.execute("SELECT id FROM promo_campaigns WHERE UPPER(code) = ?", (code,)).fetchone()
+        if dup:
+            raise HTTPException(status_code=400, detail=f"Já existe uma campanha com o código '{code}'.")
+        cur = conn.execute(
+            """
+            INSERT INTO promo_campaigns (code, description, extra_trial_days, grant_plan, grant_max_stations,
+                                         discount_percent, max_uses, uses_count, valid_until, active, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            """,
+            (
+                code,
+                payload.description.strip(),
+                payload.extra_trial_days,
+                payload.grant_plan.strip(),
+                payload.grant_max_stations,
+                payload.discount_percent,
+                payload.max_uses,
+                valid_until,
+                1 if payload.active else 0,
+                user["username"],
+                now_iso,
+            ),
+        )
+        row = conn.execute("SELECT * FROM promo_campaigns WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _format_campaign_row(row)
+
+
+@app.put("/api/superadmin/campaigns/{campaign_id}")
+def superadmin_update_campaign(
+    campaign_id: int,
+    payload: PromoCampaignUpdatePayload,
+    user: dict = Depends(require_superadmin),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM promo_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Campanha promocional não encontrada.")
+        desc = payload.description.strip() if payload.description is not None else row["description"]
+        extra_days = payload.extra_trial_days if payload.extra_trial_days is not None else row["extra_trial_days"]
+        grant_plan = payload.grant_plan.strip() if payload.grant_plan is not None else row["grant_plan"]
+        grant_max = payload.grant_max_stations if payload.grant_max_stations is not None else row["grant_max_stations"]
+        discount = payload.discount_percent if payload.discount_percent is not None else row["discount_percent"]
+        max_uses = payload.max_uses if payload.max_uses is not None else row["max_uses"]
+        active = (1 if payload.active else 0) if payload.active is not None else row["active"]
+        if payload.valid_until is not None:
+            vu = payload.valid_until.strip() or None
+            if vu:
+                try:
+                    date.fromisoformat(vu[:10])
+                except Exception:
+                    raise HTTPException(status_code=400, detail="Data de validade inválida. Use YYYY-MM-DD.")
+            valid_until = vu
+        else:
+            valid_until = row["valid_until"]
+
+        conn.execute(
+            """
+            UPDATE promo_campaigns
+            SET description = ?, extra_trial_days = ?, grant_plan = ?, grant_max_stations = ?,
+                discount_percent = ?, max_uses = ?, valid_until = ?, active = ?
+            WHERE id = ?
+            """,
+            (desc, extra_days, grant_plan, grant_max, discount, max_uses, valid_until, active, campaign_id),
+        )
+        updated = conn.execute("SELECT * FROM promo_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    return _format_campaign_row(updated)
+
+
+@app.delete("/api/superadmin/campaigns/{campaign_id}")
+def superadmin_delete_campaign(campaign_id: int, user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM promo_campaigns WHERE id = ?", (campaign_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Campanha promocional não encontrada.")
+    return {"ok": True}
+
+
+@app.get("/api/superadmin/organizations")
+def superadmin_list_organizations(user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+        active_ver = settings["active_terms_version"]
+        rows = conn.execute(
+            """
+            SELECT o.*,
+                   (SELECT COUNT(*) FROM stations s WHERE s.organization_id = o.id) AS station_count,
+                   (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) AS user_count,
+                   (SELECT COUNT(DISTINCT la.user_id) FROM legal_acceptances la WHERE la.organization_id = o.id AND la.terms_version = ?) AS legal_accepted_count
+            FROM organizations o
+            ORDER BY o.id ASC
+            """,
+            (active_ver,),
+        ).fetchall()
+        admins_rows = conn.execute(
+            "SELECT organization_id, username, email, role FROM users WHERE role IN ('superadmin', 'admin') ORDER BY id ASC"
+        ).fetchall()
+    admins_by_org: dict[int, list[dict]] = {}
+    for ar in admins_rows:
+        oid = ar["organization_id"]
+        if oid is not None:
+            admins_by_org.setdefault(int(oid), []).append({
+                "username": ar["username"],
+                "email": ar["email"] or "",
+                "role": ar["role"],
+            })
+    out = []
+    for r in rows:
+        org_summary = _format_org_summary(r)
+        org_summary["station_count"] = int(r["station_count"] or 0)
+        org_summary["user_count"] = int(r["user_count"] or 0)
+        org_summary["legal_accepted_count"] = int(r["legal_accepted_count"] or 0)
+        org_summary["admins"] = admins_by_org.get(int(r["id"]), [])
+        org_summary["is_platform_org"] = int(r["id"]) == int(user["organization_id"])
+        out.append(org_summary)
+    return out
+
+
+@app.put("/api/superadmin/organizations/{org_id}")
+def superadmin_update_organization(
+    org_id: int,
+    payload: SuperadminOrgUpdatePayload,
+    user: dict = Depends(require_superadmin),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        if payload.status == "suspended" and org_id == user["organization_id"]:
+            raise HTTPException(status_code=400, detail="Não é permitido suspender a organização principal do superadmin.")
+
+        name = payload.name.strip() if payload.name is not None else row["name"]
+        plan = payload.plan.strip() if payload.plan is not None else row["plan"]
+        status = payload.status if payload.status is not None else row["status"]
+        max_stations = payload.max_stations if payload.max_stations is not None else row["max_stations"]
+        billing_customer_id = (
+            payload.billing_customer_id.strip()
+            if payload.billing_customer_id is not None
+            else (row["billing_customer_id"] or "")
+        )
+        trial_ends_at = row["trial_ends_at"]
+        if payload.trial_ends_at is not None:
+            raw_t = payload.trial_ends_at.strip()
+            if not raw_t:
+                trial_ends_at = None
+            elif len(raw_t) == 10:
+                date.fromisoformat(raw_t)
+                trial_ends_at = f"{raw_t}T23:59:59+00:00"
+            else:
+                datetime.fromisoformat(raw_t.replace("Z", "+00:00"))
+                trial_ends_at = raw_t
+        if payload.extend_trial_days:
+            now_dt = datetime.now(timezone.utc)
+            base_dt = now_dt
+            if trial_ends_at:
+                try:
+                    cur_dt = datetime.fromisoformat(str(trial_ends_at).replace("Z", "+00:00"))
+                    if cur_dt.tzinfo is None:
+                        cur_dt = cur_dt.replace(tzinfo=timezone.utc)
+                    if cur_dt > now_dt:
+                        base_dt = cur_dt
+                except Exception:
+                    pass
+            trial_ends_at = (base_dt + timedelta(days=payload.extend_trial_days)).isoformat()
+
+        suspended_reason = row["suspended_reason"] or ""
+        suspended_at = row["suspended_at"]
+        if status != "suspended":
+            suspended_reason = ""
+            suspended_at = None
+
+        conn.execute(
+            """
+            UPDATE organizations
+            SET name = ?, plan = ?, status = ?, max_stations = ?, trial_ends_at = ?,
+                billing_customer_id = ?, suspended_reason = ?, suspended_at = ?
+            WHERE id = ?
+            """,
+            (name, plan, status, max_stations, trial_ends_at, billing_customer_id, suspended_reason, suspended_at, org_id),
+        )
+        updated = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    return _format_org_summary(updated)
+
+
+@app.post("/api/superadmin/organizations/{org_id}/suspend")
+def superadmin_suspend_organization(
+    org_id: int,
+    payload: SuspendOrgPayload,
+    user: dict = Depends(require_superadmin),
+):
+    if org_id == user["organization_id"]:
+        raise HTTPException(status_code=400, detail="Não é permitido suspender a organização principal do superadmin.")
+    reason = payload.reason.strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        conn.execute(
+            "UPDATE organizations SET status = 'suspended', suspended_reason = ?, suspended_at = ? WHERE id = ?",
+            (reason, now_iso, org_id),
+        )
+        updated = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    return _format_org_summary(updated)
+
+
+@app.post("/api/superadmin/organizations/{org_id}/reactivate")
+def superadmin_reactivate_organization(
+    org_id: int,
+    payload: Optional[ReactivateOrgPayload] = None,
+    user: dict = Depends(require_superadmin),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        target_status = (payload.status if payload and payload.status else None) or (
+            "trial" if (row["plan"] or "trial") == "trial" else "active"
+        )
+        trial_ends_at = row["trial_ends_at"]
+        if payload and payload.extend_trial_days:
+            now_dt = datetime.now(timezone.utc)
+            base_dt = now_dt
+            if trial_ends_at:
+                try:
+                    cur_dt = datetime.fromisoformat(str(trial_ends_at).replace("Z", "+00:00"))
+                    if cur_dt.tzinfo is None:
+                        cur_dt = cur_dt.replace(tzinfo=timezone.utc)
+                    if cur_dt > now_dt:
+                        base_dt = cur_dt
+                except Exception:
+                    pass
+            trial_ends_at = (base_dt + timedelta(days=payload.extend_trial_days)).isoformat()
+        conn.execute(
+            "UPDATE organizations SET status = ?, trial_ends_at = ?, suspended_reason = '', suspended_at = NULL WHERE id = ?",
+            (target_status, trial_ends_at, org_id),
+        )
+        updated = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    return _format_org_summary(updated)
+
+
+@app.get("/api/superadmin/legal-acceptances")
+def superadmin_list_legal_acceptances(
+    organization_id: Optional[int] = None,
+    terms_version: Optional[str] = None,
+    user: dict = Depends(require_superadmin),
+):
+    query = """
+        SELECT la.id, la.user_id, la.organization_id, la.terms_version, la.accepted_at, la.ip_address, la.user_agent,
+               u.username, u.email, o.name AS organization_name
+        FROM legal_acceptances la
+        INNER JOIN users u ON u.id = la.user_id
+        INNER JOIN organizations o ON o.id = la.organization_id
+        WHERE 1=1
+    """
+    params: list = []
+    if organization_id is not None:
+        query += " AND la.organization_id = ?"
+        params.append(organization_id)
+    if terms_version:
+        query += " AND la.terms_version = ?"
+        params.append(terms_version.strip())
+    query += " ORDER BY la.id DESC LIMIT 200"
+    with get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+    return [dict(r) for r in rows]

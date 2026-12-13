@@ -188,5 +188,6 @@ def test_usuario_sem_posto_vinculado_nao_acessa_nenhum_posto(tmp_path):
     assert client.post("/api/users", json={"username": "gerente_solto", "password": "Password123", "role": "gerente"}).status_code == 200
     client.post("/api/logout")
     assert client.post("/api/login", json={"username": "gerente_solto", "password": "Password123"}).status_code == 200
+    assert client.post("/api/legal/accept", json={"accepted": True}).status_code == 200
     assert client.get("/api/stations").json() == []
     assert client.get("/api/stations/1/config").status_code == 403

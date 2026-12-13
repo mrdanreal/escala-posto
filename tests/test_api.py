@@ -489,9 +489,11 @@ def test_gerente_multi_posto_e_exportacao_json_laudo(tmp_path):
     assert r_gen.json()["legal_report"]["rules_total"] == 10
     sched_id = client.get("/api/stations/1/config").json()["history"][0]["id"]
 
-    # Login como gerente_rede: vê postos 1 e 2, bloqueado no posto 3
+    # Login como gerente_rede: primeiro acesso exige aceite dos termos legais antes de operar
     client.post("/api/logout")
     assert client.post("/api/login", json={"username": "gerente_rede", "password": "Password123"}).status_code == 200
+    assert client.get("/api/stations").status_code == 428
+    assert client.post("/api/legal/accept", json={"accepted": True}).status_code == 200
     vis_ids = [s["id"] for s in client.get("/api/stations").json()]
     assert vis_ids == sorted([1, st2_id])
     assert client.get("/api/stations/1/config").status_code == 200
