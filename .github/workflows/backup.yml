@@ -1,0 +1,91 @@
+name: Backup PostgreSQL -> Cloudflare R2 (6h)
+
+on:
+  schedule:
+    # A cada 6 horas UTC (00h, 06h, 12h, 18h UTC = 21h, 03h, 09h, 15h Brasília) — atende RPO = 6h
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup-r2
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar configuração de secrets obrigatórios
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          missing=""
+          for var in BACKUP_DATABASE_URL BACKUP_ENCRYPTION_KEY R2_ACCOUNT_ID R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+            if [ -z "${!var}" ]; then
+              missing="$missing $var"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Secrets de backup não configurados:$missing — siga o passo a passo em docs/RUNBOOK.md (§3.1)."
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Detectar versão do PostgreSQL e instalar pg_dump compatível
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          pip install -q psycopg2-binary
+          PG_MAJOR=$(python - <<'PY'
+          import os, psycopg2
+          from scripts.backup_r2 import parse_postgres_url
+          pg = parse_postgres_url(os.environ["BACKUP_DATABASE_URL"])
+          conn = psycopg2.connect(
+              host=pg.host, port=int(pg.port), user=pg.user,
+              password=pg.password, dbname=pg.database, sslmode=pg.sslmode,
+              connect_timeout=15,
+          )
+          try:
+              with conn.cursor() as cur:
+                  cur.execute("SHOW server_version_num;")
+                  ver_num = int(cur.fetchone()[0])
+                  print(ver_num // 10000)
+          finally:
+              conn.close()
+          PY
+          )
+          echo "Versão principal do PostgreSQL detectada: $PG_MAJOR"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ca-certificates curl gnupg lsb-release
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/pgdg.gpg
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "postgresql-client-${PG_MAJOR}"
+          echo "/usr/lib/postgresql/${PG_MAJOR}/bin" >> "$GITHUB_PATH"
+
+      - name: Executar backup criptografado e enviar ao Cloudflare R2
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_PREFIX: ${{ vars.R2_PREFIX || 'backups/postgres' }}
+          BACKUP_RETENTION_DAYS: ${{ vars.BACKUP_RETENTION_DAYS || '30' }}
+          BACKUP_MIN_KEEP: ${{ vars.BACKUP_MIN_KEEP || '8' }}
+        run: python scripts/backup_r2.py backup

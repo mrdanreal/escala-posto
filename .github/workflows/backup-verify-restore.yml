@@ -1,0 +1,109 @@
+name: Ensaio de Restauração (Backup R2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      backup_key:
+        description: "Chave do backup no R2 (deixe vazio para o mais recente)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup-verify
+  cancel-in-progress: false
+
+jobs:
+  verificar-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar secrets do R2 e chave de criptografia
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          missing=""
+          for var in BACKUP_ENCRYPTION_KEY R2_ACCOUNT_ID R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+            if [ -z "${!var}" ]; then
+              missing="$missing $var"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Secrets ausentes:$missing — configure conforme docs/RUNBOOK.md (§3.1)."
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências mínimas de verificação
+        run: pip install -q -r requirements.txt
+
+      - name: Ler metadados do backup e iniciar PostgreSQL efêmero compatível
+        id: meta
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_PREFIX: ${{ vars.R2_PREFIX || 'backups/postgres' }}
+          BACKUP_KEY: ${{ inputs.backup_key }}
+        run: |
+          META_JSON=$(python scripts/backup_r2.py meta --key "$BACKUP_KEY")
+          echo "Metadados: $META_JSON"
+          PG_MAJOR=$(python -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("pg_major") or 17)' "$META_JSON")
+          echo "pg_major=$PG_MAJOR" >> "$GITHUB_OUTPUT"
+
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ca-certificates curl gnupg lsb-release
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/pgdg.gpg
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "postgresql-client-${PG_MAJOR}"
+          echo "/usr/lib/postgresql/${PG_MAJOR}/bin" >> "$GITHUB_PATH"
+
+          docker run -d --rm --name verify-pg \
+            -e POSTGRES_USER=verify \
+            -e POSTGRES_PASSWORD=verify_ephemeral_pw \
+            -e POSTGRES_DB=escala_verify \
+            -p 127.0.0.1:54329:5432 \
+            "postgres:${PG_MAJOR}"
+
+          for i in $(seq 1 30); do
+            if docker exec verify-pg pg_isready -U verify -d escala_verify >/dev/null 2>&1; then
+              echo "PostgreSQL efêmero pronto."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::PostgreSQL efêmero não iniciou a tempo."
+          exit 1
+
+      - name: Restaurar backup e validar integridade (sem expor dados pessoais)
+        env:
+          TARGET_DATABASE_URL: "postgresql://verify:verify_ephemeral_pw@127.0.0.1:54329/escala_verify?sslmode=disable"
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_PREFIX: ${{ vars.R2_PREFIX || 'backups/postgres' }}
+          BACKUP_KEY: ${{ inputs.backup_key }}
+        run: |
+          python scripts/backup_r2.py restore --key "$BACKUP_KEY" --confirm-restore
+          python scripts/backup_r2.py verify-db
+
+      - name: Encerrar e destruir banco efêmero
+        if: always()
+        run: docker rm -f verify-pg >/dev/null 2>&1 || true
