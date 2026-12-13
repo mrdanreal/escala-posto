@@ -278,11 +278,15 @@ function holidaysPayloadArray() {
 /* ===================== PERMISSÕES & NAVEGAÇÃO ===================== */
 
 function canEditCurrent() {
-  return currentUser && (currentUser.role === "admin" || currentUser.role === "gerente");
+  return currentUser && (currentUser.role === "superadmin" || currentUser.role === "admin" || currentUser.role === "gerente");
 }
 
 function isAdminUser() {
-  return currentUser && currentUser.role === "admin";
+  return currentUser && (currentUser.role === "admin" || currentUser.role === "superadmin");
+}
+
+function isSuperadminUser() {
+  return currentUser && currentUser.role === "superadmin";
 }
 
 function toggleMobileSidebar(open) {
@@ -300,11 +304,12 @@ function toggleMobileSidebar(open) {
 function navigateTo(view) {
   if ((view === "wizard" || view === "team" || view === "absences") && !canEditCurrent()) view = "schedule";
   if (view === "admin" && !isAdminUser()) view = "overview";
+  if (view === "superadmin" && !isSuperadminUser()) view = "overview";
   closeCellEditPopover();
   currentView = view;
   toggleMobileSidebar(false);
 
-  const views = ["overview", "wizard", "schedule", "absences", "team", "history", "admin"];
+  const views = ["overview", "wizard", "schedule", "absences", "team", "history", "admin", "superadmin"];
   for (const v of views) {
     const el = document.getElementById(`view-${v}`);
     if (el) el.classList.toggle("hidden", v !== view);
@@ -323,7 +328,8 @@ function navigateTo(view) {
     absences: ["Férias & Atestados", `Férias parceláveis futuras e atestados na escala vigente • ${stName}`],
     team: ["Equipe & Turnos", `Cadastro estrutural de turnos e frentistas • ${stName}`],
     history: ["Histórico de Escalas", `Escalas salvas e viradas consecutivas • ${stName}`],
-    admin: ["Postos & Usuários", "Administração da rede multi-posto e perfis de acesso"],
+    admin: ["Postos & Usuários", "Administração dos postos e perfis de acesso da organização"],
+    superadmin: ["Painel Superadmin", "Controle global de contas, campanhas promocionais, parâmetros e termos legais"],
   };
 
   const [t, sub] = titles[view] || ["Escala Legal", ""];
@@ -331,7 +337,7 @@ function navigateTo(view) {
   document.getElementById("pageSubtitle").textContent = sub;
 
   const actionsEl = document.getElementById("topbarActions");
-  if (canEditCurrent() && view !== "wizard" && view !== "admin") {
+  if (canEditCurrent() && view !== "wizard" && view !== "admin" && view !== "superadmin") {
     actionsEl.innerHTML = `
       <button onclick="abrirWizardNovaEscala('auto')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer">
         ${stationHistory.length ? "+ Próximo Período" : "+ Nova Escala"}
@@ -355,16 +361,330 @@ function navigateTo(view) {
     renderEmployees();
   }
   if (view === "admin") carregarAdminDados();
+  if (view === "superadmin") carregarSuperadminDados();
 }
 
-/* ===================== AUTENTICAÇÃO ===================== */
+/* ===================== AUTENTICAÇÃO, SIGNUP, TERMOS & RECUPERAÇÃO ===================== */
+
+let publicSignupConfig = null;
+
+function switchAuthMode(mode) {
+  const panels = {
+    login: "authLoginPanel",
+    signup: "authSignupPanel",
+    forgot: "authForgotPanel",
+    reset: "authResetPanel",
+  };
+  Object.entries(panels).forEach(([k, id]) => {
+    document.getElementById(id)?.classList.toggle("hidden", k !== mode);
+  });
+  ["loginError", "signupError", "forgotFeedback", "resetFeedback"].forEach((id) => {
+    document.getElementById(id)?.classList.add("hidden");
+  });
+  if (mode === "signup" && !publicSignupConfig) {
+    carregarConfigSignupPublico();
+  }
+}
+
+async function carregarConfigSignupPublico() {
+  try {
+    const res = await fetch("/api/public/signup-config", noCache);
+    if (!res.ok) return;
+    publicSignupConfig = await res.json();
+    const enabled = !!publicSignupConfig.public_signup_enabled;
+    document.getElementById("signupCtaBox")?.classList.toggle("hidden", !enabled);
+    const badge = document.getElementById("signupCtaTrialBadge");
+    if (badge) badge.textContent = `${publicSignupConfig.default_trial_days} dias grátis`;
+    const sub = document.getElementById("signupTrialSubtitle");
+    if (sub) {
+      sub.textContent = `Teste gratuito de ${publicSignupConfig.default_trial_days} dias (até ${publicSignupConfig.default_max_stations_trial} posto(s)) — sem cartão.`;
+    }
+    const terms = publicSignupConfig.legal_terms;
+    if (terms) {
+      const verBadge = document.getElementById("signupTermsVersionBadge");
+      if (verBadge) verBadge.textContent = `v${terms.terms_version}`;
+      const box = document.getElementById("signupTermsBox");
+      if (box) {
+        box.innerHTML = (terms.sections || [])
+          .map((s) => `<div><div class="font-bold text-slate-900">${esc(s.title)}</div><p class="mt-0.5">${esc(s.body)}</p></div>`)
+          .join("");
+      }
+      const lbl = document.getElementById("signupTermsCheckboxLabel");
+      if (lbl && terms.acknowledgment_checkbox_text) lbl.textContent = terms.acknowledgment_checkbox_text;
+    }
+  } catch {
+    // silencioso
+  }
+}
+
+async function validarCupomSignup() {
+  const input = document.getElementById("signupPromoCode");
+  const fb = document.getElementById("signupPromoFeedback");
+  const code = (input?.value || "").trim().toUpperCase();
+  if (!fb) return;
+  if (!code) {
+    fb.classList.add("hidden");
+    return;
+  }
+  const res = await fetch(`/api/public/promo/${encodeURIComponent(code)}`, noCache);
+  const body = await res.json().catch(() => ({}));
+  fb.classList.remove("hidden", "bg-emerald-50", "text-emerald-800", "border", "border-emerald-200", "bg-red-50", "text-red-700", "border-red-200");
+  if (!res.ok) {
+    fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
+    fb.textContent = extractApiError(body, "Cupom inválido.");
+    return;
+  }
+  fb.classList.add("bg-emerald-50", "text-emerald-800", "border", "border-emerald-200");
+  const extras = [];
+  if (body.extra_trial_days > 0) extras.push(`+${body.extra_trial_days} dias (total ${body.total_trial_days} dias de trial)`);
+  if (body.discount_percent > 0) extras.push(`${body.discount_percent}% de desconto`);
+  if (body.grant_max_stations) extras.push(`até ${body.grant_max_stations} postos`);
+  fb.textContent = `Cupom ${body.code} válido! ${extras.join(" • ") || body.description || "Benefício aplicado."}`;
+}
+
+async function fazerSignup() {
+  const err = document.getElementById("signupError");
+  const btn = document.getElementById("btnSignupSubmit");
+  err.classList.add("hidden");
+  const accepted = !!document.getElementById("signupAcceptTerms")?.checked;
+  if (!accepted) {
+    err.textContent = "É obrigatório ler e aceitar o Marco Legal e os Termos de Uso para criar a conta.";
+    err.classList.remove("hidden");
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "Criando sua conta...";
+  try {
+    const res = await fetch("/api/signup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        organization_name: document.getElementById("signupOrgName").value.trim(),
+        station_name: document.getElementById("signupStationName").value.trim(),
+        station_code: document.getElementById("signupStationCode").value.trim(),
+        username: document.getElementById("signupUsername").value.trim(),
+        email: document.getElementById("signupEmail").value.trim(),
+        password: document.getElementById("signupPassword").value,
+        promo_code: document.getElementById("signupPromoCode").value.trim().toUpperCase(),
+        accepted_terms: true,
+        terms_version: publicSignupConfig?.active_terms_version || null,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      err.textContent = extractApiError(body, `Não foi possível concluir o cadastro (HTTP ${res.status}).`);
+      err.classList.remove("hidden");
+      return;
+    }
+    showToast(`Bem-vindo! Organização criada com ${body.trial_days} dias de teste gratuito.`, "success");
+    await init();
+  } catch {
+    err.textContent = "Erro de conexão ao criar conta. Tente novamente.";
+    err.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Criar Conta e Começar Teste Grátis";
+  }
+}
+
+async function solicitarRecuperacaoSenha() {
+  const fb = document.getElementById("forgotFeedback");
+  const btn = document.getElementById("btnForgotSubmit");
+  fb.classList.add("hidden");
+  btn.disabled = true;
+  btn.textContent = "Enviando...";
+  try {
+    const res = await fetch("/api/auth/forgot-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identifier: document.getElementById("forgotIdentifier").value.trim() }),
+    });
+    const body = await res.json().catch(() => ({}));
+    fb.classList.remove("hidden", "bg-red-50", "text-red-700", "border-red-200", "bg-emerald-50", "text-emerald-800", "border-emerald-200", "border");
+    if (!res.ok) {
+      fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
+      fb.textContent = extractApiError(body, "Erro ao solicitar recuperação.");
+      return;
+    }
+    fb.classList.add("bg-emerald-50", "text-emerald-800", "border", "border-emerald-200");
+    fb.textContent = body.message || "Instruções enviadas para o e-mail cadastrado.";
+  } catch {
+    fb.classList.remove("hidden");
+    fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
+    fb.textContent = "Erro de conexão com o servidor.";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Enviar Instruções de Recuperação";
+  }
+}
+
+async function confirmarRedefinicaoSenha() {
+  const fb = document.getElementById("resetFeedback");
+  const btn = document.getElementById("btnResetSubmit");
+  const token = document.getElementById("resetToken").value.trim();
+  const pw = document.getElementById("resetNewPassword").value;
+  const confirmPw = document.getElementById("resetConfirmPassword").value;
+  fb.classList.add("hidden");
+  fb.classList.remove("bg-red-50", "text-red-700", "border-red-200", "bg-emerald-50", "text-emerald-800", "border-emerald-200", "border");
+
+  if (pw !== confirmPw) {
+    fb.classList.remove("hidden");
+    fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
+    fb.textContent = "As senhas informadas não coincidem.";
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "Redefinindo...";
+  try {
+    const res = await fetch("/api/auth/reset-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, new_password: pw }),
+    });
+    const body = await res.json().catch(() => ({}));
+    fb.classList.remove("hidden");
+    if (!res.ok) {
+      fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
+      fb.textContent = extractApiError(body, "Não foi possível redefinir a senha.");
+      return;
+    }
+    fb.classList.add("bg-emerald-50", "text-emerald-800", "border", "border-emerald-200");
+    fb.textContent = body.message || "Senha redefinida com sucesso!";
+    if (location.hash.includes("reset-token=")) {
+      history.replaceState(null, "", location.pathname);
+    }
+    setTimeout(() => switchAuthMode("login"), 1600);
+  } catch {
+    fb.classList.remove("hidden");
+    fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
+    fb.textContent = "Erro de conexão com o servidor.";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Redefinir Senha";
+  }
+}
+
+async function abrirModalAceiteLegalObrigatorio() {
+  const modal = document.getElementById("legalAcceptModal");
+  if (!modal) return;
+  const res = await fetch("/api/legal/terms", noCache);
+  const terms = res.ok ? await res.json() : null;
+  const ver = terms?.terms_version || currentUser?.active_terms_version || "2026.1";
+  document.getElementById("legalModalVersionBadge").textContent = `v${ver}`;
+  document.getElementById("legalModalTitle").textContent = terms?.title || "Termos de Uso e Marco Legal Trabalhista";
+  const prevVer = currentUser?.accepted_terms_version;
+  document.getElementById("legalModalSubtitle").textContent = prevVer
+    ? `Os termos foram atualizados da versão ${prevVer} para a versão ${ver}. Leia e confirme o novo aceite para continuar operando.`
+    : `Primeiro acesso: leia o Marco Legal e confirme sua ciência para liberar o acesso operacional à plataforma.`;
+  const bodyEl = document.getElementById("legalModalBody");
+  bodyEl.innerHTML = (terms?.sections || [])
+    .map(
+      (s) => `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
+        <div class="font-bold text-slate-900">${esc(s.title)}</div>
+        <p class="text-slate-700">${esc(s.body)}</p>
+      </div>
+    `
+    )
+    .join("");
+  const cb = document.getElementById("legalModalCheckbox");
+  if (cb) cb.checked = false;
+  document.getElementById("legalModalCheckboxText").textContent =
+    terms?.acknowledgment_checkbox_text ||
+    `Li e aceito integralmente os Termos de Uso e Marco Legal (versão ${ver}).`;
+  modal.dataset.termsVersion = ver;
+  modal.classList.remove("hidden");
+}
+
+async function confirmarAceiteTermosModal() {
+  const modal = document.getElementById("legalAcceptModal");
+  const cb = document.getElementById("legalModalCheckbox");
+  const btn = document.getElementById("btnConfirmLegalAccept");
+  if (!cb?.checked) {
+    showToast("Marque a caixa de ciência para aceitar os termos e liberar o acesso.", "warning");
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "Registrando aceite...";
+  try {
+    const res = await fetch("/api/legal/accept", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accepted: true, terms_version: modal?.dataset.termsVersion || null }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Erro ao registrar aceite legal."), "error");
+      return;
+    }
+    modal.classList.add("hidden");
+    showToast(`Aceite da versão ${body.terms_version} registrado com sucesso!`, "success");
+    await init();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Li e Aceito — Liberar Acesso";
+  }
+}
+
+function exibirTelaContaSuspensa(user) {
+  const el = document.getElementById("suspendedView");
+  if (!el) return;
+  const org = user.organization || {};
+  document.getElementById("suspendedOrgName").textContent = org.name || "Organização";
+  document.getElementById("suspendedReasonBox").innerHTML = `
+    <div class="font-bold text-red-950 mb-1">Motivo informado:</div>
+    <div>${esc(org.suspended_reason || "Conta suspensa pela administração da plataforma.")}</div>
+    ${org.suspended_at ? `<div class="text-[11px] text-red-700 mt-2">Suspensa em: ${esc(formatDateTimeBR(org.suspended_at))}</div>` : ""}
+  `;
+  document.getElementById("suspendedSupportText").textContent = `Para regularização ou reativação, entre em contato com ${user.support_email || "suporte@escalalegal.com.br"}.`;
+  el.classList.remove("hidden");
+}
+
+function renderSidebarOrgCard() {
+  const card = document.getElementById("sidebarOrgCard");
+  if (!card || !currentUser?.organization) return;
+  const org = currentUser.organization;
+  document.getElementById("sidebarOrgName").textContent = org.name || "Organização";
+  const statusLabels = {
+    active: { text: "Ativo", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" },
+    trial: {
+      text: org.trial_expired
+        ? "Trial expirado"
+        : org.trial_days_remaining !== null && org.trial_days_remaining !== undefined
+          ? `Trial • ${org.trial_days_remaining}d`
+          : "Trial",
+      cls: org.trial_expired ? "bg-red-500/20 text-red-200 border-red-400/30" : "bg-amber-500/20 text-amber-200 border-amber-400/30",
+    },
+    past_due: { text: "Inadimplente", cls: "bg-amber-500/20 text-amber-200 border-amber-400/30" },
+    suspended: { text: "Suspenso", cls: "bg-red-500/20 text-red-200 border-red-400/30" },
+  };
+  const st = statusLabels[org.status] || statusLabels.trial;
+  document.getElementById("sidebarOrgMeta").innerHTML = `
+    <span class="px-1.5 py-0.5 rounded border font-bold ${st.cls}">${esc(st.text)}</span>
+    <span class="uppercase">${esc(org.plan || "trial")}</span>
+    <span>• até ${org.max_stations} posto(s)</span>
+  `;
+  card.classList.remove("hidden");
+}
 
 async function init() {
+  document.getElementById("legalAcceptModal")?.classList.add("hidden");
+  document.getElementById("suspendedView")?.classList.add("hidden");
+
   const res = await fetch("/api/me", noCache);
   if (!res.ok) {
     currentUser = null;
     document.getElementById("loginView").classList.remove("hidden");
     document.getElementById("appShell").classList.add("hidden");
+    await carregarConfigSignupPublico();
+    const hashMatch = (location.hash || "").match(/reset-token=([^&]+)/);
+    if (hashMatch && hashMatch[1]) {
+      switchAuthMode("reset");
+      const tkEl = document.getElementById("resetToken");
+      if (tkEl) tkEl.value = decodeURIComponent(hashMatch[1]);
+    } else {
+      switchAuthMode("login");
+    }
     return;
   }
 
@@ -376,13 +696,26 @@ async function init() {
   document.getElementById("lblRole").textContent = currentUser.role;
   document.getElementById("userAvatar").textContent = (currentUser.username || "U").slice(0, 1).toUpperCase();
   document.getElementById("defaultPwBanner").classList.toggle("hidden", !currentUser.must_change_password);
+  renderSidebarOrgCard();
+
+  if (!isSuperadminUser() && currentUser.organization?.status === "suspended") {
+    exibirTelaContaSuspensa(currentUser);
+    return;
+  }
+
+  if (currentUser.legal_acceptance_required) {
+    await abrirModalAceiteLegalObrigatorio();
+    return;
+  }
 
   const canEdit = canEditCurrent();
   const isAdmin = isAdminUser();
+  const isSuper = isSuperadminUser();
   document.getElementById("nav-wizard").classList.toggle("hidden", !canEdit);
   document.getElementById("nav-absences")?.classList.toggle("hidden", !canEdit);
   document.getElementById("nav-team").classList.toggle("hidden", !canEdit);
   document.getElementById("navAdminSection").classList.toggle("hidden", !isAdmin);
+  document.getElementById("navSuperadminSection")?.classList.toggle("hidden", !isSuper);
   document.getElementById("btnNextFromSchedule").classList.toggle("hidden", !canEdit);
   document.getElementById("btnQuickMedicalLeave")?.classList.toggle("hidden", !canEdit);
   document.getElementById("btnToggleManualEdit").classList.toggle("hidden", !canEdit);
@@ -4399,6 +4732,12 @@ async function carregarAdminDados() {
   if (stRes.ok) stations = await stRes.json();
   if (uRes.ok) adminUsers = await uRes.json();
 
+  const quotaBadge = document.getElementById("adminStationQuotaBadge");
+  if (quotaBadge && currentUser?.organization) {
+    const maxSt = currentUser.organization.max_stations || 1;
+    quotaBadge.textContent = `${stations.length} / ${maxSt} posto(s)`;
+  }
+
   const billingBadge = (st) => {
     const map = {
       active: { cls: "bg-emerald-100 text-emerald-900 border-emerald-200", label: "Pagante Ativo" },
@@ -4450,6 +4789,7 @@ async function carregarAdminDados() {
   onNewUserRoleChange();
 
   const roleBadge = {
+    superadmin: "bg-amber-600 text-white",
     admin: "bg-slate-900 text-white",
     gerente: "bg-teal-100 text-teal-900",
     usuario: "bg-slate-200 text-slate-700",
@@ -4458,25 +4798,28 @@ async function carregarAdminDados() {
   document.getElementById("adminUsersList").innerHTML = adminUsers
     .map((u) => {
       const sNames = u.station_names || [];
+      const isOrgAdmin = u.role === "admin" || u.role === "superadmin";
       const stationBadgesHtml =
-        u.role === "admin" || !sNames.length
-          ? `<span class="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">Acesso a todos os postos</span>`
+        isOrgAdmin || !sNames.length
+          ? `<span class="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">${isOrgAdmin ? "Acesso a todos os postos da organização" : "Nenhum posto vinculado"}</span>`
           : sNames
               .map((sn) => `<span class="inline-block px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-900 text-[10px] font-semibold">${esc(sn)}</span>`)
               .join(" ");
+      const canManageTarget = u.role !== "superadmin" || isSuperadminUser();
       return `
       <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs">
         <div class="min-w-0 space-y-1">
           <div>
             <span class="font-bold text-slate-900">${esc(u.username)}</span>
-            <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${roleBadge[u.role] || roleBadge.usuario}">${u.role}</span>
+            ${u.email ? `<span class="ml-1 text-[11px] text-slate-500">(${esc(u.email)})</span>` : ""}
+            <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${roleBadge[u.role] || roleBadge.usuario}">${esc(u.role)}</span>
           </div>
           <div class="flex flex-wrap gap-1">${stationBadgesHtml}</div>
         </div>
         <div class="flex items-center gap-2.5 shrink-0">
-          ${u.role !== "admin" ? `<button onclick="abrirModalEditarPostosUsuario(${u.id})" class="text-slate-700 hover:text-slate-950 hover:underline font-semibold cursor-pointer">Editar Postos</button>` : ""}
-          <button onclick="abrirModalResetSenha(${u.id})" class="text-teal-700 hover:underline font-semibold cursor-pointer">Resetar Senha</button>
-          ${u.id !== currentUser.id ? `<button onclick="confirmarExcluirUsuario(${u.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>` : ""}
+          ${!isOrgAdmin ? `<button onclick="abrirModalEditarPostosUsuario(${u.id})" class="text-slate-700 hover:text-slate-950 hover:underline font-semibold cursor-pointer">Editar Postos</button>` : ""}
+          ${canManageTarget ? `<button onclick="abrirModalResetSenha(${u.id})" class="text-teal-700 hover:underline font-semibold cursor-pointer">Resetar Senha</button>` : ""}
+          ${u.id !== currentUser.id && canManageTarget ? `<button onclick="confirmarExcluirUsuario(${u.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>` : ""}
         </div>
       </div>
     `;
@@ -4588,6 +4931,7 @@ async function criarUsuario() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       username: document.getElementById("newUsername").value.trim(),
+      email: (document.getElementById("newUserEmail")?.value || "").trim(),
       password: document.getElementById("newUserPass").value,
       role,
       station_ids: role === "admin" || allChecked ? [] : stationIds,
@@ -4599,6 +4943,7 @@ async function criarUsuario() {
     return;
   }
   document.getElementById("newUsername").value = "";
+  if (document.getElementById("newUserEmail")) document.getElementById("newUserEmail").value = "";
   document.getElementById("newUserPass").value = "";
   const allCb = document.getElementById("newUserAllStations");
   if (allCb) allCb.checked = true;
@@ -4609,7 +4954,7 @@ async function criarUsuario() {
 
 function abrirModalEditarPostosUsuario(id) {
   const u = adminUsers.find((item) => item.id === id);
-  if (!u || u.role === "admin") return;
+  if (!u || u.role === "admin" || u.role === "superadmin") return;
   const curIds = new Set(u.station_ids || []);
   const isAll = curIds.size === 0;
 
@@ -5488,6 +5833,430 @@ async function tratarAusenciaEmEscalaPublicada(data, empName, start, end, typeLa
   const period = start === end ? formatBR(start) : `${formatBR(start)} a ${formatBR(end)}`;
   abrirModalReparo({ reason: `${typeLabel} de ${empName} (${period})` });
   return true;
+}
+
+/* ===================== PAINEL SUPERADMIN (SAAS GLOBAL) ===================== */
+
+let superadminOrgs = [];
+let superadminCampaigns = [];
+let superadminSettings = null;
+let superadminLegalLogs = [];
+let currentSuperadminTab = "orgs";
+
+function switchSuperadminTab(tab) {
+  currentSuperadminTab = tab;
+  ["orgs", "campaigns", "settings"].forEach((t) => {
+    const btn = document.getElementById(`saTab-${t}`);
+    const panel = document.getElementById(`saPanel-${t}`);
+    if (panel) panel.classList.toggle("hidden", t !== tab);
+    if (btn) {
+      btn.classList.toggle("bg-white", t === tab);
+      btn.classList.toggle("text-slate-900", t === tab);
+      btn.classList.toggle("shadow-xs", t === tab);
+      btn.classList.toggle("text-slate-600", t !== tab);
+    }
+  });
+}
+
+async function carregarSuperadminDados() {
+  if (!isSuperadminUser()) return;
+  const [orgRes, campRes, setRes, legRes] = await Promise.all([
+    fetch("/api/superadmin/organizations", noCache),
+    fetch("/api/superadmin/campaigns", noCache),
+    fetch("/api/superadmin/settings", noCache),
+    fetch("/api/superadmin/legal-acceptances", noCache),
+  ]);
+  if (orgRes.ok) superadminOrgs = await orgRes.json();
+  if (campRes.ok) superadminCampaigns = await campRes.json();
+  if (setRes.ok) superadminSettings = await setRes.json();
+  if (legRes.ok) superadminLegalLogs = await legRes.json();
+
+  renderSuperadminOrgs();
+  renderSuperadminCampaigns();
+  renderSuperadminSettings();
+  renderSuperadminLegalAcceptances();
+  switchSuperadminTab(currentSuperadminTab);
+}
+
+function renderSuperadminOrgs() {
+  const kpiEl = document.getElementById("saOrgsKpiGrid");
+  const listEl = document.getElementById("saOrgsList");
+  if (!kpiEl || !listEl) return;
+
+  const total = superadminOrgs.length;
+  const activeCount = superadminOrgs.filter((o) => o.status === "active").length;
+  const trialCount = superadminOrgs.filter((o) => o.status === "trial").length;
+  const suspendedCount = superadminOrgs.filter((o) => o.status === "suspended").length;
+
+  kpiEl.innerHTML = `
+    <div class="bg-white rounded-xl border border-slate-200 p-4"><div class="text-[11px] font-semibold uppercase text-slate-500">Total de Contas</div><div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${total}</div></div>
+    <div class="bg-white rounded-xl border border-emerald-200 p-4"><div class="text-[11px] font-semibold uppercase text-emerald-700">Ativas (Pagantes)</div><div class="font-display text-2xl font-extrabold text-emerald-800 mt-1">${activeCount}</div></div>
+    <div class="bg-white rounded-xl border border-amber-200 p-4"><div class="text-[11px] font-semibold uppercase text-amber-700">Em Trial</div><div class="font-display text-2xl font-extrabold text-amber-800 mt-1">${trialCount}</div></div>
+    <div class="bg-white rounded-xl border border-red-200 p-4"><div class="text-[11px] font-semibold uppercase text-red-700">Suspensas</div><div class="font-display text-2xl font-extrabold text-red-800 mt-1">${suspendedCount}</div></div>
+  `;
+
+  const q = (document.getElementById("saOrgSearch")?.value || "").trim().toLowerCase();
+  const filtered = superadminOrgs.filter((o) => {
+    if (!q) return true;
+    const hay = `${o.name} ${o.plan} ${o.status} ${o.promo_code} ${(o.admins || []).map((a) => `${a.username} ${a.email}`).join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const statusBadge = (st) => {
+    const map = {
+      active: "bg-emerald-100 text-emerald-900 border-emerald-200",
+      trial: "bg-amber-100 text-amber-900 border-amber-200",
+      past_due: "bg-orange-100 text-orange-900 border-orange-200",
+      suspended: "bg-red-100 text-red-900 border-red-200",
+    };
+    return `<span class="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${map[st] || "bg-slate-100 text-slate-700"}">${esc(st)}</span>`;
+  };
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhuma organização encontrada.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map((o) => {
+      const adminsStr = (o.admins || []).map((a) => `${esc(a.username)}${a.email ? ` (${esc(a.email)})` : ""}`).join(", ") || "—";
+      const trialInfo = o.trial_ends_at
+        ? `Trial até ${formatBR(o.trial_ends_at)} (${o.trial_days_remaining ?? 0}d restantes)`
+        : "Sem vencimento de trial";
+      return `
+      <div class="rounded-xl border ${o.status === "suspended" ? "border-red-300 bg-red-50/40" : "border-slate-200 bg-slate-50/60"} p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-display text-sm font-bold text-slate-900">#${o.id} • ${esc(o.name)}</span>
+            ${statusBadge(o.status)}
+            <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold uppercase">${esc(o.plan)}</span>
+            ${o.promo_code ? `<span class="px-2 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-bold">Cupom: ${esc(o.promo_code)}</span>` : ""}
+            ${o.is_platform_org ? `<span class="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold">Plataforma</span>` : ""}
+          </div>
+          <div class="text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+            <span><strong>Postos:</strong> ${o.station_count} / ${o.max_stations}</span>
+            <span><strong>Usuários:</strong> ${o.user_count}</span>
+            <span><strong>Aceite vigente:</strong> ${o.legal_accepted_count}</span>
+            <span>${esc(trialInfo)}</span>
+          </div>
+          <div class="text-[11px] text-slate-500"><strong>Admin(s):</strong> ${adminsStr}</div>
+          ${
+            o.status === "suspended"
+              ? `<div class="text-[11px] text-red-800 font-semibold">Motivo suspensão: ${esc(o.suspended_reason || "—")} ${o.suspended_at ? `(${esc(formatDateTimeBR(o.suspended_at))})` : ""}</div>`
+              : ""
+          }
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onclick="abrirModalEditarOrg(${o.id})" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold cursor-pointer">Plano / Trial</button>
+          ${
+            o.status === "suspended"
+              ? `<button type="button" onclick="reativarOrgSuperadmin(${o.id})" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer">Reativar</button>`
+              : !o.is_platform_org
+                ? `<button type="button" onclick="abrirModalSuspenderOrg(${o.id})" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer">Suspender</button>`
+                : ""
+          }
+        </div>
+      </div>
+    `;
+    })
+    .join("");
+}
+
+function abrirModalEditarOrg(orgId) {
+  const org = superadminOrgs.find((o) => o.id === orgId);
+  if (!org) return;
+  openGenericModal({
+    title: `Gerenciar Conta — ${org.name}`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Plano</label>
+            <select id="saEditOrgPlan" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+              ${["trial", "posto_unico", "rede", "corporativo"].map((p) => `<option value="${p}" ${org.plan === p ? "selected" : ""}>${p}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Status</label>
+            <select id="saEditOrgStatus" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+              ${["trial", "active", "past_due", "suspended"].map((s) => `<option value="${s}" ${org.status === s ? "selected" : ""}>${s}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Limite de Postos</label>
+            <input id="saEditOrgMaxStations" type="number" min="1" max="10000" value="${org.max_stations}" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Estender Trial (+ dias)</label>
+            <input id="saEditOrgExtendDays" type="number" min="0" max="365" value="0" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaSaveOrg" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Alterações</button>
+    `,
+  });
+  document.getElementById("btnSaSaveOrg").onclick = async () => {
+    const ext = parseInt(document.getElementById("saEditOrgExtendDays").value || "0", 10);
+    const payload = {
+      plan: document.getElementById("saEditOrgPlan").value,
+      status: document.getElementById("saEditOrgStatus").value,
+      max_stations: parseInt(document.getElementById("saEditOrgMaxStations").value || "1", 10),
+    };
+    if (ext > 0) payload.extend_trial_days = ext;
+    const res = await fetch(`/api/superadmin/organizations/${orgId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Erro ao atualizar organização."), "error");
+      return;
+    }
+    closeGenericModal();
+    await carregarSuperadminDados();
+    showToast("Organização atualizada com sucesso!", "success");
+  };
+}
+
+function abrirModalSuspenderOrg(orgId) {
+  const org = superadminOrgs.find((o) => o.id === orgId);
+  if (!org) return;
+  openGenericModal({
+    title: `Suspender Conta — ${org.name}`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-600">A suspensão bloqueia <strong>imediatamente</strong> o acesso operacional de todos os usuários, APIs e app da equipe desta organização, exibindo o motivo informado abaixo.</p>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Motivo da suspensão (obrigatório) *</label>
+          <textarea id="saSuspendReason" rows="3" maxlength="400" placeholder="Ex.: Inadimplência recorrente / Solicitação administrativa / Violação dos termos"
+            class="w-full border border-slate-300 rounded-lg px-3 py-2 outline-none focus:border-red-600"></textarea>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaConfirmSuspend" class="px-4 py-2 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Confirmar Suspensão</button>
+    `,
+  });
+  document.getElementById("btnSaConfirmSuspend").onclick = async () => {
+    const reason = (document.getElementById("saSuspendReason")?.value || "").trim();
+    if (reason.length < 3) {
+      showToast("Informe um motivo claro com pelo menos 3 caracteres.", "warning");
+      return;
+    }
+    const res = await fetch(`/api/superadmin/organizations/${orgId}/suspend`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Erro ao suspender organização."), "error");
+      return;
+    }
+    closeGenericModal();
+    await carregarSuperadminDados();
+    showToast(`Organização "${org.name}" suspensa imediatamente.`, "warning");
+  };
+}
+
+async function reativarOrgSuperadmin(orgId) {
+  const org = superadminOrgs.find((o) => o.id === orgId);
+  const res = await fetch(`/api/superadmin/organizations/${orgId}/reactivate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao reativar organização."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast(`Organização "${org ? org.name : orgId}" reativada!`, "success");
+}
+
+function renderSuperadminCampaigns() {
+  const listEl = document.getElementById("saCampaignsList");
+  if (!listEl) return;
+  if (!superadminCampaigns.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhuma campanha ou cupom cadastrado ainda.</div>`;
+    return;
+  }
+  listEl.innerHTML = superadminCampaigns
+    .map((c) => {
+      const statusCls = !c.active
+        ? "bg-slate-200 text-slate-600"
+        : c.expired || c.exhausted
+          ? "bg-amber-100 text-amber-900"
+          : "bg-emerald-100 text-emerald-900";
+      const statusLbl = !c.active ? "Inativo" : c.expired ? "Expirado" : c.exhausted ? "Esgotado" : "Ativo";
+      return `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono font-extrabold text-sm text-slate-900">${esc(c.code)}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${statusCls}">${statusLbl}</span>
+            ${c.extra_trial_days ? `<span class="px-2 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-bold">+${c.extra_trial_days}d trial</span>` : ""}
+            ${c.discount_percent ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">${c.discount_percent}% desc.</span>` : ""}
+            ${c.grant_max_stations ? `<span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 text-[10px] font-bold">até ${c.grant_max_stations} postos</span>` : ""}
+          </div>
+          ${c.description ? `<div class="text-slate-600">${esc(c.description)}</div>` : ""}
+          <div class="text-[11px] text-slate-500">
+            Usos: <strong>${c.uses_count}</strong>${c.max_uses ? ` / ${c.max_uses}` : " (ilimitado)"}
+            ${c.valid_until ? ` • Válido até ${formatBR(c.valid_until)}` : ""}
+            ${c.grant_plan ? ` • Plano: ${esc(c.grant_plan)}` : ""}
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" onclick="alternarCampanhaAtiva(${c.id}, ${!c.active})" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold cursor-pointer">${c.active ? "Desativar" : "Ativar"}</button>
+          <button type="button" onclick="excluirCampanhaSuperadmin(${c.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>
+        </div>
+      </div>
+    `;
+    })
+    .join("");
+}
+
+async function criarCampanhaSuperadmin() {
+  const maxStRaw = document.getElementById("saCampMaxStations").value.trim();
+  const maxUsesRaw = document.getElementById("saCampMaxUses").value.trim();
+  const validRaw = document.getElementById("saCampValidUntil").value.trim();
+  const payload = {
+    code: document.getElementById("saCampCode").value.trim().toUpperCase(),
+    description: document.getElementById("saCampDesc").value.trim(),
+    extra_trial_days: parseInt(document.getElementById("saCampExtraDays").value || "0", 10),
+    grant_plan: document.getElementById("saCampGrantPlan").value,
+    grant_max_stations: maxStRaw ? parseInt(maxStRaw, 10) : null,
+    discount_percent: parseInt(document.getElementById("saCampDiscount").value || "0", 10),
+    max_uses: maxUsesRaw ? parseInt(maxUsesRaw, 10) : null,
+    valid_until: validRaw || null,
+    active: true,
+  };
+  const res = await fetch("/api/superadmin/campaigns", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao criar campanha."), "error");
+    return;
+  }
+  document.getElementById("saCampCode").value = "";
+  document.getElementById("saCampDesc").value = "";
+  document.getElementById("saCampMaxStations").value = "";
+  document.getElementById("saCampMaxUses").value = "";
+  document.getElementById("saCampValidUntil").value = "";
+  await carregarSuperadminDados();
+  showToast(`Cupom "${body.code}" criado com sucesso!`, "success");
+}
+
+async function alternarCampanhaAtiva(campaignId, active) {
+  const res = await fetch(`/api/superadmin/campaigns/${campaignId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ active }),
+  });
+  if (!res.ok) {
+    const b = await res.json().catch(() => ({}));
+    showToast(extractApiError(b, "Erro ao atualizar campanha."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast(active ? "Campanha reativada." : "Campanha desativada.", "success");
+}
+
+async function excluirCampanhaSuperadmin(campaignId) {
+  const res = await fetch(`/api/superadmin/campaigns/${campaignId}`, { method: "DELETE" });
+  if (!res.ok) {
+    showToast("Erro ao excluir campanha.", "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast("Campanha excluída.", "success");
+}
+
+function renderSuperadminSettings() {
+  if (!superadminSettings) return;
+  const s = superadminSettings;
+  document.getElementById("saSetTrialDays").value = s.default_trial_days;
+  document.getElementById("saSetMaxStationsTrial").value = s.default_max_stations_trial;
+  document.getElementById("saSetTermsVersion").value = s.active_terms_version;
+  document.getElementById("saSetSupportEmail").value = s.support_email;
+  document.getElementById("saSetPublicSignup").checked = !!s.public_signup_enabled;
+  const infra = document.getElementById("saInfraStatusBox");
+  if (infra) {
+    const ep = s.email_provider || {};
+    infra.innerHTML = `
+      <div><strong>Banco de dados ativo:</strong> <code>${esc(s.db_backend || "sqlite")}</code></div>
+      <div><strong>Provedor de e-mail transacional:</strong> <code>${esc(ep.provider || "log_fallback")}</code> (${ep.configured ? "configurado" : "fallback log/dev"}) • Remetente: <code>${esc(ep.mail_from || "")}</code></div>
+    `;
+  }
+}
+
+async function salvarParametrosGlobais() {
+  const payload = {
+    default_trial_days: parseInt(document.getElementById("saSetTrialDays").value || "14", 10),
+    default_max_stations_trial: parseInt(document.getElementById("saSetMaxStationsTrial").value || "1", 10),
+    active_terms_version: document.getElementById("saSetTermsVersion").value.trim(),
+    support_email: document.getElementById("saSetSupportEmail").value.trim(),
+    public_signup_enabled: !!document.getElementById("saSetPublicSignup").checked,
+  };
+  const res = await fetch("/api/superadmin/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao salvar parâmetros."), "error");
+    return;
+  }
+  superadminSettings = body;
+  renderSuperadminSettings();
+  showToast("Parâmetros globais salvos com sucesso!", "success");
+}
+
+function renderSuperadminLegalAcceptances() {
+  const el = document.getElementById("saLegalAcceptancesList");
+  if (!el) return;
+  if (!superadminLegalLogs.length) {
+    el.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhum aceite registrado ainda.</div>`;
+    return;
+  }
+  el.innerHTML = `
+    <table class="w-full text-xs border-collapse">
+      <thead>
+        <tr class="text-left text-slate-500 border-b border-slate-200">
+          <th class="py-2 pr-2 font-semibold">Usuário</th>
+          <th class="py-2 pr-2 font-semibold">Organização</th>
+          <th class="py-2 pr-2 font-semibold">Versão</th>
+          <th class="py-2 pr-2 font-semibold">Data/Hora</th>
+          <th class="py-2 font-semibold">IP</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${superadminLegalLogs
+          .map(
+            (r) => `
+          <tr class="border-b border-slate-100">
+            <td class="py-2 pr-2 font-semibold text-slate-900">${esc(r.username)}</td>
+            <td class="py-2 pr-2 text-slate-700">${esc(r.organization_name)}</td>
+            <td class="py-2 pr-2"><span class="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[10px] font-bold">${esc(r.terms_version)}</span></td>
+            <td class="py-2 pr-2 text-slate-600">${esc(formatDateTimeBR(r.accepted_at))}</td>
+            <td class="py-2 font-mono text-[11px] text-slate-500">${esc(r.ip_address || "—")}</td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
 }
 
 // Fechar modais e popover com ESC ou clique fora

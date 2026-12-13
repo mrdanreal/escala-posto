@@ -1,0 +1,221 @@
+import json
+import logging
+import os
+import smtplib
+import urllib.error
+import urllib.request
+from email.message import EmailMessage
+from typing import Any, Union
+
+logger = logging.getLogger("escala.mailer")
+
+_DEV_OUTBOX_MAX = 50
+_dev_outbox: list[dict[str, Any]] = []
+
+
+def get_dev_outbox() -> list[dict[str, Any]]:
+    return list(_dev_outbox)
+
+
+def clear_dev_outbox() -> None:
+    _dev_outbox.clear()
+
+
+def _mail_from() -> str:
+    return (os.environ.get("MAIL_FROM") or "Escala Legal <no-reply@escalalegal.com.br>").strip()
+
+
+def get_email_provider_info() -> dict[str, Any]:
+    resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    smtp_host = (os.environ.get("SMTP_HOST") or "").strip()
+    if resend_key:
+        provider = "resend"
+        configured = True
+    elif smtp_host:
+        provider = "smtp"
+        configured = True
+    else:
+        provider = "log_fallback"
+        configured = False
+    return {
+        "provider": provider,
+        "configured": configured,
+        "mail_from": _mail_from(),
+    }
+
+
+def _send_via_resend(recipients: list[str], subject: str, html: str, text: str) -> dict[str, Any]:
+    api_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    payload: dict[str, Any] = {
+        "from": _mail_from(),
+        "to": recipients,
+        "subject": subject,
+        "html": html,
+    }
+    if text:
+        payload["text"] = text
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=data,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "EscalaLegal-Mailer/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+            return {"sent": True, "provider": "resend", "message_id": body.get("id"), "error": None}
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="ignore")[:200]
+        except Exception:
+            pass
+        logger.warning("Resend HTTP error %s: %s", exc.code, err_body)
+        return {"sent": False, "provider": "resend", "message_id": None, "error": f"HTTP {exc.code}"}
+    except Exception as exc:
+        logger.warning("Resend send error: %s", exc)
+        return {"sent": False, "provider": "resend", "message_id": None, "error": str(exc)}
+
+
+def _send_via_smtp(recipients: list[str], subject: str, html: str, text: str) -> dict[str, Any]:
+    host = (os.environ.get("SMTP_HOST") or "").strip()
+    port = int((os.environ.get("SMTP_PORT") or "587").strip())
+    user = (os.environ.get("SMTP_USER") or "").strip()
+    password = os.environ.get("SMTP_PASSWORD") or ""
+    use_ssl = (os.environ.get("SMTP_USE_SSL") or "").strip().lower() in ("1", "true", "yes")
+    use_tls = (os.environ.get("SMTP_USE_TLS") or "true").strip().lower() in ("1", "true", "yes")
+
+    msg = EmailMessage()
+    msg["From"] = _mail_from()
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = subject
+    msg.set_content(text or "Visualize este e-mail em um cliente compatível com HTML.")
+    msg.add_alternative(html, subtype="html")
+
+    try:
+        if use_ssl:
+            with smtplib.SMTP_SSL(host, port, timeout=10) as srv:
+                if user:
+                    srv.login(user, password)
+                srv.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=10) as srv:
+                if use_tls:
+                    srv.starttls()
+                if user:
+                    srv.login(user, password)
+                srv.send_message(msg)
+        return {"sent": True, "provider": "smtp", "message_id": None, "error": None}
+    except Exception as exc:
+        logger.warning("SMTP send error: %s", exc)
+        return {"sent": False, "provider": "smtp", "message_id": None, "error": str(exc)}
+
+
+def send_email(
+    to: Union[str, list[str]],
+    subject: str,
+    html: str,
+    text: str = "",
+) -> dict[str, Any]:
+    recipients = [to.strip()] if isinstance(to, str) else [str(r).strip() for r in to if str(r).strip()]
+    if not recipients:
+        return {"sent": False, "provider": "none", "message_id": None, "error": "Nenhum destinatário informado."}
+
+    info = get_email_provider_info()
+    if info["provider"] == "resend":
+        return _send_via_resend(recipients, subject, html, text)
+    if info["provider"] == "smtp":
+        return _send_via_smtp(recipients, subject, html, text)
+
+    entry = {
+        "to": recipients,
+        "from": info["mail_from"],
+        "subject": subject,
+        "text": text,
+        "html": html,
+    }
+    _dev_outbox.append(entry)
+    if len(_dev_outbox) > _DEV_OUTBOX_MAX:
+        del _dev_outbox[:-_DEV_OUTBOX_MAX]
+    logger.info("[MAILER FALLBACK] to=%s subject=%s", recipients, subject)
+    return {"sent": True, "provider": "log_fallback", "message_id": None, "error": None}
+
+
+def send_welcome_email(
+    to_email: str,
+    username: str,
+    org_name: str,
+    trial_days: int,
+    promo_code: str = "",
+) -> dict[str, Any]:
+    promo_line = f"<p>Cupom aplicado: <strong>{promo_code}</strong>.</p>" if promo_code else ""
+    promo_txt = f"\nCupom aplicado: {promo_code}." if promo_code else ""
+    subject = f"Bem-vindo ao Escala Legal 5x2 — {org_name}"
+    html = (
+        f"<p>Olá, <strong>{username}</strong>!</p>"
+        f"<p>Sua conta da organização <strong>{org_name}</strong> foi criada com sucesso no <strong>Escala Legal 5x2</strong>.</p>"
+        f"<p>Você possui <strong>{trial_days} dias de teste gratuito</strong> para montar turnos, cadastrar sua equipe e gerar escalas CLT 5x2 auditadas.</p>"
+        f"{promo_line}"
+        "<p>Lembrete legal: o Escala Legal é uma ferramenta de apoio algorítmico; revise sempre a escala final e as convenções coletivas (CCT/ACT) locais com seu departamento pessoal/contador.</p>"
+    )
+    text = (
+        f"Olá, {username}!\n\n"
+        f"Sua conta da organização {org_name} foi criada com sucesso no Escala Legal 5x2.\n"
+        f"Você possui {trial_days} dias de teste gratuito.{promo_txt}\n"
+    )
+    return send_email(to_email, subject, html, text)
+
+
+def send_password_reset_email(
+    to_email: str,
+    username: str,
+    reset_url: str,
+    token: str,
+    expires_minutes: int = 60,
+) -> dict[str, Any]:
+    subject = "Escala Legal 5x2 — Recuperação de senha"
+    html = (
+        f"<p>Olá, <strong>{username}</strong>.</p>"
+        "<p>Recebemos uma solicitação para redefinir a senha da sua conta no <strong>Escala Legal 5x2</strong>.</p>"
+        f'<p><a href="{reset_url}">Clique aqui para definir uma nova senha</a></p>'
+        f"<p>Se preferir, copie o código de recuperação abaixo na tela de redefinição (válido por {expires_minutes} minutos):</p>"
+        f"<p><code>{token}</code></p>"
+        "<p>Se você não solicitou esta alteração, ignore este e-mail com segurança.</p>"
+    )
+    text = (
+        f"Olá, {username}.\n\n"
+        f"Use o link abaixo para redefinir sua senha (válido por {expires_minutes} minutos):\n"
+        f"{reset_url}\n\n"
+        f"Token de recuperação: {token}\n\n"
+        "Se você não solicitou esta alteração, ignore este e-mail.\n"
+    )
+    return send_email(to_email, subject, html, text)
+
+
+def send_schedule_published_email(
+    to_emails: list[str],
+    station_name: str,
+    start_date: str,
+    end_date: str,
+    legal_hash: str,
+    event: str = "schedule.published",
+) -> dict[str, Any]:
+    if not to_emails:
+        return {"sent": False, "provider": "none", "message_id": None, "error": "Sem destinatários."}
+    action = "retificada e republicada" if event == "schedule.retified" else "publicada e congelada"
+    subject = f"Escala Legal 5x2 — Escala {action} ({station_name}: {start_date} a {end_date})"
+    html = (
+        f"<p>A escala do posto <strong>{station_name}</strong> ({start_date} a {end_date}) foi {action}.</p>"
+        f"<p>Assinatura SHA-256 do Laudo Técnico-Trabalhista: <code>{legal_hash}</code></p>"
+        "<p>Acesse o Escala Legal 5x2 para baixar o CSV de Folha/Contabilidade e o CSV de Ponto (REP-P).</p>"
+    )
+    text = (
+        f"A escala do posto {station_name} ({start_date} a {end_date}) foi {action}.\n"
+        f"Assinatura SHA-256: {legal_hash}\n"
+    )
+    return send_email(to_emails, subject, html, text)
