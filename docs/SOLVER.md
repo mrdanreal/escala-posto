@@ -1,0 +1,98 @@
+# Motor Trabalhista CLT (`solver.py`) e Reparo Mid-Month (`repair.py`)
+
+O núcleo matemático do sistema usa **Google OR-Tools CP-SAT** (`cp_model`) com versão de regras rastreada em `solver.LEGAL_RULESET_VERSION = "CLT-EC141-2026.1"`.
+
+---
+
+## 1. Fundamentos Trabalhistas e Aritmética Exata (`solver.py`)
+
+### 1.1 Hora Noturna Reduzida em Aritmética Inteira (`7/8`)
+Entre `22:00` (`1320 min`) e `05:00` (`300 min`), cada hora de relógio equivale a `52m30s` (Art. 73 §1º CLT), ou seja, fator `60 / 52.5 = 8/7`.
+
+Para evitar erro de ponto flutuante no CP-SAT, `compute_shift_metrics()` itera minuto a minuto (pulando a janela central de intervalo `_break_window`) somando **unidades inteiras**:
+- **Minuto diurno (`05:00`–`22:00`):** `+7` unidades.
+- **Minuto noturno (`22:00`–`05:00`):** `+8` unidades.
+- **Minutos computados:** `units / 7.0`.
+- **Conversão de teto:** um teto de `H` horas equivale exatamente a `int(H * 60 * 7)` unidades inteiras.
+
+### 1.2 Teto Semanal Escalonado (`legal_weekly_hours_for_date`)
+- `< 2026-12-16`: **44h/semana** (teto diário `8h` = `480 min`).
+- `2026-12-16` até `2027-12-15`: **42h/semana** (permite até `8h24min/dia` = `504 min` quando `allow_8h24_transition=True`).
+- `>= 2027-12-16`: **40h/semana** (teto diário `8h` = `480 min`).
+
+### 1.3 Janela Móvel de 24h (`overlap_units_in_24h`)
+Ao trocar de turno entre dia `d` (`s1`) e dia `d+1` (`s2`) quando `s2.start_min < s1.start_min`, calcula as unidades computadas de `s2` que caem dentro de `[s1.start_min, s1.start_min + 1440)`. Se `units(s1) + overlap > max_daily_units`, a transição `s1 -> s2` é proibida (evitando hora extra oculta na janela de 24h).
+
+### 1.4 OJ 360 TST (Turnos Ininterruptos de Revezamento)
+Aplicada **por frentista em turno variável** (`ignore_fixed_shift=True` ou `fixed_shift is None`): se o posto possui 2+ turnos com pelo menos 1 turno noturno (`night_min > 0`) e `allow_8h_revezamento_cct=False`, turnos noturnos com `computed_min > 360` (`> 6h`) ficam bloqueados para frentistas variáveis (sem bloquear quem tem turno fixo).
+
+---
+
+## 2. Modelo CP-SAT de Geração (`generate_schedule`)
+
+- **Variáveis:** `work[e, d, s] ∈ {0, 1}` (frentista `e` no dia `d` no turno `s`) e `worked_day[e, d] = sum_s work[e, d, s] ≤ 1`.
+- **Timeout:** `15.0s` (`solver.parameters.max_time_in_seconds = 15.0`).
+- **Restrições rígidas:**
+  1. **Cobertura mínima:** `sum_e work[e, d, s] >= shift.min_staff` para todo `(d, s)`.
+  2. **Ausências (`absences_json`):** bloqueiam `worked_day[e, d] == 0`. `FÉRIAS` e `ATESTADO` abatem proporcionalmente o teto semanal de dias (`max_work = min(avail, max(0, 5 - u_af))`) e de horas (`eff_cap = cap_units * max(0, 5 - u_af) // 5`), preservando o DSR. `FOLGA SOLIC.` consome folga semanal normalmente.
+  3. **Regime 5x2 + Teto Semanal EC 141:** por semana ISO (`isocalendar`), respeita `max_work`, piso semanal e teto de horas computadas. Com `compensate_holidays_in_scale=True`, trabalho em feriado reduz proporcionalmente os dias devidos na semana.
+  4. **Máximo 6 dias consecutivos (OJ 410):** qualquer janela de 7 dias soma `≤ 6`, considerando `prev_consecutive_days` (0–6) na borda inicial.
+  5. **Rodízio de domingos:** `F` (`1x1`: janela de 2 domingos `≤ 1`) e `M` (`2x1`: janela de 3 domingos `≤ 2`), respeitando `prev_sundays_streak` (0–2).
+  6. **Interjornada, Súmula 110 e Janela 24h:**
+     - `11h` (`660 min`) entre dias consecutivos (`d` → `d+1`).
+     - `35h` (`2100 min`) com 1 dia de folga (`d` → `d+2`).
+     - `59h` (`3540 min`) com 2 dias de folga (`d` → `d+3`).
+     - Janela móvel de 24h quando `prevent_24h_window_overtime=True`.
+- **Função Objetivo (minimização de penalidades):**
+  - **Equidade de domingos por gênero (`peso 20`):** minimiza `max_sundays - min_sundays` dentro de `M` e dentro de `F`.
+  - **Backup de almoço (`peso 3`):** quando `prefer_lunch_backup=True`, `break_minutes > 0` e `min_staff <= 2`, adiciona `sum(work) + 3 * u3 >= 3` (prefere `>= 3` pessoas no turno sem inviabilizar turnos menores).
+  - **Estabilidade em rodízio (`peso 6`):** penaliza cada troca de turno entre dias consecutivos (`s1 != s2`) para frentistas variáveis.
+
+---
+
+## 3. Auditoria CLT (`audit_schedule_consistency`) e Laudo de 10 Regras
+
+A auditoria valida escalas geradas ou editadas manualmente, gerando `consistency.issues` (com `severity: "error" | "warning"`), `payroll_by_competence` (`YYYY-MM`) e `legal_report` (`overall_status: "conforme" | "ressalvas" | "inconsistente"`):
+
+| Regra no Laudo (`id`) | Códigos de Issue monitorados | Base Legal |
+| --- | --- | --- |
+| `weekly_5x2_cap` | `WEEKLY_5X2`, `WEEKLY_HOURS_CAP` | EC 141/2026, Portaria MTE 2.041/2026 |
+| `max_consecutive_dsr` | `MAX_CONSECUTIVE`, `NO_WEEKLY_DSR` | Art. 67 CLT, Lei 605/1949, OJ 410 TST |
+| `sunday_rotation` | `SUNDAY_STREAK` | Art. 386 CLT (`F 1x1`), Lei 10.101/2000 (`M 2x1`) |
+| `interjornada_11h` | `INTERJORNADA_11H` | Art. 66 CLT |
+| `sumula_110_dsr` | `SUMULA_110` | Súmula 110 TST, Portaria 2.041 Art. 4º |
+| `rolling_24h_window` | `WINDOW_24H` | Art. 58 e 59 CLT |
+| `intrajornada_break` | `lunch_alerts > 0` (`warning`) | Art. 71 CLT, Art. 611-A III CLT |
+| `night_and_oj360` | `OJ360_REVEZAMENTO` | Art. 73 §1º CLT, OJ 360 TST |
+| `absences_and_vacations` | `ABSENCE_CONFLICT`, `WEEKLY_5X2_ABATED`, `NO_WEEKLY_DSR` | Art. 134 §1º/§3º CLT, Lei 605/1949 |
+| `holidays_and_coverage` | `MIN_STAFF`, `MISSING_EMPLOYEE`, `UNKNOWN_SHIFT` | Súmula 146 TST, Portaria MTE 1.316/2026 |
+
+Issues adicionais fora do laudo legal: `FIXED_SHIFT_VIOLATION` e `EMPLOYEE_OFFBOARDED` (frentista presente na escala mas removido do cadastro atual).
+
+---
+
+## 4. Reparo Mid-Month e Cobertura (`repair.py`)
+
+Projetado para absorver imprevistos (atestado, demissão, falta) sem reescrever o passado nem bagunçar a escala já comunicada à equipe.
+
+### 4.1 Escada de Modos (`REPAIR_LADDER` e `REPAIR_MODES`)
+Quando a API recebe `mode: "auto"`, testa sequencialmente a `REPAIR_LADDER` até o primeiro plano viável:
+1. **`minimal`:** CLT rígida, turnos fixos rígidos, cobertura mínima rígida; minimiza células alteradas (`peso 100`) e número de pessoas impactadas (`peso 300`).
+2. **`flex_fixed` (Plano B):** permite desviar frentistas de turno fixo pontualmente (`peso 400` por desvio; nunca viola turno noturno > 6h sem CCT).
+3. **`coverage_gap` (Plano B):** mantém CLT 100% intacta e adiciona folga `shortfall_vars` na cobertura mínima (`peso 10.000` por vaga descoberta), reportando `coverage_shortfall` para reforço externo.
+4. **`regenerate` (sob demanda):** regenera todo o período `>= cutoff`, preservando passado e células fixadas pelo gerente (`pinned`), com pesos suaves (`change_weight = 1`, `touched_weight = 0`, troca de turno `peso 6`).
+
+### 4.2 Detalhes Críticos de Implementação do Reparo
+- **Passado imutável + exceção de fato documentado:** dias `< cutoff` viram constantes no modelo, exceto ausências registradas em `employees.absences_json` (ex.: atestado retroativo), que prevalecem até no passado.
+- **Tolerância a violações passadas (`add_le` / `add_ge`):** se o passado já violou uma restrição, o futuro absorve apenas o limite restante em vez de tornar o modelo inviável; o piso semanal de dias trabalhados vira variável soft (`underwork_vars`, `peso 250`) para não travar a busca.
+- **Parâmetros CP-SAT:** `max_time_in_seconds = 10.0`, `num_search_workers = 8`.
+- **Assistente pontual (`coverage_candidates`):** simula trocar cada frentista ativo para `(target_iso, target_shift)`, roda `audit_schedule_consistency` e compara o conjunto de issues antes × depois, ordenando quem entra sem gerar novos erros (`folga_para_turno` antes de `troca_de_turno`, menor `days_worked`).
+- **Diff e urgência (`diff_schedules` + `MIN_NOTICE_HOURS = 48`):** agrupa mudanças `before → after` por funcionário para compor a lista *"quem precisa ser avisado"* e marca `urgent: true` quando a data alterada começa em menos de 48h.
+
+---
+
+## 5. Como Evoluir Regras Trabalhistas com Segurança
+
+1. **Preserve o congelamento histórico (*tempus regit actum*):** escalas já publicadas carregam `published_snapshot` com o `ruleset_version` da época. Ao mudar uma regra legal relevante, incremente `LEGAL_RULESET_VERSION` (ex.: `"CLT-EC141-2026.2"`) — a UI e a API sinalizarão `ruleset_superseded: true` nas escalas antigas sem reescrever o passado.
+2. **Mantenha paridade entre `generate_schedule`, `plan_schedule_repair` e `audit_schedule_consistency`:** toda nova restrição rígida no gerador precisa ser espelhada tanto no reparo (`repair.py`) quanto na auditoria (`solver.py`), acompanhada de testes em `tests/test_solver.py` e `tests/test_repair_flow.py`.
+3. **Não quebre `compute_schedule_legal_hash`:** se precisar alterar o payload canônico da assinatura SHA-256, versione a chave `"schema"` (`escala-legal-hash-v2`) mantendo suporte de verificação para `escala-legal-hash-v1`.

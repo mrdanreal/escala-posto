@@ -1,44 +1,37 @@
-# Contexto do Projeto: Escala Legal 5x2 — Posto de Combustíveis (Multi-Posto)
+# Contexto do Projeto: Escala Legal 5x2 — SaaS Multi-Tenant & Multi-Posto
+
+> Documentação completa para onboarding, manutenção e suporte em produção disponível em `README.md` e em `docs/` (`ARCHITECTURE.md`, `DATABASE.md`, `API.md`, `SOLVER.md`, `RUNBOOK.md`).
 
 ## Visão Geral
-Sistema web para geração otimizada de escalas de trabalho (>= 30 dias) para frentistas de postos de combustíveis no Brasil, com controle por posto, autenticação por perfis (`admin`, `gerente`, `usuario`), histórico em SQLite, calendário interativo de feriados por posto, gestão de ausências (férias/atestados/folgas), virada automática de mês, impressão limpa para mural e exportação CSV.
+Plataforma web SaaS multi-tenant e multi-posto para geração otimizada, auditoria CLT, publicação congelada com assinatura SHA-256, reparo mid-month, retificação versionada, distribuição via App da Equipe (`/equipe`), e-mail transacional e exportação/integração (Folha, REP-P, JSON, Webhooks e API Pull) de escalas 5x2 (30 a 90 dias) para postos de combustíveis no Brasil.
 
 ## Stack Tecnológica
-- **Linguagem:** Python 3.12 (64-bit no Windows)
-- **Backend:** FastAPI + Uvicorn + Pydantic v2
-- **Motor de Otimização:** Google OR-Tools (`cp_model` / CP-SAT)
-- **Banco de Dados:** SQLite3 nativo (`escala.db`), armazenado em `DATA_DIR` (padrão `.`, em nuvem `/data`)
-- **Autenticação e Segurança:** Cookie `HttpOnly` (`Secure` automático em HTTPS) assinado via HMAC-SHA256 (`APP_SECRET` ou `.secret_key`), senhas PBKDF2-HMAC-SHA256, cabeçalhos HTTP de segurança (`DENY`, `nosniff`, `no-store` em `/api/*`), rate limiting no `/api/login` (5 falhas em 5 min -> HTTP 429) e alerta de senha padrão (`must_change_password`).
-- **Frontend:** SPA em `static/index.html` usando Tailwind CSS (CDN) + Vanilla JS (sem build step).
-- **Testes:** `pytest` + `httpx` (`tests/test_solver.py` e `tests/test_api.py`).
-
-## Estrutura de Arquivos
-- `solver.py`: Regras trabalhistas, cálculo de hora noturna reduzida (aritmética inteira 7/8), ausências (`FÉRIAS`, `ATESTADO`, `FOLGA SOLIC.`) e modelo CP-SAT (`generate_schedule`).
-- `database.py`: Inicialização e migrações automáticas do SQLite (`init_db`), hash de senhas e seed inicial.
-- `main.py`: Servidor FastAPI, middleware de segurança, rate limit, RBAC (`admin`, `gerente`, `usuario`), CRUD de postos/usuários, `/carryover`, `/holidays`, `/config`, `/generate` e `/schedules`.
-- `static/index.html`: Interface web completa (login, painel admin com CRUD de postos/usuários + reset de senha, calendário de feriados por posto com nomeação, modal de ausências por frentista, virada automática, histórico com exclusão, impressão para mural via `@media print`, exportação CSV).
-- `tests/test_solver.py` e `tests/test_api.py`: Suíte de testes automatizados (9 testes).
-- `popular_teste.py`: Script auxiliar para popular 4 postos, 36 frentistas, gerentes, feriados aleatórios em jan/2027 e escalas de teste (não usar em produção).
-- `railway.json`: Configuração de deploy (Railpack + Uvicorn).
-- `requirements.txt`, `pytest.ini`, `.gitignore`, `iniciar.bat`.
+- **Linguagem:** Python 3.12 (64-bit)
+- **Backend:** FastAPI + Uvicorn + Pydantic v2 (`main.py` — 69 rotas HTTP; `legal.py`; `mailer.py`)
+- **Motor de Otimização & Reparo:** Google OR-Tools (`cp_model` / CP-SAT) em `solver.py` (`LEGAL_RULESET_VERSION = "CLT-EC141-2026.1"`) e `repair.py`
+- **Banco de Dados (dual backend):** **PostgreSQL** (`psycopg2-binary` via `DATABASE_URL`) ou **SQLite3** (`<DATA_DIR>/escala.db`) em `database.py` (15 tabelas, isolamento por `organization_id`)
+- **E-mail Transacional (`mailer.py`):** Resend (`RESEND_API_KEY`) > SMTP (`SMTP_HOST`) > `log_fallback` (`_dev_outbox`)
+- **Autenticação, Multi-Tenancy e Segurança:**
+  - Painel: cookie `escala_session` (`HttpOnly`, `SameSite=Lax`, `Secure` em HTTPS) assinado HMAC-SHA256 (`APP_SECRET` ou `.secret_key`), senhas PBKDF2-HMAC-SHA256 (120k iter.), rate limit em memória (login/signup/forgot-password com `_TRUSTED_PROXY_NETWORKS`), RBAC (`superadmin`, `admin`, `gerente` multi-posto N:N via `user_stations`, `usuario` leitura), suspensão imediata (`403`) e gate de aceite do Marco Legal (`legal.py`, `HTTP 428`).
+  - App da Equipe (`/equipe`): link pessoal `/equipe#t=<token>` → `localStorage` → header `X-Crew-Token` (hash SHA-256 em `crew_access`).
+  - Integrações pagas (gate `HTTP 402` via `stations.billing_status == 'active'`): API Pull `Bearer el_...` e Webhooks assinados `X-EscalaLegal-Signature: sha256=...` com proteção SSRF (DNS + bloqueio de IPs privados).
+- **Frontend:** HTML + Tailwind CSS (CDN) + Vanilla JS sem build step (`static/index.html`, `static/app.js`, `static/styles.css`, `static/crew.html`, `static/crew.js`).
+- **Testes:** `pytest` + `httpx` (`tests/test_solver.py`: 14, `tests/test_api.py`: 13, `tests/test_phase2_saas.py`: 7, `tests/test_repair_flow.py`: 4 — total **38 testes**).
 
 ## Regras de Negócio e Legislação Trabalhista Brasileira (Obrigatórias)
-1. **Escala 5x2 (EC nº 141/2026 + Portaria MTE nº 2.041/2026):**
-   - 5 dias de trabalho e 2 dias de RSR (24h cada) por semana (não precisam ser consecutivos).
-   - Teto semanal automático por data: `44h` (< 16/12/2026), `42h` (16/12/2026 a 15/12/2027, até `8h24min/dia`), `40h` (>= 16/12/2027).
-2. **Máximo de Dias Consecutivos (OJ 410 / Tema 265 TST):** máximo 6 dias seguidos sem folga (considera `prev_consecutive_days`).
+1. **Escala 5x2 e Teto Semanal (EC nº 141/2026 + Portaria MTE nº 2.041/2026):** 5 dias de trabalho + 2 RSR por semana ISO; teto `44h` (< 16/12/2026), `42h` (16/12/2026–15/12/2027, até `8h24min/dia`), `40h` (>= 16/12/2027).
+2. **Máximo de Dias Consecutivos (OJ 410 / Tema 265 TST):** máx. 6 dias seguidos (considera `prev_consecutive_days`).
 3. **Domingos:** Homens `2x1` (Lei 10.101/2000); Mulheres `1x1` (Art. 386 CLT / Portaria 2.041/2026), considerando `prev_sundays_streak`.
-4. **Troca de Turno e Intervalos:**
-   - Intrajornada (Art. 71 CLT): >= 60 min (>6h) ou 30 min com CCT; >= 15 min (4h–6h).
-   - Interjornada (Art. 66 CLT): >= 11h.
-   - Súmula 110 TST / Portaria 2.041 Art. 4º: >= 35h com 1 folga; >= 59h com 2 folgas.
-   - Janela móvel de 24h (`prevent_24h_window_overtime=True`) na opção `ignore_fixed_shift=True`.
-5. **Hora Noturna Reduzida e Revezamento (Art. 73 §1º CLT, OJ 360 TST):** 22h–05h = 52m30s; rodízio com turno noturno limita jornada diária a 6h salvo CCT.
-6. **Ausências (`absences_json`):** `ferias` e `atestado` reduzem os dias devidos na semana (`5 - u_total` mínimo até `min(avail, 5)` máximo); `folga` (solicitada) consome descanso semanal normalmente.
-7. **Feriados por Posto (`stations.holidays_json`):** isolados por posto, com nomeação personalizada (`[{date, name}]`). Trabalho em feriado apurado para pagamento em dobro ou folga compensatória (Portaria MTE 1.316/2026 + Súmula 146 TST).
-8. **Cobertura Simultânea e Almoço:** `>= min_staff` por turno; `prefer_lunch_backup=True` usa `sum(work) + 3 * u3 >= 3` para não inviabilizar turnos com `min_staff=1`.
+4. **Intervalos e Trocas de Turno:** Intrajornada Art. 71 CLT (`>= 60 min` >6h ou `30 min` CCT; `>= 15 min` 4h–6h), Interjornada Art. 66 CLT (`>= 11h`), Súmula 110 TST (`>= 35h` com 1 folga; `>= 59h` com 2 folgas) e janela móvel de 24h (`prevent_24h_window_overtime=True`).
+5. **Hora Noturna Reduzida e Revezamento (Art. 73 §1º CLT, OJ 360 TST):** 22h–05h = 52m30s em aritmética inteira exata (`8/7`); frentistas em turno variável ficam impedidos de trabalhar em turno noturno >6h sem `allow_8h_revezamento_cct=True`.
+6. **Ausências (`absences_json`):** `ferias` e `atestado` abatem proporcionalmente dias (`max_work = min(avail, max(0, 5 - u_af))`) e teto semanal EC 141 preservando DSR; férias exigem `>= 5` dias por parcela, sem sobreposição e sem início nos 2 dias anteriores a feriado (Art. 134 §1º e §3º CLT). `folga` consome descanso semanal normalmente.
+7. **Congelamento, Reparo e Retificação:** publicação exige `error_count == 0`, congela `published_snapshot` (*tempus regit actum*) e grava `legal_hash` SHA-256 (`escala-legal-hash-v1`). Alterações em escalas publicadas passam por `repair.py` / `POST /retify` (passado `< cutoff_date` imutável, arquivamento em `schedule_versions`, aviso de urgência `< 48h`).
+8. **Feriados por Posto (`stations.holidays_json`):** isolados por posto (`[{date, name}]`), apurados para dobra ou folga compensatória (Portaria MTE 1.316/2026 + Súmula 146 TST).
 
-## Comandos Importantes
-- Testes: `.venv\Scripts\python.exe -m pytest -v` (ou `pytest -v` com `pytest.ini`).
-- Servidor local: `iniciar.bat` ou `.venv\Scripts\python.exe -m uvicorn main:app --reload`.
-- **Regra de datas no Frontend:** Nunca usar `new Date("YYYY-MM-DD")`; usar sempre `parseISODateLocal` / `toISODateLocal`.
+## Convenções Críticas de Desenvolvimento
+- **Isolamento Multi-Tenant & SQL Dual:** validar sempre `organization_id` nas rotas operacionais e manter SQL compatível com `_translate_sql_for_postgres()` (e `_PG_ID_TABLES`).
+- **Invariante de Banco (`employees`):** `PUT /api/stations/{id}/config` apaga e reinsere `shifts` e `employees`; nunca referenciar `employees.id` em outras tabelas — usar sempre `(station_id, employee_ext_id)`.
+- **Paridade CLT:** manter `solver.py` (`generate_schedule` + `audit_schedule_consistency`) e `repair.py` alinhados; não alterar o schema canônico `escala-legal-hash-v1` sem versionamento.
+- **Datas no Frontend:** nunca usar `new Date("YYYY-MM-DD")`; usar `parseISODateLocal` / `toISODateLocal` em `static/app.js`.
+- **Cache-busting estático:** incrementar `?v=` em `static/index.html` e `static/crew.html` ao alterar `app.js`, `crew.js` ou `styles.css`.
+- **Comandos:** `python -m pytest -v` (38 testes) | `python -m uvicorn main:app --reload` | Nunca executar `popular_teste.py` em produção.
