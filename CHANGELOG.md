@@ -5,16 +5,20 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Segurança** e **Atualização Legal** (mudança de `LEGAL_RULESET_VERSION` ou da versão dos Termos/Marco Legal).
 
-> As versões de `0.1.0` a `0.6.1` foram atribuídas retroativamente a partir do histórico de PRs. As tags `vX.Y.Z` correspondentes ainda **não** existem no GitHub e devem ser criadas sobre os commits indicados.
+> As versões de `0.1.0` a `0.6.1` foram atribuídas retroativamente a partir do histórico de PRs; as tags `v0.1.0` a `v0.6.1` foram criadas sobre os commits indicados.
 
 ---
 
 ## [Não lançado]
 
 ### Adicionado
-- Governança do projeto: atores, matriz RACI, cadência, matriz de riscos, releases e ambientes, suporte e SLA, LGPD e KPIs (`docs/gestao/`).
-- Registro de decisões de arquitetura (ADRs 0001–0007 em `docs/adr/`).
-- CI no GitHub Actions (`pytest` + checagem de sintaxe do frontend), template de PR com Definition of Done, templates de issue, `CODEOWNERS`, `CONTRIBUTING.md`, `SECURITY.md` e este `CHANGELOG.md`.
+- Governança do projeto: atores, matriz RACI, cadência, matriz de riscos, releases e ambientes, suporte e SLA, LGPD e KPIs (`docs/gestao/`) ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
+- Registro de decisões de arquitetura (ADRs 0001–0007 em `docs/adr/`) ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
+- CI no GitHub Actions (`pytest` + checagem de sintaxe do frontend), template de PR com Definition of Done, templates de issue, `CODEOWNERS`, `CONTRIBUTING.md`, `SECURITY.md` e este `CHANGELOG.md` ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
+- Tags retroativas `v0.1.0` a `v0.6.1` criadas no repositório.
+
+### Alterado
+- Calibração dos documentos de gestão com as decisões do PO: proteção da `main` ativada (exigindo PR + check `testes`), RPO/RTO definidos em 6h/6h, SLA aprovado, ausência de backups nativos no Railway registrada, e-mail provisório de suporte documentado e marcos de revisão agendados (antes de produção plena e ~1 mês após produção).
 
 ---
 

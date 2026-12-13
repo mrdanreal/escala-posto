@@ -13,10 +13,10 @@ Este documento define **quem decide, quem executa e quem é consultado** no Esca
 | **Patrocinador / Product Owner (PO)** | Visão, priorização do backlog, aprovação de escopo, preços e roadmap; aceite final das entregas. | MrDan ([@mrdanreal](https://github.com/mrdanreal)) |
 | **Mantenedor / Tech Lead** | Arquitetura, revisão e merge de PRs, releases, decisões técnicas (ADRs) e segurança. | MrDan (acumula) |
 | **Agentes de Desenvolvimento (Cursor Cloud Agents)** | Implementam PRs a partir de tarefas do tracker, escrevem testes e documentação. Nunca fazem merge sem aprovação humana. | Coordenador + workers do Projeto "ESCALA" |
-| **Segundo Revisor de Código** | Revisão independente de PRs críticos (motor CLT, segurança, migrações, billing). | **A designar** |
-| **Operação / Suporte N1–N2** | Atendimento de clientes, triagem de incidentes, execução do [Runbook](../RUNBOOK.md). | **A designar** (hoje MrDan) |
-| **Consultoria Jurídica Trabalhista** | Valida interpretações da CLT/EC 141/TST antes de cada alteração de `LEGAL_RULESET_VERSION` e revisa o texto do Marco Legal (`legal.py`). | **A contratar** (previsto na seção 6.2 do roadmap) |
-| **Encarregado de Dados (LGPD)** | Canal com titulares e ANPD, inventário de dados e resposta a incidentes de privacidade (ver [LGPD](LGPD.md)). | **A designar** — avaliar dispensa para agente de pequeno porte (Resolução CD/ANPD nº 2/2022), mantendo canal de contato publicado. |
+| **Segundo Revisor de Código** | Revisão independente de PRs críticos (motor CLT, segurança, migrações, billing). | **A designar** (hoje MrDan — revisar ~1 mês após produção) |
+| **Operação / Suporte N1–N2** | Atendimento de clientes, triagem de incidentes, execução do [Runbook](../RUNBOOK.md). | **A designar** (hoje MrDan — revisar ~1 mês após produção) |
+| **Consultoria Jurídica Trabalhista** | Valida interpretações da CLT/EC 141/TST antes de cada alteração de `LEGAL_RULESET_VERSION` e revisa o texto do Marco Legal (`legal.py`). | **A contratar** (previsto na seção 6.2 do roadmap — revisar ~1 mês após produção) |
+| **Encarregado de Dados (LGPD)** | Canal com titulares e ANPD, inventário de dados e resposta a incidentes de privacidade (ver [LGPD](LGPD.md)). | **A designar** (hoje MrDan — revisar ~1 mês após produção; avaliar dispensa para agente de pequeno porte, Resolução CD/ANPD nº 2/2022, mantendo canal de contato publicado) |
 
 ### 1.2 Atores Externos (Usuários do Sistema)
 
@@ -33,9 +33,9 @@ Este documento define **quem decide, quem executa e quem é consultado** no Esca
 
 | Fornecedor | Uso | Risco associado (ver [Riscos](RISCOS.md)) |
 | --- | --- | --- |
-| **Railway** | Hospedagem, PostgreSQL / Volume `/data`, deploy automático. | Indisponibilidade, perda de volume, limites de plano. |
+| **Railway** | Hospedagem, PostgreSQL / Volume `/data`, deploy automático. | Indisponibilidade, ausência de backups nativos (R-05), perda de volume, limites de plano. |
 | **Resend / provedor SMTP** | E-mail transacional (boas-vindas, reset de senha, escala publicada). | Entregabilidade, credenciais. |
-| **GitHub** | Código-fonte, PRs, CI (GitHub Actions). | Acesso indevido, ausência de proteção de branch. |
+| **GitHub** | Código-fonte, PRs, CI (GitHub Actions). | Acesso indevido, indisponibilidade do CI. |
 | **Google OR-Tools** | Motor CP-SAT. | Mudanças de API entre versões (`ortools>=9.11`). |
 | **CDNs (Tailwind CSS, Google Fonts)** | Estilo do frontend no navegador. | Bloqueio em redes restritas. |
 | **Gateway de Pagamento (futuro: Asaas ou Stripe)** | Cobrança recorrente (Fase 3). | Decisão pendente — registrar em ADR. |
@@ -88,6 +88,14 @@ Este documento define **quem decide, quem executa e quem é consultado** no Esca
 | **Teste de restauração de backup** | Trimestral | Mantenedor | [Releases e Ambientes](RELEASES-E-AMBIENTES.md) §5 | Evidência do teste, RTO medido |
 | **Revisão pós-incidente** | Até 5 dias úteis após P1/P2 | Mantenedor, Suporte | Linha do tempo do incidente | Causa raiz, ações corretivas no tracker |
 | **Planejamento de fase** | Ao fim de cada fase do roadmap | PO, Mantenedor | KPIs, riscos, backlog | Escopo e critérios de saída da próxima fase |
+
+### 4.1 Marcos de Revisão Agendados (Lembretes)
+
+| Marco | O que revisar / executar | Dono |
+| --- | --- | --- |
+| **Antes de produção plena** | Criar e-mail dedicado de suporte (substituindo o provisório `criaescalafacil@gmail.com`) e configurar em `app_settings.support_email` e `MAIL_FROM`. | PO / Mantenedor |
+| **Antes de produção plena** | Implantar backup automatizado a cada 6 horas fora do Railway (Railway não oferece backups nativos; RPO/RTO = 6h/6h). | Mantenedor |
+| **~1 mês após entrada em produção** | Revisar todos os papéis em aberto (2º revisor, suporte N1–N2, consultoria jurídica, encarregado LGPD). Ao designar 2º revisor, habilitar exigência de 1 aprovação + Code Owner na proteção da `main`. | PO |
 
 ---
 

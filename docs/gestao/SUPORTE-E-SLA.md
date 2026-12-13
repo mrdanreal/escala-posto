@@ -1,6 +1,6 @@
 # Suporte, Severidades e SLA
 
-Define como pedidos de clientes e incidentes são recebidos, classificados, atendidos e encerrados. Os prazos abaixo são **metas internas propostas** até que um SLA contratual seja publicado nos planos comerciais.
+Define como pedidos de clientes e incidentes são recebidos, classificados, atendidos e encerrados. Os prazos abaixo são **metas internas aprovadas pelo PO em 13/12/2026** (valem até que um SLA contratual seja publicado nos planos comerciais).
 
 ---
 
@@ -8,7 +8,7 @@ Define como pedidos de clientes e incidentes são recebidos, classificados, aten
 
 | Canal | Quem usa | Observação |
 | --- | --- | --- |
-| E-mail de suporte (`app_settings.support_email`) | Clientes (`admin`, `gerente`) | Exibido na UI e nas mensagens de conta suspensa. Confirmar que o endereço configurado existe e é monitorado. |
+| E-mail de suporte (`app_settings.support_email`) | Clientes (`admin`, `gerente`) | Exibido na UI e nas mensagens de conta suspensa. **Canal provisório atual:** `criaescalafacil@gmail.com` (acesso de MrDan — atualizar `app_settings.support_email` no painel superadmin, pois o padrão do banco é `suporte@escalalegal.com.br`). **Lembrete antes de produção plena:** criar conta de e-mail dedicada de suporte e atualizar `app_settings.support_email` e `MAIL_FROM`. |
 | WhatsApp prioritário | Clientes do plano Rede/Corporativo | Previsto nos planos comerciais; **a implantar**. |
 | Issues do GitHub (templates em `.github/ISSUE_TEMPLATE/`) | Equipe interna | Registro técnico de bugs e melhorias; **nunca** colar dados pessoais de clientes. |
 | Monitoramento / logs do Railway | Mantenedor | Fonte de detecção de incidentes (ver §5). |
@@ -24,16 +24,16 @@ Define como pedidos de clientes e incidentes são recebidos, classificados, aten
 
 > Qualquer suspeita de **regra trabalhista calculada errado** em escala já publicada é tratada no mínimo como **P2**, pois afeta a responsabilidade legal do cliente.
 
-## 3. Metas de Atendimento (propostas)
+## 3. Metas de Atendimento (aprovadas pelo PO em 13/12/2026)
 
 | Nível | Primeira resposta | Contorno / mitigação | Correção definitiva | Comunicação ao cliente |
 | --- | --- | --- | --- | --- |
-| **P1** | 1 hora | 4 horas (alinhado ao RTO) | 2 dias úteis | A cada 2 horas até mitigar |
+| **P1** | 1 hora | 6 horas (alinhado ao RTO) | 2 dias úteis | A cada 2 horas até mitigar |
 | **P2** | 4 horas úteis | 1 dia útil | 5 dias úteis | Diária |
 | **P3** | 1 dia útil | 5 dias úteis | Próxima release | Ao concluir |
 | **P4** | 2 dias úteis | — | Backlog priorizado pelo PO | Ao concluir |
 
-Horário de suporte padrão proposto: dias úteis, 08h–18h (horário de Brasília). P1 é atendido fora desse horário em regime de melhor esforço enquanto não houver escala de plantão.
+Horário de suporte padrão aprovado: dias úteis, 08h–18h (horário de Brasília). P1 é atendido fora desse horário em regime de melhor esforço enquanto não houver escala de plantão.
 
 ## 4. Fluxo de Atendimento
 
