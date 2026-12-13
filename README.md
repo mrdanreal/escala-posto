@@ -48,7 +48,8 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 | `popular_teste.py` | Script **destrutivo** de demonstração/desenvolvimento (apaga dados e gera 4 postos fictícios). **Nunca executar em produção.** |
 | `railway.json`, `.python-version`, `requirements.txt`, `pytest.ini` | Configuração de runtime, dependências, testes e deploy no Railway. |
 | `iniciar.bat` | Atalho de execução local no Windows (`.venv\Scripts\python.exe`). |
-| `docs/` | Documentação técnica completa de arquitetura, banco, API, motor CLT e runbook de produção. |
+| `docs/` | Documentação técnica completa de arquitetura, banco, API, motor CLT e runbook de produção; `docs/adr/` (decisões) e `docs/gestao/` (gestão do projeto). |
+| `.github/` | CI (`workflows/ci.yml`), template de PR com Definition of Done, templates de issue e `CODEOWNERS`. |
 
 ---
 
@@ -119,3 +120,13 @@ Veja o template completo em [`.env.example`](.env.example).
 | **[`docs/DATABASE.md`](docs/DATABASE.md)** | Camada dual SQLite/PostgreSQL, schema das **15 tabelas**, payloads JSON, migrações inline e invariantes críticos (`ext_id`, `legal_hash`, *tempus regit actum*, isolamento `organization_id`). |
 | **[`docs/API.md`](docs/API.md)** | Referência completa das **69 rotas HTTP** (incluindo Signup, Marco Legal, Reset de Senha e Superadmin), códigos de erro, exportações (`schema_version 1.1`, CSV Folha/REP-P), API Pull e validação HMAC de webhooks. |
 | **[`docs/SOLVER.md`](docs/SOLVER.md)** | Regras CLT/EC 141 (`LEGAL_RULESET_VERSION`), aritmética noturna `7/8`, modelagem CP-SAT de `solver.py` e `repair.py`, pesos e evolução segura das regras. |
+| **[`docs/adr/`](docs/adr/README.md)** | Registro de decisões de arquitetura (ADRs): por que monolito, CP-SAT, SQL dual, hash SHA-256, gate `402`, token da equipe e propostas em aberto. |
+
+## Gestão do Projeto e Processo
+
+| Documento | Quando consultar |
+| --- | --- |
+| **[`docs/gestao/`](docs/gestao/README.md)** | Governança (atores, RACI, cadência), matriz de riscos, releases/ambientes/rollback/RPO-RTO, suporte e SLA, LGPD e KPIs. |
+| **[`CONTRIBUTING.md`](CONTRIBUTING.md)** | Fluxo de branches e PRs, Definition of Ready, Definition of Done, convenção de commits e revisão. |
+| **[`CHANGELOG.md`](CHANGELOG.md)** | Histórico de versões, incluindo atualizações legais e de Termos. |
+| **[`SECURITY.md`](SECURITY.md)** | Reporte de vulnerabilidades, rotação de segredos e resposta a incidentes de segurança. |

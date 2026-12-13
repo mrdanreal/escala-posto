@@ -1,0 +1,62 @@
+# Indicadores (KPIs) e Metas
+
+Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a operação. Revisão mensal (ver [Governança](GOVERNANCA.md) §4). As **metas são propostas iniciais** e devem ser confirmadas pelo PO após o primeiro mês de medição.
+
+---
+
+## 1. Produto e Negócio
+
+| KPI | Definição | Meta proposta | Fonte |
+| --- | --- | --- | --- |
+| **Cadastros (signups)** | Organizações criadas no mês | Linha de base no 1º mês | `organizations.created_at` |
+| **Ativação** | % de organizações novas que publicaram ≥ 1 escala em até 7 dias | ≥ 50% | `organizations` + `schedules.published_at` |
+| **Conversão trial → pago** | % de organizações cujo trial terminou e que estão `active` | ≥ 15% | `organizations.status`, `trial_ends_at` |
+| **Churn mensal** | % de organizações pagantes que foram para `past_due`/`suspended` ou cancelaram | ≤ 3% | `organizations.status` |
+| **Postos por organização** | Média de postos nas organizações ativas | Acompanhar (upsell Rede) | `stations` |
+| **Ciência da equipe** | % de avisos com `acknowledged_at` em até 48h | ≥ 80% | `crew_notifications` |
+| **Uso de cupons** | Resgates por campanha | Acompanhar | `promo_campaigns.uses_count` |
+
+## 2. Qualidade e Engenharia
+
+| KPI | Definição | Meta proposta | Fonte |
+| --- | --- | --- | --- |
+| **CI verde na `main`** | % de execuções do CI bem-sucedidas na `main` | ≥ 95% | GitHub Actions |
+| **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
+| **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
+| **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 4h | Revisões pós-incidente |
+| **Cobertura de regras CLT por teste** | % das 10 regras do laudo com teste de violação dedicado | 100% | `tests/test_solver.py` |
+
+## 3. Operação
+
+| KPI | Definição | Meta proposta | Fonte |
+| --- | --- | --- | --- |
+| **Disponibilidade** | % do tempo com `GET /` respondendo `200` | ≥ 99,5% mensal | Monitor externo (a implantar) |
+| **Tempo de geração de escala (p95)** | Duração de `POST /generate` | ≤ 10s | Logs/métricas (a implantar) |
+| **Entregas de webhook bem-sucedidas** | % de `webhook_result.sent = true` | ≥ 98% | Registro de entregas (a implantar, ADR-0007) |
+| **Backups testados** | Testes de restauração com sucesso no trimestre | 1 por trimestre | Evidência na tarefa |
+| **Atendimento no prazo** | % de chamados com primeira resposta dentro do SLA | ≥ 90% | Tracker / suporte |
+
+## 4. Consultas de Apoio (executar no banco de produção, somente leitura)
+
+```sql
+-- Organizações criadas por mês
+SELECT substr(created_at, 1, 7) AS mes, COUNT(*) AS organizacoes
+FROM organizations GROUP BY 1 ORDER BY 1;
+
+-- Ativação: organizações com ao menos 1 escala publicada
+SELECT o.id, o.name, o.status, MIN(sc.published_at) AS primeira_publicacao
+FROM organizations o
+JOIN stations s ON s.organization_id = o.id
+LEFT JOIN schedules sc ON sc.station_id = s.id AND sc.status = 'published'
+GROUP BY o.id, o.name, o.status;
+
+-- Distribuição de status das organizações (conversão / churn)
+SELECT status, COUNT(*) FROM organizations GROUP BY status;
+
+-- Ciência da equipe
+SELECT COUNT(*) AS avisos,
+       SUM(CASE WHEN acknowledged_at IS NOT NULL THEN 1 ELSE 0 END) AS com_ciencia
+FROM crew_notifications;
+```
+
+> As consultas funcionam em SQLite e PostgreSQL (datas são texto ISO-8601). Exporte apenas números agregados; não copie dados pessoais para planilhas.

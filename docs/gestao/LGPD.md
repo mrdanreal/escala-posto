@@ -1,0 +1,62 @@
+# Privacidade e LGPD: Inventário de Dados, Retenção e Direitos dos Titulares
+
+> Documento técnico de apoio. Não substitui parecer jurídico. A política de privacidade pública e as bases legais finais devem ser validadas pelo Jurídico e pelo Encarregado (ver [Governança](GOVERNANCA.md)).
+
+---
+
+## 1. Papéis no Tratamento
+
+| Papel LGPD | Quem | Justificativa |
+| --- | --- | --- |
+| **Controlador** dos dados dos frentistas | O **empregador** (organização cliente) | Decide cadastrar a equipe e para quê (escala, folha, ponto). |
+| **Operador** dos dados dos frentistas | Escala Legal 5x2 (plataforma) | Trata os dados por conta e conforme instruções do cliente. |
+| **Controlador** dos dados de conta | Escala Legal 5x2 | Usuários do painel (`admin`, `gerente`, `usuario`), aceites legais, logs de acesso. |
+
+## 2. Inventário de Dados Pessoais
+
+| Dado | Titular | Onde fica | Finalidade | Base legal provável (a validar) |
+| --- | --- | --- | --- | --- |
+| Nome, gênero, turno, matrícula | Frentista | `employees`; cópias em `schedules.result_json`, `schedule_versions.result_json`, `crew_requests.employee_name` | Montar escala conforme CLT (gênero define rodízio de domingos 1x1/2x1) | Cumprimento de obrigação legal / execução de contrato de trabalho (pelo controlador) |
+| **CPF** (opcional) | Frentista | `employees.cpf`; `employee_summary` dentro de escalas publicadas; exportações CSV/JSON/API Pull (completo) | Chave de integração com folha/eSocial/REP-P | Cumprimento de obrigação legal |
+| Férias, atestados, folgas e **observações** | Frentista | `employees.absences_json`, `crew_requests.note` | Bloquear dias e abater jornada | Obrigação legal; **atestado pode configurar dado de saúde (dado sensível)** |
+| Escala, ciência de avisos, último acesso ao app | Frentista | `crew_notifications`, `crew_access.last_seen_at` | Comprovar comunicação da escala | Obrigação legal / legítimo interesse |
+| Usuário, e-mail, hash de senha | Usuário do painel | `users` | Autenticação e recuperação de senha | Execução de contrato |
+| IP e User-Agent | Usuário do painel | `legal_acceptances`, `password_reset_tokens.request_ip` | Prova do aceite dos Termos e segurança | Legítimo interesse / exercício regular de direitos |
+| Nome da organização, plano, cobrança | Cliente (PJ, com dados de contato PF) | `organizations` | Gestão comercial do SaaS | Execução de contrato |
+
+## 3. Controles Já Implementados
+
+- CPF validado (mod11), **mascarado** no mural e no App da Equipe (`•••.XXX.XXX-••`).
+- Senhas com PBKDF2-HMAC-SHA256; tokens de `/equipe` e de reset de senha guardados apenas como hash SHA-256.
+- Isolamento multi-tenant por `organization_id` em todas as rotas operacionais.
+- Segredos de integração exibidos mascarados; valores em claro só no momento da geração.
+- Resposta genérica no "esqueci minha senha" (evita enumeração de contas).
+- Aceite versionado e auditável dos Termos/Marco Legal com data, IP e navegador.
+
+## 4. Lacunas e Ações
+
+| # | Lacuna | Ação proposta | Prioridade |
+| --- | --- | --- | --- |
+| L-1 | **Observações livres de atestado** podem conter CID ou diagnóstico (dado sensível). | Texto de orientação no campo ("não informe CID/diagnóstico") e revisão jurídica da necessidade do campo. | Alta |
+| L-2 | **Sem política de retenção**: dados de frentistas desligados, tokens de reset usados, `last_seen_at` e IPs ficam para sempre. | Definir prazos com o Jurídico (ex.: escalas e laudos pelo prazo prescricional trabalhista; tokens expirados expurgados periodicamente). | Alta |
+| L-3 | **Conflito entre imutabilidade e exclusão**: escalas publicadas guardam nome e CPF dentro do snapshot assinado (SHA-256). | Documentar que a retenção se apoia em obrigação legal/defesa em processo; para pedidos de eliminação após o prazo, anonimizar mantendo o hash histórico registrado à parte (requer ADR). | Média |
+| L-4 | **Sem fluxo para pedidos de titulares** (acesso, correção, eliminação, portabilidade). | Canal publicado + procedimento no §5; como operador, encaminhar pedidos de frentistas ao empregador (controlador). | Alta |
+| L-5 | **Sem plano de resposta a incidente de dados**. | Seguir §6; incidentes de dados são sempre **P1** em [Suporte e SLA](SUPORTE-E-SLA.md). | Alta |
+| L-6 | **Contrato de operador (DPA)** com clientes e com sub-operadores (Railway, provedor de e-mail) não formalizado. | Incluir cláusulas de tratamento nos Termos e listar sub-operadores. | Média |
+| L-7 | Exclusão de organização não existe na API (apenas suspensão). | Definir procedimento de encerramento de conta com exportação e eliminação/anonimização após prazo. | Média |
+
+## 5. Atendimento a Pedidos de Titulares
+
+1. Receber pelo canal publicado e registrar a data (prazo de referência: resposta simplificada imediata; completa em até 15 dias, conforme Art. 19 da LGPD).
+2. Confirmar a identidade do solicitante.
+3. Se o titular for **frentista**, encaminhar ao **empregador** (controlador) e apoiá-lo tecnicamente.
+4. Se for **usuário do painel**, executar diretamente: exportar dados, corrigir ou excluir/anonimizar conforme a base legal.
+5. Registrar a resposta e o que foi feito.
+
+## 6. Resposta a Incidente de Dados
+
+1. Conter (revogar tokens, rotacionar segredos, bloquear acesso) — ver [SECURITY](../../SECURITY.md).
+2. Avaliar escopo: quais organizações, titulares e dados.
+3. Encarregado + Jurídico avaliam a necessidade de comunicar a ANPD e os titulares (Art. 48 da LGPD e regulamentação da ANPD sobre prazos).
+4. Comunicar os clientes controladores afetados.
+5. Revisão pós-incidente e atualização da [Matriz de Riscos](RISCOS.md) (R-06).
