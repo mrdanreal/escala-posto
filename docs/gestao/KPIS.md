@@ -23,7 +23,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **CI verde na `main`** | % de execuções do CI bem-sucedidas na `main` | ≥ 95% | GitHub Actions |
 | **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
 | **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
-| **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 4h | Revisões pós-incidente |
+| **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 6h (alinhado ao RTO) | Revisões pós-incidente |
 | **Cobertura de regras CLT por teste** | % das 10 regras do laudo com teste de violação dedicado | 100% | `tests/test_solver.py` |
 
 ## 3. Operação

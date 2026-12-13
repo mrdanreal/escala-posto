@@ -19,7 +19,7 @@
 | Ambiente | Finalidade | Banco | Origem do código | Situação |
 | --- | --- | --- | --- | --- |
 | **Local** | Desenvolvimento e testes | SQLite (`DATA_DIR=.`) | Branch de trabalho | Existe |
-| **CI** | Validação automática de cada PR e push na `main` | SQLite temporário dos testes | Branch do PR | **Criado neste PR** (`.github/workflows/ci.yml`) |
+| **CI** | Validação automática de cada PR e push na `main` | SQLite temporário dos testes | Branch do PR | Ativo (`.github/workflows/ci.yml`) |
 | **Staging (Homologação)** | Ensaiar migrações, PostgreSQL, e-mail e integrações antes de produção | PostgreSQL próprio (nunca o de produção) | Branch `main` antes do deploy de produção, ou branch de release | **A criar** no Railway (novo *environment* no mesmo projeto) |
 | **Produção** | Clientes reais | PostgreSQL (recomendado) ou SQLite em Volume `/data` | `main` | Existe |
 
@@ -48,14 +48,14 @@
 
 ## 5. Rollback e Continuidade (Backup / DR)
 
-### 5.1 Objetivos propostos (a aprovar pelo PO)
+### 5.1 Objetivos de continuidade (aprovados pelo PO em 13/12/2026)
 
-| Métrica | Meta proposta | Como é atingida |
+| Métrica | Meta aprovada | Como será atingida |
 | --- | --- | --- |
-| **RPO** (perda máxima de dados aceitável) | 24 horas | Backup diário automatizado do banco + cópia fora do Railway. |
-| **RTO** (tempo máximo para restabelecer o serviço) | 4 horas | Procedimentos de restore do [Runbook](../RUNBOOK.md) §3, ensaiados trimestralmente. |
+| **RPO** (perda máxima de dados aceitável) | **6 horas** | Backup automatizado do banco **a cada 6 horas** + cópia fora do Railway. |
+| **RTO** (tempo máximo para restabelecer o serviço) | **6 horas** | Procedimentos de restore do [Runbook](../RUNBOOK.md) §3, ensaiados trimestralmente. |
 
-> Conferir no painel do Railway se o plano contratado oferece backups automáticos do PostgreSQL e sua retenção; se não oferecer, agendar `pg_dump` diário (Runbook §3.1) por job externo.
+> **Confirmado em 13/12/2026:** o plano atual do Railway **não possui backups automáticos**. É obrigatório implantar um job externo de backup a cada 6 horas (`pg_dump` para PostgreSQL ou cópia consistente do SQLite, conforme Runbook §3) com armazenamento fora do Railway antes de produção plena (risco **R-05**).
 
 ### 5.2 Tipos de rollback
 
@@ -74,9 +74,11 @@
 
 ## 6. Proteção da Branch `main` (configuração no GitHub)
 
-A configuração abaixo só pode ser feita por quem administra o repositório (**Settings → Branches → Add rule** para `main`):
-- [ ] Exigir Pull Request antes do merge, com **1 aprovação**.
-- [ ] Exigir o status check **`testes`** (job do workflow `CI`) verde e branch atualizada com a base.
-- [ ] Exigir revisão do *Code Owner* (arquivo [`.github/CODEOWNERS`](../../.github/CODEOWNERS)).
-- [ ] Bloquear *force push* e exclusão da `main`.
-- [ ] Ativar **Private vulnerability reporting** (Settings → Security) para o canal descrito em [SECURITY](../../SECURITY.md).
+**Ativada em 13/12/2026** (Settings → Branches → regra para `main`):
+- [x] Exigir Pull Request antes do merge (sem exigência de aprovação enquanto houver apenas 1 mantenedor — o GitHub não permite que o autor aprove o próprio PR, e os PRs dos agentes saem em nome do mantenedor).
+- [x] Exigir o status check **`testes`** (job do workflow `CI`) verde e branch atualizada com a base.
+- [x] Bloquear *force push* e exclusão da `main`.
+
+Pendências condicionais / de segurança:
+- [ ] Exigir **1 aprovação** e revisão do *Code Owner* (arquivo [`.github/CODEOWNERS`](../../.github/CODEOWNERS)) — **ativar assim que um 2º revisor for designado** (revisão prevista ~1 mês após entrada em produção).
+- [ ] Ativar **Private vulnerability reporting** (Settings → Security) para o canal descrito em [SECURITY](../../SECURITY.md), caso ainda não esteja habilitado.

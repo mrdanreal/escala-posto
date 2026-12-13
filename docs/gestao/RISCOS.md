@@ -3,7 +3,7 @@
 Escala de **Probabilidade (P)** e **Impacto (I)** de 1 (muito baixo) a 5 (muito alto). **Exposição = P × I**: 1–6 baixa · 8–12 média · 15–25 **alta**.
 Revisão quinzenal (ver [Governança](GOVERNANCA.md) §4). Ao fechar um risco, mantenha a linha com status "Encerrado" e a data.
 
-**Última revisão:** 13/12/2026 (estado da `main` após o PR [#12](https://github.com/mrdanreal/escala-posto/pull/12)).
+**Última revisão:** 13/12/2026 (após PR [#13](https://github.com/mrdanreal/escala-posto/pull/13), ativação da proteção da `main` e confirmação de ausência de backups no Railway).
 
 ---
 
@@ -11,11 +11,10 @@ Revisão quinzenal (ver [Governança](GOVERNANCA.md) §4). Ao fechar um risco, m
 
 | ID | Categoria | Risco | P | I | Exp. | Dono | Resposta | Ação / Gatilho de acompanhamento |
 | --- | --- | --- | :---: | :---: | :---: | --- | --- | --- |
-| **R-01** | Pessoas | **Bus factor = 1:** PO, Mantenedor, Revisor e Suporte acumulados numa só pessoa. Ausência trava releases, incidentes e decisões. | 4 | 5 | **20** | PO | Mitigar | Designar 2º revisor e suporte N1; manter Runbook e docs atualizados; registrar ADRs. |
-| **R-02** | Qualidade | **Merge sem validação automática:** não havia CI e a `main` está desprotegida; regressão no motor CLT pode ir direto para produção. | 4 | 5 | **20** | Mantenedor | Mitigar | CI adicionado neste PR (`.github/workflows/ci.yml`); **ativar proteção da `main`** exigindo o check `testes` (workflow CI) e 1 aprovação. |
+| **R-01** | Pessoas | **Bus factor = 1:** PO, Mantenedor, Revisor e Suporte acumulados numa só pessoa. Ausência trava releases, incidentes e decisões. | 4 | 5 | **20** | PO | Mitigar | Papéis mantidos com MrDan por enquanto; **revisão agendada para ~1 mês após entrada em produção** (2º revisor, suporte N1, jurídico, LGPD). Ao designar 2º revisor, ativar 1 aprovação na `main`. |
 | **R-03** | Jurídico | **Interpretação legal incorreta** (CLT, EC 141, Portarias, TST) gera escala "conforme" que não é, expondo cliente a autuação/processo. | 3 | 5 | **15** | PO | Mitigar + Transferir | Contratar consultoria jurídica; parecer antes de alterar `LEGAL_RULESET_VERSION`; manter disclaimer do laudo e aceite do Marco Legal. |
 | **R-04** | Operação | **Sem ambiente de staging:** deploy da `main` vai direto para produção (mudanças de schema e PostgreSQL não são ensaiadas). | 4 | 4 | **16** | Mantenedor | Mitigar | Criar ambiente `staging` no Railway com banco próprio (ver [Releases e Ambientes](RELEASES-E-AMBIENTES.md)). |
-| **R-05** | Continuidade | **Perda de dados** sem backup testado (volume `/data` ou PostgreSQL), sem RPO/RTO acordados. | 3 | 5 | **15** | Mantenedor | Mitigar | Backup diário automatizado + cópia externa; teste de restauração trimestral com evidência. |
+| **R-05** | Continuidade | **Perda de dados — Railway sem backups automáticos** (confirmado em 13/12/2026); sem rotina externa de backup nem teste de restauração. | 4 | 5 | **20** | Mantenedor | Mitigar | **Prioridade antes de produção plena:** implantar backup automatizado a cada **6 horas** (conforme RPO/RTO 6h/6h aprovados) com cópia fora do Railway + teste trimestral de restauração com evidência. |
 | **R-06** | Privacidade | **Incidente LGPD:** CPF, e-mail, IP e possíveis dados de saúde (observações de atestado) expostos ou retidos indefinidamente. | 2 | 5 | 10 | Encarregado LGPD | Mitigar | Inventário e retenção em [LGPD](LGPD.md); orientar a não registrar CID em observações; plano de resposta a incidente. |
 | **R-07** | Técnico | **Integrações síncronas** (webhook 5s, e-mail 8–10s) dentro de `/publish`, `/retify`, `/signup` e `/forgot-password`: lentidão ou falha do terceiro afeta o usuário e não há reenvio. | 4 | 3 | 12 | Mantenedor | Mitigar | ADR-0007 (proposto): fila assíncrona com retry e log de entregas. |
 | **R-08** | Técnico | **Escalabilidade do PostgreSQL sem pool** (uma conexão por requisição) e rate limit em memória impedindo múltiplas réplicas. | 3 | 3 | 9 | Mantenedor | Aceitar (curto prazo) | Monitorar `max_connections`; revisar ao ultrapassar ~50 organizações ativas. |
@@ -35,6 +34,7 @@ Revisão quinzenal (ver [Governança](GOVERNANCA.md) §4). Ao fechar um risco, m
 | ID | Risco | Encerrado em | Como |
 | --- | --- | --- | --- |
 | R-00a | Ausência de documentação técnica e Runbook para suporte em produção. | 13/12/2026 | PR [#12](https://github.com/mrdanreal/escala-posto/pull/12). |
+| R-02 | Merge na `main` sem validação automática (sem CI e sem proteção de branch). | 13/12/2026 | CI adicionado no PR [#13](https://github.com/mrdanreal/escala-posto/pull/13) e proteção da `main` ativada no GitHub (PR obrigatório + check `testes` verde). Aprovação de 2ª pessoa permanece acompanhada em **R-01**. |
 
 ---
 
