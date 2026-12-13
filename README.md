@@ -24,7 +24,7 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 - **Persistência (dual backend):** **PostgreSQL** (`psycopg2-binary` via `DATABASE_URL`) ou **SQLite3** nativo (`<DATA_DIR>/escala.db`, padrão local/single-instance)
 - **E-mail Transacional:** Resend API (`RESEND_API_KEY`), SMTP (`SMTP_HOST`) ou `log_fallback` em desenvolvimento
 - **Frontend:** HTML + Tailwind CSS (CDN) + Vanilla JS (sem build step) — SPA de gestão (`/`) e App da Equipe (`/equipe`)
-- **Testes:** `pytest` + `httpx` (FastAPI `TestClient`) — **38 testes**
+- **Testes:** `pytest` + `httpx` (FastAPI `TestClient`) — **46 testes**
 - **Deploy:** Railway (`railway.json`, builder `RAILPACK`, PostgreSQL gerenciado ou Volume `/data`)
 
 ---
@@ -45,11 +45,13 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 | `tests/test_api.py` | 13 testes de integração de API (migração, RBAC, proxy/rate limit, CPF mod11, férias CLT, congelamento, exportações, webhooks e gate `402`). |
 | `tests/test_phase2_saas.py` | 7 testes da Fase 2 SaaS (isolamento multi-tenant, superadmin vs admin, signup + cupons, suspensão/reativação, aceite de Marco Legal `428`, reset de senha + mailer, migração SQLite e tradutor PostgreSQL). |
 | `tests/test_repair_flow.py` | 4 testes de integração do reparo mid-month, retificação versionada, `/equipe` e isolamento de usuário sem posto. |
+| `tests/test_backup.py` | 8 testes unitários e de integração local da rotina de backup criptografado R2/S3 (URL Postgres, AES-256 + HMAC, SigV4 e retenção). |
+| `scripts/backup_r2.py` | CLI de backup criptografado (`pg_dump` → AES-256/HMAC → Cloudflare R2), restauração e verificação de integridade SHA-256 (stdlib pura para backup/restore). |
 | `popular_teste.py` | Script **destrutivo** de demonstração/desenvolvimento (apaga dados e gera 4 postos fictícios). **Nunca executar em produção.** |
 | `railway.json`, `.python-version`, `requirements.txt`, `pytest.ini` | Configuração de runtime, dependências, testes e deploy no Railway. |
 | `iniciar.bat` | Atalho de execução local no Windows (`.venv\Scripts\python.exe`). |
 | `docs/` | Documentação técnica completa de arquitetura, banco, API, motor CLT e runbook de produção; `docs/adr/` (decisões) e `docs/gestao/` (gestão do projeto). |
-| `.github/` | CI (`workflows/ci.yml`), template de PR com Definition of Done, templates de issue e `CODEOWNERS`. |
+| `.github/` | CI (`ci.yml`), backup automatizado 6h para Cloudflare R2 (`backup.yml`), ensaio de restauração (`backup-verify-restore.yml`), template de PR, templates de issue e `CODEOWNERS`. |
 
 ---
 
@@ -83,7 +85,7 @@ Acesse:
 
 > No primeiro boot sem `ADMIN_INITIAL_PASSWORD`, o usuário inicial nasce como **`superadmin`** com login `admin` / `admin123` (`must_change_password = 1`).
 
-### Executando os Testes (38 testes)
+### Executando os Testes (46 testes)
 ```bash
 python -m pytest -v
 ```

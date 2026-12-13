@@ -57,17 +57,65 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
 
 ### 3.1 PostgreSQL (`DATABASE_URL` configurada)
 
-**Backup lógico consistente (`pg_dump`):**
+#### Rotina automatizada a cada 6 horas (Cloudflare R2 + GitHub Actions)
+
+Para atender **RPO = 6h** e **RTO = 6h** com cópia fora do Railway e conformidade LGPD (o repositório é público, portanto **nenhum** backup é salvo como artifact do GitHub):
+
+- **Agendamento:** `.github/workflows/backup.yml` executa a cada 6 horas (`00h, 06h, 12h, 18h UTC` = `21h, 03h, 09h, 15h` Brasília) e também aceita disparo manual (*Run workflow*).
+- **Fluxo:** detecta a versão principal do PostgreSQL no Railway → instala `pg_dump` compatível → valida o dump com `pg_restore --list` → criptografa com **AES-256-CBC (PBKDF2 200k iterações) + HMAC-SHA256** (`scripts/backup_r2.py`) → envia `.dump.enc` e `.meta.json` para bucket **privado** no Cloudflare R2 → aplica retenção de **30 dias** mantendo no mínimo os **8 backups mais recentes**.
+- **Ensaio trimestral de restauração (1 clique):** `.github/workflows/backup-verify-restore.yml` baixa o backup mais recente do R2, valida HMAC/SHA-256, sobe um PostgreSQL efêmero da mesma versão, executa `pg_restore` e valida tabelas essenciais + `integrity_valid` SHA-256 das escalas publicadas — **sem imprimir dados pessoais nos logs**.
+
+**Configuração única (Cloudflare R2 + GitHub Secrets):**
+1. No painel da **Cloudflare → R2**, crie um bucket **privado** (ex.: `escala-posto-backups`, sem domínio público).
+2. Em **R2 → Manage R2 API Tokens**, crie um token com permissão **Object Read & Write** restrito apenas a esse bucket. Anote `Account ID`, `Access Key ID` e `Secret Access Key`.
+3. No **Railway → serviço Postgres → Connect / Variables**, copie a **URL pública** (`DATABASE_PUBLIC_URL`, host `*.proxy.rlwy.net:PORTA`) — **não** use `postgres.railway.internal`, que só funciona dentro da rede interna do Railway.
+4. Gere uma chave forte de criptografia e **salve no seu cofre de senhas** (sem ela o backup é irrecuperável):
+   ```bash
+   python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+5. No **GitHub → Settings → Secrets and variables → Actions → Repository secrets**, cadastre os 6 secrets:
+   - `BACKUP_DATABASE_URL` (URL pública do Postgres no Railway)
+   - `BACKUP_ENCRYPTION_KEY` (chave gerada no passo 4)
+   - `R2_ACCOUNT_ID`
+   - `R2_BUCKET`
+   - `R2_ACCESS_KEY_ID`
+   - `R2_SECRET_ACCESS_KEY`
+6. Em **GitHub → Actions → Backup PostgreSQL -> Cloudflare R2 (6h)**, clique em **Run workflow** e confirme que finalizou verde. Em seguida, rode **Ensaio de Restauração (Backup R2)** para validar o ciclo completo.
+
+#### Restauração de emergência a partir do Cloudflare R2
+
+Interrompa o serviço web no Railway antes de restaurar produção. Com as variáveis `R2_*`, `BACKUP_ENCRYPTION_KEY` e `TARGET_DATABASE_URL` exportadas:
+
+```bash
+# 1. Listar backups disponíveis no R2
+python scripts/backup_r2.py list
+
+# 2. Restaurar o mais recente (ou informe --key backups/postgres/escala-pg-....dump.enc)
+python scripts/backup_r2.py restore --confirm-restore
+
+# 3. Validar tabelas essenciais e integridade SHA-256 das escalas publicadas
+python scripts/backup_r2.py verify-db
+```
+
+**Fallback manual (apenas `openssl` + `pg_restore`, sem o script Python):**
+```bash
+# Descriptografar .dump.enc baixado do painel do Cloudflare R2
+export BACKUP_ENCRYPTION_KEY="<chave-do-cofre>"
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+  -in escala-pg-YYYYMMDD-HHMMSSZ.dump.enc \
+  -out escala-pg-YYYYMMDD-HHMMSSZ.dump \
+  -pass env:BACKUP_ENCRYPTION_KEY
+
+# Restaurar no banco destino
+pg_restore --dbname="$DATABASE_URL" --clean --if-exists --no-owner --no-privileges \
+  escala-pg-YYYYMMDD-HHMMSSZ.dump
+```
+
+#### Backup lógico manual (`pg_dump` direto)
+
 ```bash
 pg_dump "$DATABASE_URL" --format=custom --no-owner --no-privileges \
   --file="escala-pg-$(date -u +%Y%m%d-%H%M%S).dump"
-```
-
-**Restore:**
-```bash
-# Em um banco limpo ou com manutenção ativa (interrompa o serviço web antes)
-pg_restore --dbname="$DATABASE_URL" --clean --if-exists --no-owner --no-privileges \
-  escala-pg-YYYYMMDD-HHMMSS.dump
 ```
 Após restaurar, reinicie o serviço web (`init_db()` é idempotente) e verifique `GET /api/superadmin/organizations` e `integrity_valid: true` nas escalas publicadas.
 

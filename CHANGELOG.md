@@ -16,6 +16,7 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 - Registro de decisões de arquitetura (ADRs 0001–0007 em `docs/adr/`) ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
 - CI no GitHub Actions (`pytest` + checagem de sintaxe do frontend), template de PR com Definition of Done, templates de issue, `CODEOWNERS`, `CONTRIBUTING.md`, `SECURITY.md` e este `CHANGELOG.md` ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
 - Tags retroativas `v0.1.0` a `v0.6.1` criadas no repositório.
+- Rotina automatizada de backup criptografado do PostgreSQL para Cloudflare R2 a cada 6h (`scripts/backup_r2.py`, `.github/workflows/backup.yml`) e workflow de ensaio de restauração (`.github/workflows/backup-verify-restore.yml`), atendendo RPO/RTO de 6h/6h.
 
 ### Alterado
 - Calibração dos documentos de gestão com as decisões do PO: proteção da `main` ativada (exigindo PR + check `testes`), RPO/RTO definidos em 6h/6h, SLA aprovado, ausência de backups nativos no Railway registrada, e-mail provisório de suporte documentado e marcos de revisão agendados (antes de produção plena e ~1 mês após produção).

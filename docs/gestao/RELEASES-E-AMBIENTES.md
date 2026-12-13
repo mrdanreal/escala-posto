@@ -52,10 +52,10 @@
 
 | Métrica | Meta aprovada | Como será atingida |
 | --- | --- | --- |
-| **RPO** (perda máxima de dados aceitável) | **6 horas** | Backup automatizado do banco **a cada 6 horas** + cópia fora do Railway. |
-| **RTO** (tempo máximo para restabelecer o serviço) | **6 horas** | Procedimentos de restore do [Runbook](../RUNBOOK.md) §3, ensaiados trimestralmente. |
+| **RPO** (perda máxima de dados aceitável) | **6 horas** | Backup criptografado automatizado a cada **6 horas** (`.github/workflows/backup.yml` + `scripts/backup_r2.py`) enviado para bucket privado no **Cloudflare R2** (fora do Railway), com retenção de 30 dias (mín. 8 snapshots). |
+| **RTO** (tempo máximo para restabelecer o serviço) | **6 horas** | Restauração via `scripts/backup_r2.py restore` (ou fallback `openssl` + `pg_restore`) no [Runbook](../RUNBOOK.md) §3.1, ensaiada trimestralmente com `.github/workflows/backup-verify-restore.yml`. |
 
-> **Confirmado em 13/12/2026:** o plano atual do Railway **não possui backups automáticos**. É obrigatório implantar um job externo de backup a cada 6 horas (`pg_dump` para PostgreSQL ou cópia consistente do SQLite, conforme Runbook §3) com armazenamento fora do Railway antes de produção plena (risco **R-05**).
+> **Confirmado em 13/12/2026:** o plano atual do Railway **não possui backups automáticos**. A rotina externa a cada 6 horas está implementada em `scripts/backup_r2.py` e `.github/workflows/backup.yml`; falta apenas criar o bucket privado no Cloudflare R2, cadastrar os 6 secrets no GitHub e validar o primeiro ensaio de restauração (risco **R-05**).
 
 ### 5.2 Tipos de rollback
 
@@ -67,10 +67,10 @@
 | Regra trabalhista incorreta já publicada | Nunca alterar escalas publicadas no banco. Corrigir a regra, subir `LEGAL_RULESET_VERSION` e orientar clientes a retificar (`/retify`) as escalas futuras afetadas. |
 
 ### 5.3 Teste trimestral de restauração (evidência obrigatória)
-1. Restaurar o backup mais recente num banco de staging.
-2. Subir a aplicação apontando para ele e executar o smoke test (§4).
-3. Conferir `integrity_valid: true` em pelo menos uma escala publicada.
-4. Registrar data, duração (RTO medido) e problemas encontrados na tarefa do tracker.
+1. Executar o workflow **Ensaio de Restauração (Backup R2)** (`.github/workflows/backup-verify-restore.yml`) — ou restaurar manualmente em staging (`scripts/backup_r2.py restore --confirm-restore` + `verify-db`).
+2. Confirmar que o banco efêmero/staging subiu sem erro e todas as tabelas essenciais foram restauradas.
+3. Confirmar `0` divergências de hash SHA-256 (`integrity_valid: true`) nas escalas publicadas.
+4. Registrar data, duração (RTO medido) e eventuais problemas na tarefa do tracker.
 
 ## 6. Proteção da Branch `main` (configuração no GitHub)
 
