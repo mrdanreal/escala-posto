@@ -12,6 +12,11 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 ## [Não lançado]
 
 ### Adicionado
+- **Reforço desejado e capacidade individualizada por turno e dia da semana (`seg`–`dom`)**:
+  - Banco (`database.py`) e API (`main.py`): novas colunas aditivas e idempotentes em `shifts` (`desired_staff`, `min_staff_by_weekday_json`, `desired_staff_by_weekday_json`) para SQLite e PostgreSQL, com 100% de retrocompatibilidade e validação `desejado >= mínimo` (HTTP 422).
+  - Motor CP-SAT (`solver.py`) e reparo mid-month (`repair.py`): mínimo por dia da semana como restrição rígida e desejado como meta `soft` calibrada (`WEIGHT_DESIRED_DEFICIT = 10` + desempate côncavo `WEIGHT_DESIRED_ZERO_REINF = 2`), compatível com `5x2`, `12x36` e modo misto, sem nunca gerar `INFEASIBLE` nem violar CLT/equidade de domingos.
+  - Auditoria e exportação: exposição de `coverage_summary` (`mínimo × desejado × alocado`, taxa de preenchimento e períodos no mínimo/parciais) e `days[].shift_coverage` sem alterar `legal_hash` (`v1`/`v2`).
+  - Frontend (`static/index.html`, `static/app.js`): painel expansível *"+ Reforço seg–dom"* nos cards de turno com presets rápidos (`+1 Sex/Sáb`, `+1 Sex–Dom`, `Limpar`), KPI de *Reforço Desejado*, badges visuais no mural (*Reforçado / Parcial / No mínimo*) e tabela consolidada na aba *Auditoria Legal / Folha*.
 - **Suporte completo à escala 12x36 (Art. 59-A CLT / STF ADI 5994)** com convivência mista `5x2 + 12x36` no mesmo posto e isolamento estrito entre regimes:
   - Modelo híbrido `shifts.regime` (`'5x2' | '12x36'`), `shifts.intrajornada_mode` (`'granted' | 'indemnified'` +50%), `employees.work_regime` e `employees.prev_last_shift_end_offset_min`, com migração automática idempotente em SQLite e PostgreSQL.
   - Motor CP-SAT (`solver.py`) e reparo mid-month (`repair.py`) com limite configurável de plantão 12x36 (`600–720 min`, teto legal 12h), descanso ininterrupto `>= 36h`, carryover preciso para virada de mês (incluindo noturno 19h–07h), rodízio de domingos 1x1 rígido para mulheres (Art. 386 CLT) e isolamento total entre regimes em todos os modos de reparo.

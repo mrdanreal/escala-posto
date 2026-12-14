@@ -261,3 +261,76 @@ def test_reparo_12x36_com_folguista_e_sem_folguista_sem_cruzar_5x2():
     for d in plan_gap["days"]:
         assert d["assignments"]["E1"] != "Dia 12x36"
         assert d["assignments"]["E2"] != "Dia 12x36"
+
+
+def test_reparo_com_desejado_por_dia_e_modo_misto_5x2_12x36():
+    from datetime import date
+    from repair import plan_schedule_repair
+    from solver import EmployeeConfig, ShiftConfig, audit_schedule_consistency, generate_schedule
+
+    shifts = [
+        ShiftConfig(
+            "Manhã", "06:00", "14:00", break_minutes=60, min_staff=2, regime="5x2",
+            desired_staff_by_weekday={"sex": 4, "sab": 4},
+        ),
+        ShiftConfig(
+            "Dia 12x36", "07:00", "19:00", break_minutes=60, min_staff=1, regime="12x36",
+            desired_staff_by_weekday={"sex": 2, "sab": 2},
+        ),
+    ]
+    team = [
+        EmployeeConfig("M1", "Carlos", "M", "Manhã", work_regime="5x2"),
+        EmployeeConfig("M2", "João", "M", "Manhã", work_regime="5x2"),
+        EmployeeConfig("M3", "Ana", "F", "Manhã", work_regime="5x2"),
+        EmployeeConfig("M4", "Mariana", "F", "Manhã", work_regime="5x2"),
+        EmployeeConfig("D1", "Lucas", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Rafael", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D3", "Paula", "F", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D4", "Beatriz", "F", "Dia 12x36", work_regime="12x36"),
+    ]
+    res = generate_schedule(team, shifts, date(2026, 11, 2), num_days=35, regime_12x36_legal_basis="acordo_individual")
+
+    # Atestado em M1 durante uma semana (incluindo sexta e sábado com desired=4, extra_needed=2):
+    # Com 3 pessoas disponíveis naquela semana, desired=4 é impossível, mas mínimo=2 continua plenamente viável!
+    team_sick = [
+        EmployeeConfig(
+            e.id, e.name, e.gender, e.fixed_shift, work_regime=e.work_regime,
+            absences=[{"start": "2026-11-16", "end": "2026-11-22", "type": "atestado"}] if e.id == "M1" else [],
+        )
+        for e in team
+    ]
+    plan_min = plan_schedule_repair(res["days"], shifts, team_sick, cutoff=date(2026, 11, 16), mode="minimal")
+    assert plan_min["feasible"] is True
+    aud_min = audit_schedule_consistency(res, shifts, team_sick, override_days=plan_min["days"])
+    assert aud_min["consistency"]["error_count"] == 0
+    assert aud_min["coverage_summary"]["below_min_periods"] == 0
+
+    # Modo regenerate no período futuro busca reforço desejado sem alterar o passado
+    plan_regen = plan_schedule_repair(res["days"], shifts, team_sick, cutoff=date(2026, 11, 16), mode="regenerate")
+    assert plan_regen["feasible"] is True
+    aud_regen = audit_schedule_consistency(res, shifts, team_sick, override_days=plan_regen["days"])
+    assert aud_regen["consistency"]["error_count"] == 0
+    # Passado preservado intacto
+    for d_orig, d_new in zip(res["days"], plan_regen["days"]):
+        if d_orig["date"] < "2026-11-16":
+            assert d_new["assignments"] == d_orig["assignments"]
+    # Nas semanas após o atestado (>= 2026-11-23), o reforço em sextas/sábados da Manhã e 12x36 é atingido
+    post_peaks = [
+        d for d in aud_regen["days"]
+        if d["date"] >= "2026-11-23" and date.fromisoformat(d["date"]).weekday() in (4, 5)
+    ]
+    assert len(post_peaks) >= 2
+    assert all(d["shift_coverage"]["Manhã"]["allocated"] >= 3 for d in post_peaks)
+    assert all(d["shift_coverage"]["Dia 12x36"]["allocated"] >= 2 for d in post_peaks)
+
+    # Modo coverage_gap com falta extrema (3 de 4 em Manhã de atestado, onde extra_needed=2) NÃO trava nem fica INFEASIBLE
+    team_extreme = [
+        EmployeeConfig(
+            e.id, e.name, e.gender, e.fixed_shift, work_regime=e.work_regime,
+            absences=[{"start": "2026-11-16", "end": "2026-11-20", "type": "atestado"}] if e.id in ("M1", "M2", "M3") else [],
+        )
+        for e in team
+    ]
+    plan_gap = plan_schedule_repair(res["days"], shifts, team_extreme, cutoff=date(2026, 11, 16), mode="coverage_gap")
+    assert plan_gap["feasible"] is True
+    assert len(plan_gap["coverage_shortfall"]) >= 1

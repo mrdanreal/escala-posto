@@ -51,13 +51,13 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `POST` | `/api/stations` | `admin` / `superadmin` | Cria posto `{name, code}` na organização respeitando `organizations.max_stations` (com turnos padrão `Manhã` e `Tarde`). |
 | `PUT` | `/api/stations/{station_id}` | `admin` / `superadmin` | Renomeia posto/código (validando unicidade na organização). |
 | `DELETE` | `/api/stations/{station_id}` | `admin` / `superadmin` | Exclui posto e cascateia dados (`400` se for o único posto da organização). |
-| `GET` | `/api/stations/{station_id}/config` | Leitura posto | Retorna `holidays`, defaults, `billing_status`, `shifts`, `employees`, últimos 20 de `history` e `latest_schedule_roster`. |
-| `PUT` | `/api/stations/{station_id}/config` | Escrita posto | Substitui turnos e equipe; valida CPF mod11 e unicidade de CPF e matrícula por posto. |
+| `GET` | `/api/stations/{station_id}/config` | Leitura posto | Retorna `holidays`, defaults, `billing_status`, `shifts` (incluindo `desired_staff`, `min_staff_by_weekday`, `desired_staff_by_weekday`), `employees`, últimos 20 de `history` e `latest_schedule_roster`. |
+| `PUT` | `/api/stations/{station_id}/config` | Escrita posto | Substitui turnos e equipe; valida `desired >= min` (global e por dia da semana `seg`..`dom`, HTTP `422`), CPF mod11 e unicidade de CPF e matrícula por posto. |
 | `GET` | `/api/stations/{station_id}/carryover` | Leitura posto | Query `?start_date=YYYY-MM-DD`. Calcula carryover da escala imediatamente anterior (`cpf` → `registration_code` → `ext_id` → `name`). |
 | `PUT` | `/api/stations/{station_id}/holidays` | Escrita posto | Salva feriados `[{date, name}]` e opcionalmente `default_start_date` / `default_num_days` (30–90). |
 | `POST` | `/api/stations/{station_id}/absences` | Escrita posto | Cadastra férias/atestado/folga com validação CLT Art. 134 §1º/§3º. Com `apply_to_schedules: true`, aplica em `draft` e reporta `skipped_published_schedules`. |
 | `DELETE` | `/api/stations/{station_id}/absences` | Escrita posto | Remove ausência `{employee_id, start, end, type}` do cadastro do frentista. |
-| `POST` | `/api/stations/{station_id}/generate` | Escrita posto | Salva config + feriados, executa `solver.generate_schedule` (30–90 dias), grava escala `draft` (se `save_to_history=true`) e retorna auditoria CLT. |
+| `POST` | `/api/stations/{station_id}/generate` | Escrita posto | Salva config + feriados, executa `solver.generate_schedule` (30–90 dias), grava escala `draft` (se `save_to_history=true`) e retorna auditoria CLT + `coverage_summary` (`mínimo × desejado × alocado`) e `days[].shift_coverage`. |
 
 ### 2.3 Escalas, Edição Manual, Publicação, Reparo e Retificação (10 rotas)
 | Método | Rota | Acesso | Descrição |

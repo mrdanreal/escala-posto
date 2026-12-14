@@ -33,7 +33,7 @@ Aplicada **por frentista em turno variável** (`ignore_fixed_shift=True` ou `fix
 - **Variáveis:** `work[e, d, s] ∈ {0, 1}` (frentista `e` no dia `d` no turno `s`) e `worked_day[e, d] = sum_s work[e, d, s] ≤ 1`.
 - **Timeout:** `15.0s` (`solver.parameters.max_time_in_seconds = 15.0`).
 - **Restrições rígidas:**
-  1. **Cobertura mínima:** `sum_e work[e, d, s] >= shift.min_staff` para todo `(d, s)`.
+  1. **Cobertura mínima (por turno e dia da semana):** `sum_e work[e, d, s] >= s.min_staff_for_weekday(dates[d].weekday())` para todo `(d, s)`. Suporta tanto `min_staff` uniforme quanto overrides individualizados `min_staff_by_weekday` (`seg`..`dom`).
   2. **Ausências (`absences_json`):** bloqueiam `worked_day[e, d] == 0`. `FÉRIAS` e `ATESTADO` abatem proporcionalmente o teto semanal de dias (`max_work = min(avail, max(0, 5 - u_af))`) e de horas (`eff_cap = cap_units * max(0, 5 - u_af) // 5`), preservando o DSR. `FOLGA SOLIC.` consome folga semanal normalmente.
   3. **Regime 5x2 + Teto Semanal EC 141:** por semana ISO (`isocalendar`), respeita `max_work`, piso semanal e teto de horas computadas. Com `compensate_holidays_in_scale=True`, trabalho em feriado reduz proporcionalmente os dias devidos na semana.
   4. **Máximo 6 dias consecutivos (OJ 410):** qualquer janela de 7 dias soma `≤ 6`, considerando `prev_consecutive_days` (0–6) na borda inicial.
@@ -44,9 +44,18 @@ Aplicada **por frentista em turno variável** (`ignore_fixed_shift=True` ou `fix
      - `59h` (`3540 min`) com 2 dias de folga (`d` → `d+3`).
      - Janela móvel de 24h quando `prevent_24h_window_overtime=True`.
 - **Função Objetivo (minimização de penalidades):**
-  - **Equidade de domingos por gênero (`peso 20`):** minimiza `max_sundays - min_sundays` dentro de `M` e dentro de `F`.
-  - **Backup de almoço (`peso 3`):** quando `prefer_lunch_backup=True`, `break_minutes > 0` e `min_staff <= 2`, adiciona `sum(work) + 3 * u3 >= 3` (prefere `>= 3` pessoas no turno sem inviabilizar turnos menores).
+  - **Equidade de domingos por gênero (`peso 20`):** minimiza `max_sundays - min_sundays` dentro de `M` e dentro de `F` (por regime).
+  - **Equidade de plantões na 12x36 (`peso 15`):** minimiza `max_worked - min_worked` entre frentistas 12x36 do mesmo grupo sem ausências.
+  - **Reforço desejado por turno e dia da semana (`WEIGHT_DESIRED_DEFICIT = 10`, desempate côncavo `WEIGHT_DESIRED_ZERO_REINF = 2`):** quando `desired_staff_for_weekday(wd) > min_staff_for_weekday(wd)`, cria `deficit ∈ [0, extra_needed]` com `sum(work) + deficit >= desired` (`peso 10` por vaga extra não atendida). Quando `extra_needed >= 2`, adiciona indicador binário `no_reinf` (`peso 2`) se `sum(work) == min_req`, preferindo distribuir reforço parcial em mais dias de pico em vez de concentrar tudo em um só dia. Como meta `soft`, nunca torna a escala inviável nem relaxa regras CLT; acima do backup de almoço (`3`), da cadência 12x36 (`2`) e da troca única de turno (`6`), e abaixo da equidade de domingos (`20`) e de plantões 12x36 (`15`).
   - **Estabilidade em rodízio (`peso 6`):** penaliza cada troca de turno entre dias consecutivos (`s1 != s2`) para frentistas variáveis.
+  - **Backup de almoço (`peso 3`):** quando `prefer_lunch_backup=True`, `break_minutes > 0` e `min_staff_for_weekday <= 2` (5x2) ou `== 1` (12x36 concedido), adiciona folga soft preferindo cobertura confortável para rendição de intervalo.
+  - **Cadência par/ímpar 12x36 (`peso 2`):** penaliza quebras no padrão alternado `d` ↔ `d+2`.
+
+### 2.1 Resumo de Cobertura (`coverage_summary` e `days[].shift_coverage`)
+Tanto `generate_schedule()` quanto `audit_schedule_consistency()` expõem:
+- `days[i].shift_coverage[turno]`: `{min, desired, allocated, status}` onde `status ∈ {"below_min", "desired_met", "partial", "at_min", "min_met"}`.
+- `coverage_summary`: consolida `has_desired_targets`, `total_periods`, `below_min_periods`, `min_met_periods`, `desired_target_periods`, `desired_met_periods`, `desired_partial_periods`, `desired_at_min_periods`, `desired_slots_requested`, `desired_slots_filled`, `desired_fill_rate_pct`, detalhamento `by_shift` e lista `unmet_desired_periods`.
+- **Preservação do Hash Legal e Publicação:** déficit abaixo do `desired` é métrica operacional (não gera `error`/`warning` no `consistency.issues` nem altera `legal_report.rules`), preservando 100% os schemas `escala-legal-hash-v1` e `escala-legal-hash-v2`.
 
 ---
 
@@ -94,10 +103,10 @@ Projetado para absorver imprevistos (atestado, demissão, falta) sem reescrever 
 
 ### 4.1 Escada de Modos (`REPAIR_LADDER` e `REPAIR_MODES`)
 Quando a API recebe `mode: "auto"`, testa sequencialmente a `REPAIR_LADDER` até o primeiro plano viável:
-1. **`minimal`:** CLT rígida, turnos fixos rígidos, cobertura mínima rígida; minimiza células alteradas (`peso 100`) e número de pessoas impactadas (`peso 300`).
+1. **`minimal`:** CLT rígida, turnos fixos rígidos, cobertura mínima rígida (por dia da semana); minimiza células alteradas (`peso 100`) e número de pessoas impactadas (`peso 300`), usando o déficit do desejado (`peso 10`, desempate `2`) apenas como critério de desempate entre reparos igualmente mínimos sem gerar perturbação extra.
 2. **`flex_fixed` (Plano B):** permite desviar frentistas de turno fixo pontualmente (`peso 400` por desvio; nunca viola turno noturno > 6h sem CCT).
 3. **`coverage_gap` (Plano B):** mantém CLT 100% intacta e adiciona folga `shortfall_vars` na cobertura mínima (`peso 10.000` por vaga descoberta), reportando `coverage_shortfall` para reforço externo.
-4. **`regenerate` (sob demanda):** regenera todo o período `>= cutoff`, preservando passado e células fixadas pelo gerente (`pinned`), com pesos suaves (`change_weight = 1`, `touched_weight = 0`, troca de turno `peso 6`).
+4. **`regenerate` (sob demanda):** regenera todo o período `>= cutoff`, preservando passado e células fixadas pelo gerente (`pinned`), com pesos suaves (`change_weight = 1`, `touched_weight = 0`, troca de turno `peso 6`) e busca ativa pelo reforço desejado (`peso 10`, desempate `2`).
 
 ### 4.2 Detalhes Críticos de Implementação do Reparo
 - **Passado imutável + exceção de fato documentado:** dias `< cutoff` viram constantes no modelo, exceto ausências registradas em `employees.absences_json` (ex.: atestado retroativo), que prevalecem até no passado.
