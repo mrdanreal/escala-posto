@@ -608,6 +608,7 @@
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <button type="button" onclick="confirmarRestaurarTurnosPadrao()" title="Restaurar 2 turnos padrão (Manhã 2/dia e Tarde 2/dia)" class="text-xs bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Padrão</button>
+                    <button type="button" onclick="addShift12x36Preset()" title="Adicionar turno pronto em regime 12x36 (07:00–19:00 ou 19:00–31:00)" class="text-xs bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">+ 12x36</button>
                     <button type="button" onclick="addShift()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">+ Turno</button>
                   </div>
                 </div>
@@ -619,7 +620,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 class="text-sm font-bold text-slate-900">Frentistas (<span id="wizEmpCount">0</span>)</h3>
-                    <p class="text-[11px] text-slate-500">Homens (M): domingos 2x1 • Mulheres (F): domingos 1x1.</p>
+                    <p class="text-[11px] text-slate-500">Mulheres (F): domingos 1x1 (Art. 386 CLT) • 5x2 e 12x36 não cruzam entre si.</p>
                   </div>
                   <button type="button" onclick="addEmployee()" class="text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer shrink-0">+ Frentista</button>
                 </div>
@@ -629,9 +630,10 @@
                       <tr class="text-left text-slate-500 border-b border-slate-200">
                         <th class="py-2 pr-2 font-semibold">Nome</th>
                         <th class="py-2 pr-2 font-semibold">Gênero</th>
-                        <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio)">Modo / Turno</th>
+                        <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha acordo/CCT arquivado no RH)">Regime</th>
+                        <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio dentro do mesmo regime)">Modo / Turno</th>
                         <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos na escala anterior">Dom. ant.</th>
-                        <th class="py-2 pr-2 font-semibold" title="Dias consecutivos na escala anterior">Seg. ant.</th>
+                        <th class="py-2 pr-2 font-semibold" title="5x2: dias seguidos na escala anterior. 12x36: trabalhou no último dia do período anterior?">Virada</th>
                         <th class="py-2"></th>
                       </tr>
                     </thead>
@@ -718,12 +720,64 @@
           <div id="wizardStep-4" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
               <h2 class="font-display text-lg font-bold text-slate-900">4. Regras trabalhistas e cobertura operacional</h2>
-              <p class="text-xs text-slate-500">As restrições obrigatórias (5x2, 6 dias seguidos, domingos 2x1/1x1, 11h interjornada e Súmula 110) são aplicadas automaticamente.</p>
+              <p class="text-xs text-slate-500">As restrições obrigatórias da CLT (5x2: máx. 6 dias, 11h, Súmula 110; 12x36: máx. 12h e 36h ininterruptas; Mulheres 1x1 nos domingos) são aplicadas automaticamente.</p>
             </div>
 
             <div class="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
-              <span><strong>Turno Fixo vs. Turno Variável:</strong> definido individualmente por frentista na Etapa 2 (ou em Equipe &amp; Turnos).</span>
+              <span><strong>Regime (5x2 / 12x36) e Turno Fixo vs. Variável:</strong> definidos individualmente na Etapa 2 (ou em Equipe &amp; Turnos).</span>
               <button type="button" onclick="goWizardStep(2)" class="text-teal-800 font-semibold hover:underline cursor-pointer">Ajustar por frentista &rarr;</button>
+            </div>
+
+            <!-- Bloco condicional 12x36 (Art. 59-A CLT) -->
+            <div id="wizard12x36Section" class="hidden rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 sm:p-5 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-700 text-white">Regime 12x36 Ativo</span>
+                  <h3 class="text-sm font-bold text-indigo-950 mt-1">Parâmetros Legais da Escala 12x36 (Art. 59-A CLT / STF ADI 5994)</h3>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                <div class="bg-white rounded-xl border border-indigo-200/80 p-3.5 space-y-1.5">
+                  <label for="regime12x36LegalBasis" class="block text-xs font-bold text-slate-800">Instrumento Jurídico Autorizador (Laudo / SHA-256)</label>
+                  <select id="regime12x36LegalBasis" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs bg-white font-medium">
+                    <option value="acordo_individual">Acordo Individual Escrito (Art. 59-A CLT / ADI 5994 STF)</option>
+                    <option value="cct">Convenção Coletiva de Trabalho (CCT — SINPOSPETRO)</option>
+                    <option value="act">Acordo Coletivo de Trabalho (ACT)</option>
+                  </select>
+                  <p class="text-[11px] text-slate-500">Registrado no Laudo Técnico-Trabalhista e congelado na assinatura SHA-256 da escala.</p>
+                </div>
+
+                <div class="bg-white rounded-xl border border-indigo-200/80 p-3.5 space-y-1.5">
+                  <label for="max12x36ShiftMinutes" class="block text-xs font-bold text-slate-800">Limite Máximo do Plantão 12x36 (minutos)</label>
+                  <div class="flex items-center gap-2">
+                    <input id="max12x36ShiftMinutes" type="number" min="600" max="720" step="15" value="720"
+                      class="w-28 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white font-bold text-center" />
+                    <span class="text-[11px] text-slate-600">Padrão: <strong>720 min (12h)</strong> — teto rígido legal</span>
+                  </div>
+                  <p class="text-[11px] text-slate-500">Aceita entre 600 min (10h) e 720 min (12h). Acima de 12h violaria o descanso de 36h em ciclos de 48h.</p>
+                </div>
+
+                <label class="rule-card bg-white" id="card-payHolidays100In12x36Cct">
+                  <input id="payHolidays100In12x36Cct" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-indigo-700 focus:ring-indigo-600" />
+                  <div>
+                    <div class="text-xs font-bold text-slate-900">Pagar feriados em dobro (100%) na 12x36 conforme CCT</div>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Por padrão (Art. 59-A § único CLT), feriados na 12x36 são considerados compensados. Marque apenas se a CCT do sindicato exigir dobra 100%.</p>
+                  </div>
+                </label>
+
+                <label class="rule-card selected bg-white" id="card-applyReducedHourOnProrogation">
+                  <input id="applyReducedHourOnProrogation" type="checkbox" checked onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-indigo-700 focus:ring-indigo-600" />
+                  <div>
+                    <div class="text-xs font-bold text-slate-900">Hora reduzida (52m30s) na prorrogação pós-05h (Súmula 60 II)</div>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Recomendado para plantões noturnos 19h–07h: apura adicional e hora ficta também das 05h às 07h (Art. 73 §5º CLT).</p>
+                  </div>
+                </label>
+              </div>
+
+              <div class="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-950 leading-relaxed">
+                <strong>Atenção SST &amp; Sindicato (Postos de Combustíveis):</strong> frentistas trabalham sob <strong>Periculosidade</strong> (Art. 193 CLT / NR-16 — inflamáveis 30%), mas podem ter exposição a agentes insalubres (<strong>benzeno</strong> — Portaria MTb nº 1.109/2016, óleos/graxas — NR-15). Embora o Art. 60 § único CLT dispense licença prévia do MTE para 12x36, confirme se a <strong>CCT do SINPOSPETRO</strong> local permite 12x36 na pista e mantenha o acordo individual escrito/ACT e PGR/PCMSO/LTCAT arquivados no RH.
+              </div>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -1002,6 +1056,7 @@
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button type="button" onclick="confirmarRestaurarTurnosPadrao()" title="Restaurar 2 turnos padrão (Manhã 2/dia e Tarde 2/dia)" class="text-xs bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Padrão</button>
+                  <button type="button" onclick="addShift12x36Preset()" title="Adicionar turno pronto em regime 12x36 (07:00–19:00 ou 19:00–31:00)" class="text-xs bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">+ 12x36</button>
                   <button type="button" onclick="addShift()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer">+ Turno</button>
                 </div>
               </div>
@@ -1030,9 +1085,10 @@
                       <th class="py-2 pr-2 font-semibold" title="Chave única opcional para eSocial, Folha e REP-P (validado com dígitos verificadores)">CPF <span class="text-[10px] font-normal text-slate-400">(opc.)</span></th>
                       <th class="py-2 pr-2 font-semibold" title="Código ou matrícula interna na folha de pagamento (opcional)">Matr. <span class="text-[10px] font-normal text-slate-400">(opc.)</span></th>
                       <th class="py-2 pr-2 font-semibold">Gên.</th>
-                      <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio)">Modo / Turno</th>
+                      <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha o acordo escrito/CCT arquivado no RH)">Regime</th>
+                      <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio no mesmo regime)">Modo / Turno</th>
                       <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos trabalhados na escala anterior">Dom. ant.</th>
-                      <th class="py-2 pr-2 font-semibold" title="Dias consecutivos trabalhados no fim da escala anterior">Seg. ant.</th>
+                      <th class="py-2 pr-2 font-semibold" title="5x2: dias consecutivos no fim da escala anterior. 12x36: trabalhou no último dia anterior?">Virada</th>
                       <th class="py-2 pr-2 font-semibold">Ausências</th>
                       <th class="py-2"></th>
                     </tr>
@@ -1534,6 +1590,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

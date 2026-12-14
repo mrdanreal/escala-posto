@@ -19,11 +19,14 @@ from ortools.sat.python import cp_model
 
 from solver import (
     ABSENCE_LABELS,
+    DEFAULT_MAX_12X36_SHIFT_MIN,
+    REST_12X36_MIN,
     EmployeeConfig,
     ShiftConfig,
     compute_shift_metrics,
     legal_weekly_hours_for_date,
     overlap_units_in_24h,
+    resolve_12x36_prev_end_offset,
 )
 
 REPAIR_MODES = ("minimal", "flex_fixed", "coverage_gap", "regenerate")
@@ -69,7 +72,10 @@ def _absence_label_map(employees: list[EmployeeConfig], dates: list[date]) -> di
 def _long_night_shift_indices(shifts: list[ShiftConfig], metrics: list[dict], allow_8h_revezamento_cct: bool) -> set[int]:
     if allow_8h_revezamento_cct or len(shifts) < 2:
         return set()
-    return {i for i, m in enumerate(metrics) if m["night_min"] > 0 and m["computed_min"] > 360 + 0.01}
+    return {
+        i for i, m in enumerate(metrics)
+        if shifts[i].regime == "5x2" and m["night_min"] > 0 and m["computed_min"] > 360 + 0.01
+    }
 
 
 def plan_schedule_repair(
@@ -83,9 +89,11 @@ def plan_schedule_repair(
     allow_8h_revezamento_cct: bool = False,
     prevent_24h_window_overtime: bool = True,
     allow_8h24_transition: bool = True,
+    max_12x36_shift_minutes: int = DEFAULT_MAX_12X36_SHIFT_MIN,
+    apply_reduced_hour_on_prorogation: bool = True,
     time_limit_s: float = 10.0,
 ) -> dict:
-    """Propõe nova distribuição para dias >= cutoff.
+    """Propõe nova distribuição para dias >= cutoff (suporta regimes 5x2, 12x36 e misto sem cruzamento).
 
     ``days``          escala de trabalho (rascunho do gerente, já com as alterações dele).
     ``pinned``        células (employee_id, iso) que o gerente fixou e o motor não pode mudar.
@@ -108,7 +116,17 @@ def plan_schedule_repair(
         raise ValueError("A data de corte está após o fim da escala: não há período futuro para reparar.")
 
     shift_idx = {s.name: i for i, s in enumerate(shifts)}
-    metrics = [compute_shift_metrics(s.start_min, s.end_min, s.break_minutes) for s in shifts]
+    metrics = [
+        compute_shift_metrics(
+            s.start_min,
+            s.end_min,
+            s.break_minutes,
+            regime=s.regime,
+            intrajornada_mode=s.intrajornada_mode,
+            apply_reduced_hour_on_prorogation=apply_reduced_hour_on_prorogation,
+        )
+        for s in shifts
+    ]
     long_night = _long_night_shift_indices(shifts, metrics, allow_8h_revezamento_cct)
     absence_labels = _absence_label_map(employees, dates)
     work_assign = [dict(d.get("assignments") or {}) for d in days]
@@ -161,7 +179,10 @@ def plan_schedule_repair(
                 v = model.NewBoolVar(f"w_{e}_{d}_{s}")
                 work[e, d, s] = v
                 vars_.append(v)
-                if fixed_idx is not None and e not in relaxed_fixed and s != fixed_idx:
+                # Isolamento estrito de regime: nunca cruza 5x2 e 12x36 em nenhum modo de reparo
+                if shifts[s].regime != emp.work_regime:
+                    model.Add(v == 0)
+                elif fixed_idx is not None and e not in relaxed_fixed and s != fixed_idx:
                     model.Add(v == 0)
                 elif (fixed_idx is None or e in relaxed_fixed) and s in long_night and s != fixed_idx:
                     model.Add(v == 0)
@@ -231,13 +252,15 @@ def plan_schedule_repair(
                 terms.append((1, slack))
             add_ge(terms, sh.min_staff)
 
-    # 2. 5x2 + teto semanal EC 141 (com abatimento de ausências, como no gerador)
+    # 2. 5x2 + teto semanal EC 141 (exclusivo 5x2; 12x36 compensa via 36h ininterruptas)
     weeks: dict[tuple[int, int], list[int]] = {}
     for d, dt in enumerate(dates):
         iso_w = dt.isocalendar()
         weeks.setdefault((iso_w[0], iso_w[1]), []).append(d)
 
-    for e in range(E):
+    for e, emp in enumerate(employees):
+        if emp.work_regime != "5x2":
+            continue
         for week_days in weeks.values():
             if all(d < cut_idx for d in week_days):
                 continue
@@ -249,8 +272,6 @@ def plan_schedule_repair(
             if len(week_days) == 7:
                 min_work = min(max_work, max(0, 5 - u_total)) if u_af > 0 else min(avail, 5)
                 add_le(wd_terms(e, week_days), max_work)
-                # Piso de dias trabalhados é contratual, não proteção ao trabalhador: no reparo vira
-                # penalidade (dia ocioso remunerado) para não travar o futuro por causa do passado.
                 add_ge(wd_terms(e, week_days), min_work, soft=True)
                 cap_units = int(legal_weekly_hours_for_date(dates[week_days[-1]]) * 60 * 7)
                 eff_cap = int(cap_units * max(0, 5 - u_af) // 5) if u_af > 0 else cap_units
@@ -262,8 +283,10 @@ def plan_schedule_repair(
                 add_le(wd_terms(e, week_days), max_work)
                 add_ge(wd_terms(e, week_days), max(0, min(max_work, len(week_days) - 2 - u_total)), soft=True)
 
-    # 3. Máximo 6 dias seguidos (OJ 410)
+    # 3. Máximo 6 dias seguidos (OJ 410 — exclusivo 5x2)
     for e, emp in enumerate(employees):
+        if emp.work_regime != "5x2":
+            continue
         k = emp.prev_consecutive_days
         if 1 <= k <= 6:
             add_le(wd_terms(e, range(min(num_days, 6 - k + 1))), 6 - k)
@@ -272,7 +295,7 @@ def plan_schedule_repair(
                 continue
             add_le(wd_terms(e, range(d, d + 7)), 6)
 
-    # 4. Domingos (F 1x1, M 2x1)
+    # 4. Domingos (5x2: F 1x1, M 2x1; 12x36: F 1x1 rígido Art. 386 CLT)
     sundays = [d for d, dt in enumerate(dates) if dt.weekday() == 6]
     for e, emp in enumerate(employees):
         streak = emp.prev_sundays_streak
@@ -281,7 +304,7 @@ def plan_schedule_repair(
                 add_le(wd_terms(e, [sundays[0]]), 0)
             for i in range(len(sundays) - 1):
                 add_le(wd_terms(e, [sundays[i], sundays[i + 1]]), 1)
-        else:
+        elif emp.work_regime == "5x2":
             if streak >= 2 and sundays:
                 add_le(wd_terms(e, [sundays[0]]), 0)
             if streak >= 1 and len(sundays) >= 2:
@@ -289,16 +312,22 @@ def plan_schedule_repair(
             for i in range(len(sundays) - 2):
                 add_le(wd_terms(e, [sundays[i], sundays[i + 1], sundays[i + 2]]), 2)
 
-    # 5. Interjornada 11h, Súmula 110 e janela móvel de 24h
+    # 5a. Interjornada 11h, Súmula 110 e janela móvel de 24h (exclusivo 5x2)
     first_pair_day = max(0, cut_idx - 3)
     for s1, sh1 in enumerate(shifts):
+        if sh1.regime != "5x2":
+            continue
         for s2, sh2 in enumerate(shifts):
+            if sh2.regime != "5x2":
+                continue
             violates_11h = (1440 + sh2.start_min) - sh1.end_min < 660
             violates_24h = False
             if prevent_24h_window_overtime:
                 ov = overlap_units_in_24h(sh1.start_min, sh2.start_min, sh2.end_min, metrics[s2]["b_start"], metrics[s2]["b_end"])
                 violates_24h = metrics[s1]["units"] + ov > max_daily_units
-            for e in range(E):
+            for e, emp in enumerate(employees):
+                if emp.work_regime != "5x2":
+                    continue
                 if violates_11h or violates_24h:
                     for d in range(first_pair_day, num_days - 1):
                         add_le([(1, work[e, d, s1]), (1, work[e, d + 1, s2])], 1)
@@ -309,6 +338,36 @@ def plan_schedule_repair(
                     for d in range(first_pair_day, num_days - 3):
                         add_le(
                             [(1, work[e, d, s1])] + wd_terms(e, [d + 1, d + 2], -1) + [(1, work[e, d + 3, s2])],
+                            1,
+                        )
+
+    # 5b. Regime 12x36: nunca 2 dias seguidos + 36h ininterruptas + virada de mês (Art. 59-A CLT)
+    first_12x36_pair = max(0, cut_idx - 2)
+    for e, emp in enumerate(employees):
+        if emp.work_regime != "12x36":
+            continue
+        prev_end_offset = resolve_12x36_prev_end_offset(emp, shifts, shift_idx)
+        if prev_end_offset is not None:
+            if emp.prev_consecutive_days >= 1 and cut_idx <= 0 and num_days > 0:
+                add_le(wd_terms(e, [0]), 0)
+            for d_bound in (0, 1):
+                if d_bound < cut_idx or d_bound >= num_days:
+                    continue
+                for s, sh in enumerate(shifts):
+                    if sh.regime == "12x36" and (d_bound * 1440 + sh.start_min) - prev_end_offset < REST_12X36_MIN:
+                        add_le([(1, work[e, d_bound, s])], 0)
+        for d in range(max(0, cut_idx - 1), num_days - 1):
+            add_le(wd_terms(e, [d, d + 1]), 1)
+        for s1, sh1 in enumerate(shifts):
+            if sh1.regime != "12x36":
+                continue
+            for s2, sh2 in enumerate(shifts):
+                if sh2.regime != "12x36":
+                    continue
+                if (2880 + sh2.start_min) - sh1.end_min < REST_12X36_MIN:
+                    for d in range(first_12x36_pair, num_days - 2):
+                        add_le(
+                            [(1, work[e, d, s1])] + wd_terms(e, [d + 1], -1) + [(1, work[e, d + 2, s2])],
                             1,
                         )
 
@@ -456,7 +515,8 @@ def coverage_candidates(
     """Assistente pontual: quem pode cobrir ``target_shift`` em ``target_iso`` sem criar nova infração?"""
     from solver import audit_schedule_consistency
 
-    if target_shift not in {s.name for s in shifts}:
+    target_shift_obj = next((s for s in shifts if s.name == target_shift), None)
+    if not target_shift_obj:
         raise ValueError(f"Turno '{target_shift}' não existe neste posto.")
     by_date = {d["date"]: dict(d.get("assignments") or {}) for d in draft_days}
     base_days = [
@@ -474,6 +534,8 @@ def coverage_candidates(
 
     candidates = []
     for emp in employees:
+        if emp.work_regime != target_shift_obj.regime:
+            continue
         current = str(target_day["assignments"].get(emp.id, "FOLGA") or "FOLGA")
         if current == target_shift:
             continue
@@ -490,6 +552,7 @@ def coverage_candidates(
         candidates.append({
             "employee_id": emp.id,
             "employee_name": emp.name,
+            "work_regime": emp.work_regime,
             "current": current,
             "move_type": "folga_para_turno" if current == "FOLGA" else "troca_de_turno",
             "fixed_shift": emp.fixed_shift or "",

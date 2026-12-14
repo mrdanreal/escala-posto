@@ -95,7 +95,8 @@ function renderHeader() {
   const d = crewData;
   document.getElementById("crewStation").textContent = d.station.name;
   document.getElementById("crewName").textContent = d.employee.name;
-  document.getElementById("crewMeta").textContent = [d.employee.fixed_shift ? `Turno: ${d.employee.fixed_shift}` : "Turno variável", d.employee.cpf_masked ? `CPF ${d.employee.cpf_masked}` : ""].filter(Boolean).join(" • ");
+  const regimeLbl = (d.employee.work_regime || "5x2") === "12x36" ? "Regime 12x36" : "Regime 5x2";
+  document.getElementById("crewMeta").textContent = [regimeLbl, d.employee.fixed_shift ? `Turno: ${d.employee.fixed_shift}` : "Turno variável", d.employee.cpf_masked ? `CPF ${d.employee.cpf_masked}` : ""].filter(Boolean).join(" • ");
   const allDays = d.schedules.flatMap((s) => s.days);
   const nowHHMM = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/Sao_Paulo" });
   const next = allDays.find((x) => x.is_work && (x.date > d.today || (x.date === d.today && x.start_hhmm > nowHHMM)));
@@ -228,7 +229,11 @@ async function loadRequests() {
 function renderRequests() {
   const d = crewData;
   const types = d.request_types || {};
-  const shiftOpts = d.shifts.map((s) => `<option value="${esc(s.name)}">${esc(s.name)} (${esc(s.start_hhmm)}–${esc(s.end_hhmm)})</option>`).join("");
+  const myRegime = d.employee.work_regime || "5x2";
+  const compatibleShifts = (d.shifts || []).filter((s) => (s.regime || "5x2") === myRegime);
+  const shiftOpts = compatibleShifts.length
+    ? compatibleShifts.map((s) => `<option value="${esc(s.name)}">${esc(s.name)} (${esc(s.start_hhmm)}–${esc(s.end_hhmm)} • ${esc(s.regime || "5x2")})</option>`).join("")
+    : `<option value="">Nenhum outro turno compatível no regime ${esc(myRegime)}</option>`;
   const statusLbl = {
     pending: ["Aguardando gerente", "bg-amber-100 text-amber-900"],
     approved: ["Aprovada", "bg-emerald-100 text-emerald-900"],

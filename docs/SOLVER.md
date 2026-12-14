@@ -1,6 +1,6 @@
 # Motor Trabalhista CLT (`solver.py`) e Reparo Mid-Month (`repair.py`)
 
-O núcleo matemático do sistema usa **Google OR-Tools CP-SAT** (`cp_model`) com versão de regras rastreada em `solver.LEGAL_RULESET_VERSION = "CLT-EC141-2026.1"`.
+O núcleo matemático do sistema usa **Google OR-Tools CP-SAT** (`cp_model`) com versão de regras rastreada em `solver.LEGAL_RULESET_VERSION = "CLT-EC141-2026.2"` (suporte a jornadas **5x2**, **12x36** e **mista 5x2 + 12x36** sem cruzamento de regime).
 
 ---
 
@@ -50,7 +50,24 @@ Aplicada **por frentista em turno variável** (`ignore_fixed_shift=True` ou `fix
 
 ---
 
-## 3. Auditoria CLT (`audit_schedule_consistency`) e Laudo de 10 Regras
+## 3. Regime 12x36 (Art. 59-A CLT / STF ADI 5994)
+
+O sistema suporta postos **100% 5x2**, **100% 12x36** ou **mistos (5x2 + 12x36)** com isolamento estrito entre regimes:
+- **Isolamento de regime (`shifts.regime` × `employees.work_regime`):** frentista `5x2` nunca é alocado em turno `12x36` e vice-versa — tanto na geração (`solver.py`) quanto em todos os modos de reparo (`repair.py`, inclusive `flex_fixed` e `coverage_gap`), no popover de edição manual e nas trocas do `/equipe`.
+- **Duração do plantão (`max_12x36_shift_minutes`):** configurável entre `600` e `720 min` (padrão `720 min` = `12h00`, teto legal rígido para preservar 36h de descanso em ciclos de 48h).
+- **Descanso ininterrupto de 36h (`REST_12X36_MIN = 2160`):**
+  - Nunca trabalha 2 dias consecutivos (`worked_day[e, d] + worked_day[e, d+1] <= 1`).
+  - Transições `d -> d+2` respeitam `(2880 + s2.start_min) - s1.end_min >= 2160` (bloqueando saltos noturno→diurno com apenas 24h de descanso).
+  - Virada de mês usa `prev_last_shift_end_offset_min` relativo a `start_date 00:00` (ex.: noturno `19:00–07:00` no último dia do mês anterior produz offset `+420 min`).
+- **Domingos na 12x36:** mulheres (`F`) têm restrição rígida `1x1` (Art. 386 CLT); homens seguem a alternância natural da 12x36.
+- **Intrajornada (`intrajornada_mode`):** suporta `granted` (concedido) e `indemnified` (indenizado +50%, Art. 59-A / Art. 71 §4º CLT, apurado em `indemnified_break_hours`).
+- **Prorrogação noturna pós-05h (Súmula 60 II TST / Art. 73 §5º CLT):** turnos noturnos que atravessam `05:00` (ex.: `19:00–07:00`) apuram separadamente `night_hours` (`22h–05h`), `night_prorogation_hours` (`05h–07h`) e `night_ficta_extra_hours` (configurável via `apply_reduced_hour_on_prorogation=True`).
+- **Feriados na 12x36:** compensados por padrão (Art. 59-A § único CLT → `holidays_worked_compensated`), com opção `pay_holidays_100_in_12x36_cct=True` quando a CCT exigir dobra 100% (`holidays_worked_100`).
+- **Laudo e Hash SHA-256 Dual:** escalas puramente `5x2` mantêm exatamente **10 regras** e `escala-legal-hash-v1` inalterados byte-a-byte; escalas com `12x36` adicionam **3 regras específicas** (`regime_12x36_rest_36h`, `regime_12x36_intrajornada_night`, `regime_12x36_holidays_and_health`, total **13 regras**, marcando regras exclusivas de 5x2 como `"na"` quando não há 5x2 ativo) e emitem `escala-legal-hash-v2`.
+
+---
+
+## 4. Auditoria CLT (`audit_schedule_consistency`) e Laudo de 10/13 Regras
 
 A auditoria valida escalas geradas ou editadas manualmente, gerando `consistency.issues` (com `severity: "error" | "warning"`), `payroll_by_competence` (`YYYY-MM`) e `legal_report` (`overall_status: "conforme" | "ressalvas" | "inconsistente"`):
 

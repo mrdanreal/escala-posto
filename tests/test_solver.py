@@ -370,3 +370,206 @@ def test_quebra_competencia_mensal_e_hash_sha256_deterministico():
     aud_mod = audit_schedule_consistency(res, shifts, team, override_days=override_days)
     h_mod = compute_schedule_legal_hash(1, aud_mod)
     assert h_mod != h1
+
+
+def test_escala_12x36_pura_dia_e_noite_36h_e_sumula_60_ii():
+    from solver import compute_shift_metrics, detect_schedule_hash_schema
+
+    shifts = [
+        ShiftConfig("Dia 12x36", "07:00", "19:00", break_minutes=60, min_staff=1, regime="12x36", intrajornada_mode="granted"),
+        ShiftConfig("Noite 12x36", "19:00", "31:00", break_minutes=60, min_staff=1, regime="12x36", intrajornada_mode="indemnified"),
+    ]
+    team = [
+        EmployeeConfig("D1", "Carlos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Ana", "F", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("N1", "Bruno", "M", "Noite 12x36", work_regime="12x36"),
+        EmployeeConfig("N2", "Diana", "F", "Noite 12x36", work_regime="12x36"),
+    ]
+
+    # Súmula 60 II TST no noturno 19:00-31:00 indenizado: 7h noturnas (22h-05h), 2h prorrogação (05h-07h), 1h indenizada
+    m_night = compute_shift_metrics(
+        shifts[1].start_min,
+        shifts[1].end_min,
+        shifts[1].break_minutes,
+        regime="12x36",
+        intrajornada_mode="indemnified",
+        apply_reduced_hour_on_prorogation=True,
+    )
+    assert m_night["night_min"] == 420
+    assert m_night["night_prorogation_min"] == 120
+    assert m_night["indemnified_break_min"] == 60
+    assert round(m_night["night_ficta_extra_min"], 2) == round((420 + 120) / 7.0, 2)
+
+    res = generate_schedule(
+        team,
+        shifts,
+        date(2026, 11, 1),
+        num_days=30,
+        regime_12x36_legal_basis="acordo_individual",
+    )
+    assert res["has_12x36"] is True
+    assert res["regime_12x36_legal_basis"] == "acordo_individual"
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["error_count"] == 0
+    assert detect_schedule_hash_schema(aud) == "escala-legal-hash-v2"
+
+    # Cada frentista 12x36 nunca trabalha 2 dias consecutivos e mulheres respeitam 1x1 nos domingos
+    for emp in team:
+        worked = [d["assignments"][emp.id] != "FOLGA" for d in aud["days"]]
+        for i in range(len(worked) - 1):
+            assert not (worked[i] and worked[i + 1])
+        if emp.gender == "F":
+            sun_w = [d["assignments"][emp.id] != "FOLGA" for d in aud["days"] if d["is_sunday"]]
+            for i in range(len(sun_w) - 1):
+                assert not (sun_w[i] and sun_w[i + 1])
+
+    # Métricas noturnas pós-05h e intrajornada indenizada apuradas para os noturnos
+    n1 = next(e for e in aud["employee_summary"] if e["id"] == "N1")
+    assert n1["days_worked"] == 15
+    assert n1["night_hours"] == 15 * 7.0
+    assert n1["night_prorogation_hours"] == 15 * 2.0
+    assert n1["indemnified_break_hours"] == 15 * 1.0
+
+    # Laudo: 13 regras (5x2 marcadas como 'na' + 3 novas regras 12x36)
+    lr = aud["legal_report"]
+    assert lr["rules_total"] == 13
+    by_id = {r["id"]: r for r in lr["rules"]}
+    assert by_id["weekly_5x2_cap"]["status"] == "na"
+    assert by_id["interjornada_11h"]["status"] == "na"
+    assert by_id["regime_12x36_rest_36h"]["status"] == "ok"
+    assert by_id["regime_12x36_holidays_and_health"]["status"] == "warning"
+    assert "NR-16" in by_id["regime_12x36_holidays_and_health"]["summary"]
+    assert "benzeno" in by_id["regime_12x36_holidays_and_health"]["summary"].lower()
+
+
+def test_escala_mista_5x2_e_12x36_sem_cruzamento_de_regime():
+    shifts = [
+        ShiftConfig("Manhã", "06:00", "14:00", break_minutes=60, min_staff=1, regime="5x2"),
+        ShiftConfig("Noite 12x36", "19:00", "31:00", break_minutes=60, min_staff=1, regime="12x36", intrajornada_mode="indemnified"),
+    ]
+    team = [
+        EmployeeConfig("E1", "Pedro", "M", None, work_regime="5x2"),
+        EmployeeConfig("E2", "Maria", "F", None, work_regime="5x2"),
+        EmployeeConfig("N1", "Lucas", "M", None, work_regime="12x36"),
+        EmployeeConfig("N2", "Carla", "F", None, work_regime="12x36"),
+    ]
+    res = generate_schedule(team, shifts, date(2026, 11, 2), num_days=30, regime_12x36_legal_basis="cct")
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["error_count"] == 0
+
+    for d in aud["days"]:
+        for eid in ("E1", "E2"):
+            assert d["assignments"][eid] in ("Manhã", "FOLGA")
+        for eid in ("N1", "N2"):
+            assert d["assignments"][eid] in ("Noite 12x36", "FOLGA")
+
+    by_id = {r["id"]: r for r in aud["legal_report"]["rules"]}
+    assert by_id["weekly_5x2_cap"]["status"] == "ok"
+    assert by_id["regime_12x36_rest_36h"]["status"] == "ok"
+
+
+def test_12x36_feriados_compensados_vs_dobra_cct_e_limite_12h():
+    shifts = [ShiftConfig("Dia 12x36", "07:00", "19:00", break_minutes=60, min_staff=1, regime="12x36")]
+    team = [
+        EmployeeConfig("D1", "Carlos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Marcos", "M", "Dia 12x36", work_regime="12x36"),
+    ]
+    hols = [date(2026, 11, 2), date(2026, 11, 15)]
+
+    # Exige declaração de instrumento jurídico Art. 59-A CLT
+    with pytest.raises(ValueError, match="instrumento jurídico"):
+        generate_schedule(team, shifts, date(2026, 11, 1), num_days=30)
+
+    # Padrão Art. 59-A § único CLT: feriados compensados (dobra 100% = 0)
+    res_comp = generate_schedule(
+        team,
+        shifts,
+        date(2026, 11, 1),
+        num_days=30,
+        holidays=hols,
+        regime_12x36_legal_basis="acordo_individual",
+        pay_holidays_100_in_12x36_cct=False,
+    )
+    aud_comp = audit_schedule_consistency(res_comp, shifts, team)
+    assert sum(e["holidays_worked_100"] for e in aud_comp["employee_summary"]) == 0
+    assert sum(e["holidays_worked_compensated"] for e in aud_comp["employee_summary"]) == 2
+
+    # Com CCT pagando dobra 100%
+    res_cct = generate_schedule(
+        team,
+        shifts,
+        date(2026, 11, 1),
+        num_days=30,
+        holidays=hols,
+        regime_12x36_legal_basis="cct",
+        pay_holidays_100_in_12x36_cct=True,
+    )
+    aud_cct = audit_schedule_consistency(res_cct, shifts, team)
+    assert sum(e["holidays_worked_100"] for e in aud_cct["employee_summary"]) == 2
+    assert sum(e["holidays_worked_compensated"] for e in aud_cct["employee_summary"]) == 0
+
+    # Rejeita turno 12x36 acima do teto legal de 12h (720 min) e acima de max_12x36_shift_minutes
+    bad_shift = [ShiftConfig("Longo", "07:00", "20:00", break_minutes=60, min_staff=1, regime="12x36")]
+    with pytest.raises(ValueError, match="12x36"):
+        generate_schedule(team, bad_shift, date(2026, 11, 1), num_days=30, regime_12x36_legal_basis="acordo_individual")
+
+    with pytest.raises(ValueError, match="12x36"):
+        generate_schedule(
+            team,
+            shifts,
+            date(2026, 11, 1),
+            num_days=30,
+            regime_12x36_legal_basis="acordo_individual",
+            max_12x36_shift_minutes=660,
+        )
+
+
+def test_12x36_auditoria_violacoes_e_hash_dual_v1_v2():
+    from solver import detect_schedule_hash_schema, verify_schedule_legal_hash
+
+    shifts = [
+        ShiftConfig("Manhã", "06:00", "14:00", break_minutes=60, min_staff=1, regime="5x2"),
+        ShiftConfig("Dia 12x36", "07:00", "19:00", break_minutes=60, min_staff=1, regime="12x36"),
+        ShiftConfig("Noite 12x36", "19:00", "31:00", break_minutes=60, min_staff=1, regime="12x36", intrajornada_mode="indemnified"),
+    ]
+    team = [
+        EmployeeConfig("E1", "Pedro", "M", "Manhã", work_regime="5x2"),
+        EmployeeConfig("E2", "Maria", "F", "Manhã", work_regime="5x2"),
+        EmployeeConfig("D1", "Carlos", "M", None, work_regime="12x36"),
+        EmployeeConfig("D2", "Marcos", "M", None, work_regime="12x36"),
+        EmployeeConfig("N1", "Lucas", "M", None, work_regime="12x36"),
+        EmployeeConfig("N2", "Rafael", "M", None, work_regime="12x36"),
+    ]
+    res = generate_schedule(team, shifts, date(2026, 11, 2), num_days=30, regime_12x36_legal_basis="act")
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["error_count"] == 0
+    assert detect_schedule_hash_schema(aud) == "escala-legal-hash-v2"
+
+    h_v2 = compute_schedule_legal_hash(1, aud)
+    h_v1 = compute_schedule_legal_hash(1, aud, schema_version="v1")
+    assert h_v2 != h_v1
+    assert verify_schedule_legal_hash(1, aud, h_v2) is True
+    assert verify_schedule_legal_hash(1, aud, h_v1) is True  # fallback legado v1
+
+    # Escala pura 5x2 preserva schema v1
+    res_5 = generate_schedule(_default_team(), _default_shifts(), date(2026, 12, 21), num_days=30)
+    aud_5 = audit_schedule_consistency(res_5, _default_shifts(), _default_team())
+    assert detect_schedule_hash_schema(aud_5) == "escala-legal-hash-v1"
+    h5 = compute_schedule_legal_hash(1, aud_5)
+    assert h5 == compute_schedule_legal_hash(1, aud_5, schema_version="v1")
+    assert verify_schedule_legal_hash(1, aud_5, h5) is True
+
+    # Força violações manuais: cruzamento de regime, 2 dias seguidos 12x36 e descanso < 36h (Noite -> Dia em d+2 = 24h)
+    override_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    override_days[0]["assignments"]["E1"] = "Dia 12x36"
+    override_days[0]["assignments"]["D1"] = "Dia 12x36"
+    override_days[1]["assignments"]["D1"] = "Dia 12x36"
+    override_days[4]["assignments"]["N1"] = "Noite 12x36"
+    override_days[5]["assignments"]["N1"] = "FOLGA"
+    override_days[6]["assignments"]["N1"] = "Dia 12x36"
+
+    broken = audit_schedule_consistency(res, shifts, team, override_days=override_days)
+    codes = {i["code"] for i in broken["consistency"]["issues"] if i["severity"] == "error"}
+    assert "REGIME_MISMATCH" in codes
+    assert "CONSECUTIVE_12X36" in codes
+    assert "REST_36H_VIOLATION" in codes
