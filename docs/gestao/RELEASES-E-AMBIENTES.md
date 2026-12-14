@@ -5,14 +5,14 @@
 ## 1. Versionamento
 
 - O projeto adota **Versionamento Semântico** (`MAJOR.MINOR.PATCH`):
-  - **MAJOR:** quebra de contrato externo (formato da API Pull, colunas dos CSVs, `schema_version` do JSON, esquema do hash `escala-legal-hash-v1`).
+  - **MAJOR:** quebra de contrato externo (formato da API Pull, colunas dos CSVs, remoção/quebra de `schema_version` do JSON ou quebra retroativa do hash). *Nota:* a frente 12x36 ([ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md)) adota **hash dual** (`escala-legal-hash-v1` preservado para escalas 5x2; `escala-legal-hash-v2` para escalas com 12x36) e extensões puramente aditivas nos CSVs/JSON, evitando quebra retroativa.
   - **MINOR:** nova funcionalidade compatível.
   - **PATCH:** correção sem mudança de comportamento esperado.
-- Enquanto a cobrança recorrente (Fase 3) não estiver em produção, o produto permanece em **`0.x`**.
+- Enquanto a **Fase 3** (Landing Page `/` separada de `/app` + cobrança recorrente Asaas/Stripe integrada ao `billing_status`) não estiver em produção, o produto permanece em **`0.x`**.
 - **Versões independentes que também precisam ser registradas no [CHANGELOG](../../CHANGELOG.md):**
-  - `LEGAL_RULESET_VERSION` em `solver.py` (regras trabalhistas, hoje `CLT-EC141-2026.1`).
-  - `DEFAULT_TERMS_VERSION` em `legal.py` / `app_settings.active_terms_version` (Marco Legal, hoje `2026.1`).
-  - `schema_version` do JSON de exportação (hoje `1.1`).
+  - `LEGAL_RULESET_VERSION` em `solver.py` (regras trabalhistas: hoje `CLT-EC141-2026.1`; evoluirá para `CLT-EC141-2026.2` na entrega da frente Escala 12x36).
+  - `DEFAULT_TERMS_VERSION` em `legal.py` / `app_settings.active_terms_version` (Marco Legal: hoje `2026.1`; evoluirá para `2026.2` na entrega da frente Escala 12x36, exigindo re-aceite via `HTTP 428`).
+  - `schema_version` do JSON de exportação (hoje `1.1`; evoluirá de forma aditiva para `1.2` com os campos de 12x36).
 
 ## 2. Ambientes
 
@@ -21,12 +21,13 @@
 | **Local** | Desenvolvimento e testes | SQLite (`DATA_DIR=.`) | Branch de trabalho | Existe |
 | **CI** | Validação automática de cada PR e push na `main` | SQLite temporário dos testes | Branch do PR | Ativo (`.github/workflows/ci.yml`) |
 | **Staging (Homologação)** | Ensaiar migrações, PostgreSQL, e-mail e integrações antes de produção | PostgreSQL próprio (nunca o de produção) | Branch `main` antes do deploy de produção, ou branch de release | **A criar** no Railway (novo *environment* no mesmo projeto) |
-| **Produção** | Clientes reais | PostgreSQL (recomendado) ou SQLite em Volume `/data` | `main` | Existe |
+| **Produção** | Clientes reais — **`https://escalaposto.com.br/`** (HTTPS no Railway, DNS na Cloudflare) | Serviço **PostgreSQL provisionado** no Railway (ativação final via `DATABASE_URL` em andamento; transição a partir de SQLite em Volume `/data`) | `main` | Ativo (`https://escalaposto.com.br/`) |
 
 **Regras dos ambientes:**
 1. Staging usa segredos próprios (`APP_SECRET`, `ADMIN_INITIAL_PASSWORD`, chaves de e-mail de teste) — nunca reutilize os de produção.
 2. Dados de produção só vão para staging **anonimizados** (CPF, nomes, e-mails) — ver [LGPD](LGPD.md).
 3. `popular_teste.py` pode rodar em local e staging, **nunca** em produção.
+4. Em produção, manter `APP_BASE_URL=https://escalaposto.com.br` e, assim que o e-mail dedicado `@escalaposto.com.br` for criado, atualizar `MAIL_FROM` e `app_settings.support_email`.
 
 ## 3. Processo de Release
 
@@ -40,7 +41,7 @@
 
 ## 4. Smoke Test Pós-Deploy (mínimo)
 
-- [ ] `GET /` e `GET /equipe` respondem `200`.
+- [ ] `GET https://escalaposto.com.br/` e `GET https://escalaposto.com.br/equipe` respondem `200` com HTTPS válido (na Fase 3, validar `/` landing e `/app` aplicação).
 - [ ] `GET /api/public/signup-config` responde com `active_terms_version` esperado.
 - [ ] Login do `superadmin` funciona e o cookie vem com `HttpOnly` e `Secure`.
 - [ ] Uma escala de teste é gerada num posto de teste e a auditoria retorna sem erro.
@@ -52,10 +53,13 @@
 
 | Métrica | Meta aprovada | Como será atingida |
 | --- | --- | --- |
-| **RPO** (perda máxima de dados aceitável) | **6 horas** | Backup criptografado automatizado a cada **6 horas** (`.github/workflows/backup.yml` + `scripts/backup_r2.py`) enviado para bucket privado no **Cloudflare R2** (fora do Railway), com retenção de 30 dias (mín. 8 snapshots). |
+| **RPO** (perda máxima de dados aceitável) | **6 horas** | Backup criptografado automatizado a cada **6 horas** (`.github/workflows/backup.yml` + `scripts/backup_r2.py`, PR [#15](https://github.com/mrdanreal/escala-posto/pull/15)) enviado para bucket privado no **Cloudflare R2** (fora do Railway), com retenção de 30 dias (mín. 8 snapshots). |
 | **RTO** (tempo máximo para restabelecer o serviço) | **6 horas** | Restauração via `scripts/backup_r2.py restore` (ou fallback `openssl` + `pg_restore`) no [Runbook](../RUNBOOK.md) §3.1, ensaiada trimestralmente com `.github/workflows/backup-verify-restore.yml`. |
 
-> **Confirmado em 13/12/2026:** o plano atual do Railway **não possui backups automáticos**. A rotina externa a cada 6 horas está implementada em `scripts/backup_r2.py` e `.github/workflows/backup.yml`; falta apenas criar o bucket privado no Cloudflare R2, cadastrar os 6 secrets no GitHub e validar o primeiro ensaio de restauração (risco **R-05**).
+> **Status em 14/12/2026 (risco R-05 / [ADR-0008](../adr/0008-backup-criptografado-postgres-cloudflare-r2.md)):**
+> - **Entregue:** PR [#15](https://github.com/mrdanreal/escala-posto/pull/15) mergeado em `main` (`scripts/backup_r2.py`, `.github/workflows/backup.yml` e `.github/workflows/backup-verify-restore.yml`).
+> - **Provisionado:** serviço **PostgreSQL** provisionado no Railway e bucket privado no **Cloudflare R2** criado.
+> - **Em andamento (ativação final):** ligar `DATABASE_URL` no serviço web do Railway, cadastrar os 6 secrets no GitHub Actions (`BACKUP_DATABASE_URL`, `BACKUP_ENCRYPTION_KEY`, `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`), executar o 1º backup manual e validar o 1º ensaio de restauração.
 
 ### 5.2 Tipos de rollback
 

@@ -8,9 +8,9 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 
 | KPI | Definição | Meta proposta | Fonte |
 | --- | --- | --- | --- |
-| **Cadastros (signups)** | Organizações criadas no mês | Linha de base no 1º mês | `organizations.created_at` |
+| **Cadastros (signups)** | Organizações criadas no mês (acompanhar origem pós-Landing Page `/` na Fase 3 e campanha Google Ads isolada de `escalaposto.com.br`) | Linha de base no 1º mês | `organizations.created_at` |
 | **Ativação** | % de organizações novas que publicaram ≥ 1 escala em até 7 dias | ≥ 50% | `organizations` + `schedules.published_at` |
-| **Conversão trial → pago** | % de organizações cujo trial terminou e que estão `active` | ≥ 15% | `organizations.status`, `trial_ends_at` |
+| **Conversão trial → pago** | % de organizações cujo trial terminou e que estão `active` (automatizado via gateway Asaas/Stripe + `billing_status` na Fase 3) | ≥ 15% | `organizations.status`, `trial_ends_at`, `stations.billing_status` |
 | **Churn mensal** | % de organizações pagantes que foram para `past_due`/`suspended` ou cancelaram | ≤ 3% | `organizations.status` |
 | **Postos por organização** | Média de postos nas organizações ativas | Acompanhar (upsell Rede) | `stations` |
 | **Ciência da equipe** | % de avisos com `acknowledged_at` em até 48h | ≥ 80% | `crew_notifications` |
@@ -24,16 +24,16 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
 | **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
 | **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 6h (alinhado ao RTO) | Revisões pós-incidente |
-| **Cobertura de regras CLT por teste** | % das 10 regras do laudo com teste de violação dedicado | 100% | `tests/test_solver.py` |
+| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras 5x2 atuais + 3 regras 12x36 previstas em [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md)) | 100% | `tests/test_solver.py` |
 
 ## 3. Operação
 
 | KPI | Definição | Meta proposta | Fonte |
 | --- | --- | --- | --- |
-| **Disponibilidade** | % do tempo com `GET /` respondendo `200` | ≥ 99,5% mensal | Monitor externo (a implantar) |
+| **Disponibilidade** | % do tempo com `GET https://escalaposto.com.br/` respondendo `200` | ≥ 99,5% mensal | Monitor externo (a implantar) |
 | **Tempo de geração de escala (p95)** | Duração de `POST /generate` | ≤ 10s | Logs/métricas (a implantar) |
 | **Entregas de webhook bem-sucedidas** | % de `webhook_result.sent = true` | ≥ 98% | Registro de entregas (a implantar, ADR-0007) |
-| **Backups testados** | Testes de restauração com sucesso no trimestre | 1 por trimestre | Evidência na tarefa |
+| **Backups testados** | Testes de restauração com sucesso no trimestre via `.github/workflows/backup-verify-restore.yml` (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15); 1º ensaio na ativação final) | 1 por trimestre | GitHub Actions / evidência na tarefa |
 | **Atendimento no prazo** | % de chamados com primeira resposta dentro do SLA | ≥ 90% | Tracker / suporte |
 
 ## 4. Consultas de Apoio (executar no banco de produção, somente leitura)

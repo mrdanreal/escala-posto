@@ -16,10 +16,12 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 - Registro de decisões de arquitetura (ADRs 0001–0007 em `docs/adr/`) ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
 - CI no GitHub Actions (`pytest` + checagem de sintaxe do frontend), template de PR com Definition of Done, templates de issue, `CODEOWNERS`, `CONTRIBUTING.md`, `SECURITY.md` e este `CHANGELOG.md` ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
 - Tags retroativas `v0.1.0` a `v0.6.1` criadas no repositório.
-- Rotina automatizada de backup criptografado do PostgreSQL para Cloudflare R2 a cada 6h (`scripts/backup_r2.py`, `.github/workflows/backup.yml`) e workflow de ensaio de restauração (`.github/workflows/backup-verify-restore.yml`), atendendo RPO/RTO de 6h/6h.
+- Rotina automatizada de backup criptografado do PostgreSQL para Cloudflare R2 a cada 6h (`scripts/backup_r2.py`, `.github/workflows/backup.yml`) e workflow de ensaio de restauração (`.github/workflows/backup-verify-restore.yml`), atendendo RPO/RTO de 6h/6h ([#15](https://github.com/mrdanreal/escala-posto/pull/15)).
+- ADRs [0008](docs/adr/0008-backup-criptografado-postgres-cloudflare-r2.md) (backup criptografado PostgreSQL → Cloudflare R2) e [0009](docs/adr/0009-escala-12x36-hibrida-e-hash-dual.md) (Escala 12x36 híbrida Art. 59-A CLT e hash dual `v1`/`v2`).
 
 ### Alterado
-- Calibração dos documentos de gestão com as decisões do PO: proteção da `main` ativada (exigindo PR + check `testes`), RPO/RTO definidos em 6h/6h, SLA aprovado, ausência de backups nativos no Railway registrada, e-mail provisório de suporte documentado e marcos de revisão agendados (antes de produção plena e ~1 mês após produção).
+- Calibração dos documentos de gestão com as decisões do PO: proteção da `main` ativada (exigindo PR + check `testes`), RPO/RTO definidos em 6h/6h, SLA aprovado, ausência de backups nativos no Railway registrada, e-mail provisório de suporte documentado e marcos de revisão agendados (antes de produção plena e ~1 mês após produção) ([#14](https://github.com/mrdanreal/escala-posto/pull/14)).
+- Atualização dos documentos de gestão (`docs/gestao/`) com status de produção no domínio `https://escalaposto.com.br/` (HTTPS Railway + DNS Cloudflare), progresso da ativação de PostgreSQL + Backup R2 (R-05), plano aprovado da frente Escala 12x36 (R-17) e próxima onda planejada (Fase 3: Landing Page `/` separada de `/app` + cobrança recorrente Asaas/Stripe).
 
 ---
 

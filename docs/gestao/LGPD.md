@@ -31,7 +31,8 @@
 - Isolamento multi-tenant por `organization_id` em todas as rotas operacionais.
 - Segredos de integração exibidos mascarados; valores em claro só no momento da geração.
 - Resposta genérica no "esqueci minha senha" (evita enumeração de contas).
-- Aceite versionado e auditável dos Termos/Marco Legal com data, IP e navegador.
+- Aceite versionado e auditável dos Termos/Marco Legal com data, IP e navegador (`2026.1` vigente; evolução para `2026.2` na frente 12x36 com re-aceite obrigatório `HTTP 428`).
+- Backups do PostgreSQL fora do Railway criptografados na origem (AES-256-CBC + HMAC-SHA256) antes do envio ao bucket privado Cloudflare R2, sem uso de artifacts públicos no GitHub Actions (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15); ativação final em andamento).
 
 ## 4. Lacunas e Ações
 
@@ -42,7 +43,7 @@
 | L-3 | **Conflito entre imutabilidade e exclusão**: escalas publicadas guardam nome e CPF dentro do snapshot assinado (SHA-256). | Documentar que a retenção se apoia em obrigação legal/defesa em processo; para pedidos de eliminação após o prazo, anonimizar mantendo o hash histórico registrado à parte (requer ADR). | Média |
 | L-4 | **Sem fluxo para pedidos de titulares** (acesso, correção, eliminação, portabilidade). | Canal publicado + procedimento no §5; como operador, encaminhar pedidos de frentistas ao empregador (controlador). | Alta |
 | L-5 | **Sem plano de resposta a incidente de dados**. | Seguir §6; incidentes de dados são sempre **P1** em [Suporte e SLA](SUPORTE-E-SLA.md). | Alta |
-| L-6 | **Contrato de operador (DPA)** com clientes e com sub-operadores (Railway, provedor de e-mail) não formalizado. | Incluir cláusulas de tratamento nos Termos e listar sub-operadores. | Média |
+| L-6 | **Contrato de operador (DPA)** com clientes e com sub-operadores (Railway, Cloudflare DNS/R2, provedor de e-mail e futuro gateway Asaas/Stripe) não formalizado. | Incluir cláusulas de tratamento nos Termos e listar sub-operadores. | Média |
 | L-7 | Exclusão de organização não existe na API (apenas suspensão). | Definir procedimento de encerramento de conta com exportação e eliminação/anonimização após prazo. | Média |
 
 ## 5. Atendimento a Pedidos de Titulares
