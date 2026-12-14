@@ -35,6 +35,23 @@ from pathlib import Path
 from typing import Optional
 
 BACKUP_FILE_RE = re.compile(r"(?:^|/)escala-pg-(\d{8}-\d{6})Z\.dump\.enc$")
+BACKUP_USER_AGENT = "escala-posto-backup/1.0"
+MAX_ERROR_BODY_BYTES = 16_384
+S3_ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+CLOUDFLARE_WAF_MARKERS = (
+    "cloudflare",
+    "cf-ray",
+    "cf-error",
+    "__cf_chl",
+    "cf_chl_",
+    "attention required!",
+    "just a moment...",
+    "error code: 1010",
+    "error code: 1020",
+    "error 1010",
+    "error 1020",
+    "web application firewall",
+)
 MIN_ENCRYPTION_KEY_LEN = 24
 PBKDF2_ITERATIONS = 200_000
 CHUNK_SIZE = 65_536
@@ -332,6 +349,7 @@ def build_sigv4_headers(
 
     req_headers = {
         "Host": host,
+        "User-Agent": BACKUP_USER_AGENT,
         "x-amz-date": amz_date,
         "x-amz-content-sha256": payload_sha256,
         "Authorization": authorization,
@@ -339,6 +357,44 @@ def build_sigv4_headers(
     if content_type:
         req_headers["Content-Type"] = content_type
     return url, req_headers
+
+
+def extract_s3_error_detail(body: bytes, headers: Optional[object] = None) -> Optional[str]:
+    """Extrai com segurança apenas `<Code>` do XML S3/R2 ou indica bloqueio Cloudflare/WAF."""
+    raw = (body or b"")[:MAX_ERROR_BODY_BYTES]
+    stripped = raw.removeprefix(b"\xef\xbb\xbf").strip()
+    if stripped.startswith(b"<"):
+        try:
+            root = ET.fromstring(stripped)
+        except ET.ParseError:
+            root = None
+        if root is not None and root.tag.split("}")[-1] == "Error":
+            for child in root:
+                if child.tag.split("}")[-1] == "Code":
+                    code = (child.text or "").strip()
+                    if S3_ERROR_CODE_RE.fullmatch(code):
+                        return f"Code={code}"
+            return None
+
+    lower_headers: dict[str, str] = {}
+    if headers is not None and hasattr(headers, "items"):
+        for k, v in headers.items():
+            lower_headers[str(k).lower()] = str(v).lower()
+
+    if lower_headers.get("cf-mitigated"):
+        return "Cloudflare/WAF"
+
+    server = lower_headers.get("server", "")
+    content_type = lower_headers.get("content-type", "")
+    if "cloudflare" in server and "html" in content_type:
+        return "Cloudflare/WAF"
+
+    if stripped:
+        text_lower = stripped.decode("utf-8", errors="ignore").lower()
+        if any(marker in text_lower for marker in CLOUDFLARE_WAF_MARKERS):
+            return "Cloudflare/WAF"
+
+    return None
 
 
 class R2Client:
@@ -385,7 +441,22 @@ class R2Client:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return resp.read()
         except urllib.error.HTTPError as exc:
-            raise BackupError(f"Erro HTTP {exc.code} ao executar {method} no storage R2/S3.") from None
+            err_headers = exc.headers
+            err_body = b""
+            try:
+                err_body = exc.read(MAX_ERROR_BODY_BYTES) or b""
+            except (OSError, ValueError, AttributeError):
+                err_body = b""
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+            detail = extract_s3_error_detail(err_body, err_headers)
+            detail_part = f" ({detail})" if detail else ""
+            raise BackupError(
+                f"Erro HTTP {exc.code}{detail_part} ao executar {method} no storage R2/S3."
+            ) from None
         except urllib.error.URLError:
             raise BackupError(f"Erro de rede ao executar {method} no storage R2/S3.") from None
 
