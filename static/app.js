@@ -25,6 +25,97 @@ let selectedHolidays = new Map();
 let calYear = 2026;
 let calMonth = 11;
 
+const WEEKDAY_SPECS = [
+  { key: "seg", label: "Seg" },
+  { key: "ter", label: "Ter" },
+  { key: "qua", label: "Qua" },
+  { key: "qui", label: "Qui" },
+  { key: "sex", label: "Sex" },
+  { key: "sab", label: "Sáb" },
+  { key: "dom", label: "Dom" },
+];
+const expandedShiftCapacitySet = new Set();
+
+function normalizeShiftObj(s) {
+  const minSt = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const rawDes = s.desired_staff;
+  const desSt = rawDes != null && rawDes !== "" && Number.isFinite(+rawDes)
+    ? Math.max(minSt, Math.min(50, Math.floor(+rawDes)))
+    : null;
+  return {
+    ...s,
+    min_staff: minSt,
+    desired_staff: desSt,
+    min_staff_by_weekday:
+      s.min_staff_by_weekday && typeof s.min_staff_by_weekday === "object"
+        ? { ...s.min_staff_by_weekday }
+        : {},
+    desired_staff_by_weekday:
+      s.desired_staff_by_weekday && typeof s.desired_staff_by_weekday === "object"
+        ? { ...s.desired_staff_by_weekday }
+        : {},
+    regime: s.regime || "5x2",
+    intrajornada_mode: s.intrajornada_mode || "granted",
+  };
+}
+
+function getShiftMinForWeekday(s, wdKey) {
+  const base = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const ov = s.min_staff_by_weekday?.[wdKey];
+  if (ov != null && ov !== "" && Number.isFinite(+ov)) {
+    return Math.max(1, Math.min(50, Math.floor(+ov)));
+  }
+  return base;
+}
+
+function getShiftDesiredForWeekday(s, wdKey) {
+  const minReq = getShiftMinForWeekday(s, wdKey);
+  const ov = s.desired_staff_by_weekday?.[wdKey];
+  if (ov != null && ov !== "" && Number.isFinite(+ov)) {
+    return Math.max(minReq, Math.min(50, Math.floor(+ov)));
+  }
+  if (s.desired_staff != null && s.desired_staff !== "" && Number.isFinite(+s.desired_staff)) {
+    return Math.max(minReq, Math.min(50, Math.floor(+s.desired_staff)));
+  }
+  return minReq;
+}
+
+function shiftHasCustomCapacity(s) {
+  const base = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  if (s.desired_staff != null && +s.desired_staff > base) return true;
+  for (const { key } of WEEKDAY_SPECS) {
+    const minW = getShiftMinForWeekday(s, key);
+    const desW = getShiftDesiredForWeekday(s, key);
+    if (minW !== base || desW > minW) return true;
+  }
+  return false;
+}
+
+function formatShiftCapacitySummary(s) {
+  const base = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const rows = WEEKDAY_SPECS.map((w) => ({
+    ...w,
+    min: getShiftMinForWeekday(s, w.key),
+    des: getShiftDesiredForWeekday(s, w.key),
+  }));
+  const anyCustomMin = rows.some((r) => r.min !== base);
+  const reinfDays = rows.filter((r) => r.des > r.min);
+  const parts = [];
+  if (anyCustomMin) {
+    const lo = Math.min(...rows.map((r) => r.min));
+    const hi = Math.max(...rows.map((r) => r.min));
+    parts.push(`Mín. ${lo}–${hi}/dia`);
+  } else {
+    parts.push(`Mín. ${base}/dia`);
+  }
+  if (reinfDays.length === 7 && reinfDays.every((r) => r.des === reinfDays[0].des)) {
+    parts.push(`Des. ${reinfDays[0].des}/dia`);
+  } else if (reinfDays.length > 0) {
+    parts.push(`Reforço: ${reinfDays.map((r) => `${r.label} ${r.des}`).join(", ")}`);
+  }
+  return parts.join(" • ");
+}
+
 const noCache = { cache: "no-store" };
 
 const esc = (s) =>
@@ -909,11 +1000,8 @@ async function trocarPosto() {
   }
   const data = await res.json();
 
-  shifts = (data.shifts || []).map((s) => ({
-    ...s,
-    regime: s.regime || "5x2",
-    intrajornada_mode: s.intrajornada_mode || "granted",
-  }));
+  shifts = (data.shifts || []).map(normalizeShiftObj);
+  expandedShiftCapacitySet.clear();
   employees = (data.employees || []).map((e) => ({
     ...e,
     work_regime: e.work_regime || "5x2",
@@ -1027,7 +1115,7 @@ function renderOverview() {
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Turnos Ativos</div>
       <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${shifts.length} <span class="text-xs font-medium text-slate-500">turnos/dia</span></div>
-      <div class="text-xs text-slate-500 mt-1">Demanda diária: ${shifts.reduce((a, s) => a + (+s.min_staff || 0), 0)} frentistas/dia</div>
+      <div class="text-xs text-slate-500 mt-1">Mín. diário (pico): ${computeTeamCapacityAnalysis().totalDailyStaff} frentistas/dia${shifts.some(shiftHasCustomCapacity) ? " • Reforço ativo" : ""}</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Feriados &amp; Ausências</div>
@@ -1155,7 +1243,7 @@ function renderOverview() {
         action: () => navigateTo("team"),
       },
       {
-        done: employees.length >= Math.max(2, shifts.reduce((a, s) => a + (+s.min_staff || 0), 0)),
+        done: employees.length >= Math.max(2, computeTeamCapacityAnalysis().totalDailyStaff),
         title: "3. Equipe de frentistas pronta",
         desc: `${employees.length} frentista(s) cadastrado(s) (${menCount}H / ${womenCount}M).`,
         actionLabel: canEditCurrent() ? "Gerenciar equipe" : null,
@@ -1262,7 +1350,7 @@ function renderOverview() {
             <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
               <div>
                 <div class="font-bold text-slate-900">${esc(s.name)} <span class="font-normal text-slate-500">(${esc(s.start_hhmm)} – ${esc(s.end_hhmm)})</span></div>
-                <div class="text-[11px] text-slate-500">${esc(prev.label)} • Mín. ${s.min_staff}/dia</div>
+                <div class="text-[11px] text-slate-500">${esc(prev.label)} • ${esc(formatShiftCapacitySummary(s))}</div>
               </div>
               <span class="px-2 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700">${countFixed} fixo(s)</span>
             </div>
@@ -1358,19 +1446,32 @@ function computeTeamCapacityAnalysis() {
   const shiftStats = shifts.map((s) => {
     const regime = s.regime || "5x2";
     const minStaff = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+    const wdMins = WEEKDAY_SPECS.map((w) => getShiftMinForWeekday(s, w.key));
+    const wdDesired = WEEKDAY_SPECS.map((w) => getShiftDesiredForWeekday(s, w.key));
+    const weeklyMinDemand = wdMins.reduce((acc, v) => acc + v, 0);
+    const weeklyDesiredExtra = wdDesired.reduce((acc, v, i) => acc + Math.max(0, v - wdMins[i]), 0);
+    const minMinStaff = Math.min(...wdMins);
+    const maxMinStaff = Math.max(...wdMins);
+    const sundayMinStaff = wdMins[6];
+    const maxPairMin12 = Math.max(...wdMins.map((v, i) => v + wdMins[(i + 1) % 7]));
     const fixedEmps = employees.filter((e) => e.fixed_shift === s.name && (e.work_regime || "5x2") === regime);
     const fixedCount = fixedEmps.length;
     const fixedWomen = fixedEmps.filter((e) => e.gender === "F").length;
-    const recommendedForShift = regime === "12x36" ? minStaff * 2 : Math.ceil((minStaff * 7) / 5);
+    const recommendedForShift = regime === "12x36" ? maxPairMin12 : Math.ceil(weeklyMinDemand / 5);
     return {
       name: s.name,
       regime,
       intrajornadaMode: s.intrajornada_mode || "granted",
       minStaff,
+      minMinStaff,
+      maxMinStaff,
+      sundayMinStaff,
+      weeklyMinDemand,
+      weeklyDesiredExtra,
       fixedCount,
       fixedWomen,
       recommendedForShift,
-      isHighMinStaff: minStaff > 6,
+      isHighMinStaff: maxMinStaff > 6,
       preview: computeShiftPreview(s),
     };
   });
@@ -1382,11 +1483,13 @@ function computeTeamCapacityAnalysis() {
   const var5 = emps5.filter((e) => !e.fixed_shift).length;
   const var12 = emps12.filter((e) => !e.fixed_shift).length;
 
-  const daily5 = stats5.reduce((acc, s) => acc + s.minStaff, 0);
-  const daily12 = stats12.reduce((acc, s) => acc + s.minStaff, 0);
+  const daily5 = stats5.reduce((acc, s) => acc + s.maxMinStaff, 0);
+  const daily12 = stats12.reduce((acc, s) => acc + s.maxMinStaff, 0);
   const totalDailyStaff = daily5 + daily12;
+  const totalWeeklyMin5 = stats5.reduce((acc, s) => acc + s.weeklyMinDemand, 0);
+  const totalWeeklyDesiredExtra = shiftStats.reduce((acc, s) => acc + s.weeklyDesiredExtra, 0);
 
-  const rec5Pooled = stats5.length ? Math.max(1, Math.ceil((daily5 * 7) / 5)) : 0;
+  const rec5Pooled = stats5.length ? Math.max(1, Math.ceil(totalWeeklyMin5 / 5)) : 0;
   const rec5Fixed = stats5.reduce((acc, s) => acc + s.recommendedForShift, 0);
   const rec5Total = var5 > 0 ? rec5Pooled : rec5Fixed;
 
@@ -1417,6 +1520,7 @@ function computeTeamCapacityAnalysis() {
     shortfall5,
     shortfall12,
     totalDailyStaff,
+    totalWeeklyDesiredExtra,
     recommendedPooledTotal,
     recommendedFixedTotal,
     recommendedTotal,
@@ -1461,6 +1565,16 @@ function validateTeamSetup(checkRules = false) {
     }
     if ((+s.min_staff || 0) < 1) {
       errors.push(`Turno "${nm || "(sem nome)"}" deve exigir no mínimo 1 frentista por dia.`);
+    }
+    if (s.desired_staff != null && +s.desired_staff < (+s.min_staff || 1)) {
+      errors.push(`Turno "${nm || "(sem nome)"}": desejado (${s.desired_staff}) não pode ser menor que o mínimo (${s.min_staff}).`);
+    }
+    for (const w of WEEKDAY_SPECS) {
+      const minW = getShiftMinForWeekday(s, w.key);
+      const rawDesW = s.desired_staff_by_weekday?.[w.key];
+      if (rawDesW != null && rawDesW !== "" && +rawDesW < minW) {
+        errors.push(`Turno "${nm || "(sem nome)"}" (${w.label}): desejado (${rawDesW}) não pode ser menor que o mínimo (${minW}).`);
+      }
     }
   }
 
@@ -1522,17 +1636,17 @@ function validateTeamSetup(checkRules = false) {
           );
         }
       } else {
-        if (availableForShift < st.minStaff) {
+        if (availableForShift < st.maxMinStaff) {
           warnings.push(
-            `Turno "${st.name}": exige ${st.minStaff} frentista(s) por dia, mas só dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} em turno variável 5x2).`
+            `Turno "${st.name}": exige até ${st.maxMinStaff} frentista(s) no dia de maior mínimo, mas só dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} em turno variável 5x2).`
           );
         } else if (availableForShift < st.recommendedForShift) {
           warnings.push(
-            `Turno "${st.name}": precisa de ${st.minStaff} frentista(s)/dia (mínimo recomendado: ${st.recommendedForShift} cadastrados para cobrir folgas 5x2), mas hoje dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} variável(is)).`
+            `Turno "${st.name}": precisa de ${st.minMinStaff !== st.maxMinStaff ? `${st.minMinStaff}–${st.maxMinStaff}` : st.minStaff} frentista(s)/dia (mínimo recomendado: ${st.recommendedForShift} cadastrados para cobrir folgas 5x2), mas hoje dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} variável(is)).`
           );
-        } else if (st.minStaff >= 2 && poolVar === 0 && st.fixedCount === st.recommendedForShift && st.fixedWomen > 0) {
+        } else if (st.sundayMinStaff >= 2 && poolVar === 0 && st.fixedCount === st.recommendedForShift && st.fixedWomen > 0) {
           const sunCapacity = (st.fixedCount - st.fixedWomen) * (2 / 3) + st.fixedWomen * 0.5;
-          if (sunCapacity < st.minStaff - 0.01) {
+          if (sunCapacity < st.sundayMinStaff - 0.01) {
             warnings.push(
               `Turno "${st.name}" (rodízio de domingos): com ${st.fixedCount} fixos incluindo ${st.fixedWomen} mulher(es) (regra 1x1 nos domingos), pode faltar cobertura em algum domingo. Considere +1 frentista ou colocar alguém em turno variável.`
             );
@@ -1567,13 +1681,16 @@ function validateTeamSetup(checkRules = false) {
 function buildTeamStatusBannerHtml() {
   const { errors, warnings, capacity: cap } = validateTeamSetup(false);
   const shiftSummaryParts = cap.shiftStats.map(
-    (s) => `${esc(s.name)} (<strong>${s.minStaff}/dia</strong>)`
+    (s) => `${esc(s.name)} (<strong>${s.minMinStaff !== s.maxMinStaff ? `${s.minMinStaff}–${s.maxMinStaff}` : s.minStaff}/dia</strong>)`
   );
   const perShiftFixedParts = cap.shiftStats.map(
     (s) => `${s.recommendedForShift} em ${esc(s.name)}`
   );
+  const desiredNote = cap.totalWeeklyDesiredExtra > 0
+    ? ` <span class="text-teal-800">(+${cap.totalWeeklyDesiredExtra} vaga(s) de reforço desejado/sem conforme disponibilidade)</span>`
+    : "";
   const demandLine = cap.shiftStats.length
-    ? `Demanda diária configurada nos turnos: ${shiftSummaryParts.join(" + ")} = <strong>${cap.totalDailyStaff} frentista${cap.totalDailyStaff === 1 ? "" : "s"} trabalhando por dia</strong>.`
+    ? `Mínimo obrigatório configurado nos turnos: ${shiftSummaryParts.join(" + ")} = <strong>${cap.totalDailyStaff} frentista${cap.totalDailyStaff === 1 ? "" : "s"} no dia de pico</strong>.${desiredNote}`
     : "Nenhum turno cadastrado.";
   const regimeSummaryLabel =
     cap.stats12.length && cap.stats5.length
@@ -2137,6 +2254,11 @@ function renderWizardReview() {
       <div class="font-display text-base font-bold text-slate-900">${shifts.length} turno(s) • ${employees.length} frentistas</div>
       <div class="text-xs text-slate-600">${men}H • ${women}M (1x1) • Regimes: <strong>${cnt5} em 5x2</strong>${cnt12 > 0 ? ` • <strong class="text-indigo-700">${cnt12} em 12x36</strong>` : ""}</div>
       <div class="text-xs text-slate-600">Turnos: <strong>${fixedCnt} fixo(s)</strong> • <strong>${varCnt} variável(is)</strong></div>
+      ${
+        shifts.some(shiftHasCustomCapacity)
+          ? `<div class="text-xs text-teal-800 font-medium">Metas de reforço por dia (seg–dom) ativas</div>`
+          : ""
+      }
     </div>
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
       <div class="flex items-center justify-between gap-2">
@@ -2936,7 +3058,26 @@ function renderResult(data, preserveManual = false) {
   document.getElementById("muralSubtitle").textContent = `Período: ${firstDay} a ${lastDay} (${data.num_days} dias) • Teto semanal EC 141: ${data.legal_weekly_cap}h`;
 
   const errC = data.consistency?.error_count || 0;
-  document.getElementById("kpiRow").innerHTML = `
+  const cs = data.coverage_summary;
+  const hasDesiredTargets = !!(cs && cs.has_desired_targets);
+  const kpiRowEl = document.getElementById("kpiRow");
+  kpiRowEl.className = hasDesiredTargets
+    ? "grid grid-cols-2 lg:grid-cols-5 gap-3.5 no-print"
+    : "grid grid-cols-2 lg:grid-cols-4 gap-3.5 no-print";
+
+  const desiredKpiHtml = hasDesiredTargets
+    ? `
+      <div class="bg-white rounded-2xl border ${cs.desired_met_periods === cs.desired_target_periods ? "border-emerald-200" : "border-teal-200"} p-4 shadow-xs">
+        <div class="text-xs font-semibold text-slate-500 uppercase">Reforço Desejado</div>
+        <div class="font-display text-xl font-extrabold mt-1 ${cs.desired_met_periods === cs.desired_target_periods ? "text-emerald-700" : cs.desired_slots_filled > 0 ? "text-teal-700" : "text-amber-600"}">
+          ${cs.desired_met_periods}/${cs.desired_target_periods} <span class="text-xs font-semibold">períodos</span>
+        </div>
+        <div class="text-[11px] text-slate-500 mt-0.5">${cs.desired_fill_rate_pct}% vagas extras (${cs.desired_slots_filled}/${cs.desired_slots_requested})${cs.desired_at_min_periods > 0 ? ` • ${cs.desired_at_min_periods} no mín.` : ""}</div>
+      </div>
+    `
+    : "";
+
+  kpiRowEl.innerHTML = `
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Período</div>
       <div class="font-display text-xl font-extrabold text-slate-900 mt-1">${data.num_days} dias</div>
@@ -2947,6 +3088,7 @@ function renderResult(data, preserveManual = false) {
       <div class="font-display text-xl font-extrabold mt-1 ${errC > 0 ? "text-red-600" : "text-teal-700"}">${errC > 0 ? `${errC} erro(s)` : `${data.legal_weekly_cap}h/sem`}</div>
       <div class="text-[11px] text-slate-500 mt-0.5">${errC > 0 ? "Requer revisão de consistência" : "100% dentro do limite EC 141"}</div>
     </div>
+    ${desiredKpiHtml}
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Dias c/ Almoço Apertado</div>
       <div class="font-display text-xl font-extrabold mt-1 ${data.lunch_alert_days > 0 ? "text-amber-600" : "text-emerald-600"}">${data.lunch_alert_days} dias</div>
@@ -2958,6 +3100,12 @@ function renderResult(data, preserveManual = false) {
       <div class="text-[11px] text-slate-500 mt-0.5">Alternâncias no período</div>
     </div>
   `;
+
+  const desiredLegendEl = document.getElementById("matrixDesiredLegend");
+  if (desiredLegendEl) {
+    desiredLegendEl.classList.toggle("hidden", !hasDesiredTargets);
+    desiredLegendEl.classList.toggle("inline-flex", hasDesiredTargets);
+  }
 
   // Popular filtro de frentistas
   const filterSel = document.getElementById("employeeFilter");
@@ -3060,16 +3208,30 @@ function renderScheduleMatrix() {
 
     for (const s of shiftCols) {
       const cnt = day.shift_counts[s];
+      const cov = day.shift_coverage?.[s];
+      const dispCnt = cov ? cov.allocated : cnt;
       const minIss = shiftIssueMap.get(`${day.date}|${s}`);
-      const cls = minIss
-        ? "bg-red-100 text-red-800 font-extrabold"
-        : cnt < 3
-          ? "text-amber-700 font-bold"
-          : "text-slate-600";
+      const hasGoal = !!(cov && cov.desired > cov.min);
       if (minIss && canEditCurrent() && activeScheduleId && !isDayLockedForRetification(day.date)) {
-        html += `<td class="p-1 text-center no-print"><button type="button" onclick="abrirAssistenteCobertura(${dIdx}, '${esc(s)}')" title="${esc(minIss.message)} — clique: quem pode cobrir?" class="px-2 py-0.5 rounded-md cursor-pointer hover:ring-2 hover:ring-red-500 ${cls}">${cnt} <span class="text-[10px] underline">cobrir</span></button></td>`;
+        const labelCnt = cov ? `${dispCnt}/${cov.min}` : `${dispCnt}`;
+        html += `<td class="p-1 text-center no-print"><button type="button" onclick="abrirAssistenteCobertura(${dIdx}, '${esc(s)}')" title="${esc(minIss.message)} — clique: quem pode cobrir?" class="px-2 py-0.5 rounded-md cursor-pointer hover:ring-2 hover:ring-red-500 bg-red-100 text-red-800 font-extrabold whitespace-nowrap">${labelCnt} <span class="text-[10px] underline">cobrir</span></button></td>`;
+      } else if (minIss) {
+        html += `<td title="${esc(minIss.message)}" class="p-2 text-center no-print bg-red-100 text-red-800 font-extrabold">${dispCnt}</td>`;
+      } else if (hasGoal) {
+        if (cov.status === "desired_met") {
+          const tip = `Reforço desejado atingido: ${dispCnt} alocado(s) (mín. ${cov.min} • des. ${cov.desired})`;
+          html += `<td class="p-1.5 text-center no-print"><span title="${esc(tip)}" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 whitespace-nowrap">${dispCnt}/${cov.desired} &#10003;</span></td>`;
+        } else if (cov.status === "partial") {
+          const tip = `Reforço parcial: ${dispCnt} alocado(s) (mín. ${cov.min} • des. ${cov.desired})`;
+          html += `<td class="p-1.5 text-center no-print"><span title="${esc(tip)}" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-semibold bg-sky-100 text-sky-900 border border-sky-200 whitespace-nowrap">${dispCnt}/${cov.desired}</span></td>`;
+        } else {
+          const tip = `No mínimo obrigatório (${cov.min}) • meta desejada (${cov.desired}) não atingida por disponibilidade da equipe`;
+          html += `<td class="p-1.5 text-center no-print"><span title="${esc(tip)}" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-200 whitespace-nowrap">${dispCnt}/${cov.desired} mín</span></td>`;
+        }
       } else {
-        html += `<td title="${esc(minIss ? minIss.message : "")}" class="p-2 text-center no-print ${cls}">${cnt}</td>`;
+        const cls = dispCnt < 3 ? "text-amber-700 font-bold" : "text-slate-600";
+        const tip = cov ? `Alocado: ${dispCnt} (mín. ${cov.min})` : "";
+        html += `<td title="${esc(tip)}" class="p-2 text-center no-print ${cls}">${dispCnt}</td>`;
       }
     }
     html += `</tr>`;
@@ -3224,7 +3386,101 @@ function renderAuditTable(data) {
     </tr>`;
   }
   document.getElementById("summaryTable").innerHTML = sumHtml + `</tbody>`;
+  renderCoverageSummarySection(data);
   renderLegalReport(data);
+}
+
+function renderCoverageSummarySection(data) {
+  const wrap = document.getElementById("coverageSummarySection");
+  if (!wrap) return;
+  const cs = data?.coverage_summary;
+  if (!cs || !cs.has_desired_targets) {
+    wrap.innerHTML = "";
+    return;
+  }
+
+  const byShiftRows = (cs.by_shift || [])
+    .map((sh) => {
+      const pct = sh.desired_slots_requested > 0
+        ? Math.round((sh.desired_slots_filled / sh.desired_slots_requested) * 100)
+        : 100;
+      const badge = !sh.has_desired_targets
+        ? `<span class="text-[11px] text-slate-400">Somente mínimo</span>`
+        : sh.desired_met_days === sh.desired_target_days
+          ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900">100% reforçado</span>`
+          : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">${pct}% vagas extras</span>`;
+      return `
+        <tr class="border-b border-slate-100">
+          <td class="p-2 font-semibold text-slate-900">${esc(sh.shift)} <span class="text-[10px] font-semibold text-slate-500">(${esc(sh.regime)})</span></td>
+          <td class="p-2 text-center">${sh.desired_target_days}</td>
+          <td class="p-2 text-center font-bold text-emerald-700">${sh.desired_met_days}</td>
+          <td class="p-2 text-center font-semibold text-sky-700">${sh.desired_partial_days}</td>
+          <td class="p-2 text-center font-semibold text-amber-700">${sh.desired_at_min_days}</td>
+          <td class="p-2 text-center font-medium text-slate-700">${sh.desired_slots_filled}/${sh.desired_slots_requested}</td>
+          <td class="p-2 text-center text-slate-600">${sh.avg_allocated}</td>
+          <td class="p-2 text-right">${badge}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const unmet = cs.unmet_desired_periods || [];
+  const unmetHtml = unmet.length
+    ? `
+      <details class="mt-2.5 rounded-xl border border-amber-200/80 bg-amber-50/40 px-3 py-2 text-xs">
+        <summary class="cursor-pointer font-semibold text-amber-950 select-none">
+          Ver ${unmet.length} período(s) que ficaram no mínimo ou com reforço parcial
+        </summary>
+        <div class="mt-2 max-h-48 overflow-y-auto thin-scroll grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+          ${unmet
+            .slice(0, 60)
+            .map(
+              (u) => `
+              <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-amber-200/70 text-[11px]">
+                <span class="font-semibold text-slate-800">${esc(u.date_br)} (${esc(u.weekday)}) • ${esc(u.shift)}</span>
+                <span class="shrink-0 font-bold ${u.status === "partial" ? "text-sky-700" : "text-amber-800"}">${u.allocated}/${u.desired} <span class="font-normal text-slate-500">(mín. ${u.min})</span></span>
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+        ${unmet.length > 60 ? `<p class="text-[11px] text-slate-500 mt-1.5">Exibindo os primeiros 60 de ${unmet.length} períodos.</p>` : ""}
+      </details>
+    `
+    : `<div class="mt-2 text-xs font-semibold text-emerald-800">Todos os ${cs.desired_target_periods} período(s) com meta de reforço atingiram o número desejado!</div>`;
+
+  wrap.innerHTML = `
+    <div class="rounded-2xl border border-teal-200/80 bg-teal-50/30 p-4 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="font-display text-sm font-bold text-slate-900">Cobertura Mínima &times; Reforço Desejado</h3>
+          <p class="text-[11px] text-slate-600">
+            Mínimo obrigatório garantido em ${cs.min_met_periods}/${cs.total_periods} períodos •
+            Reforço desejado atingido em <strong>${cs.desired_met_periods}/${cs.desired_target_periods}</strong> períodos
+            (${cs.desired_slots_filled}/${cs.desired_slots_requested} vagas extras — <strong>${cs.desired_fill_rate_pct}%</strong>).
+          </p>
+        </div>
+      </div>
+      <div class="overflow-x-auto bg-white rounded-xl border border-slate-200">
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="bg-slate-50 text-slate-600 border-b border-slate-200">
+              <th class="p-2 text-left font-bold">Turno</th>
+              <th class="p-2 text-center font-bold">Dias c/ Reforço</th>
+              <th class="p-2 text-center font-bold text-emerald-800">Atingido</th>
+              <th class="p-2 text-center font-bold text-sky-800">Parcial</th>
+              <th class="p-2 text-center font-bold text-amber-800">No Mínimo</th>
+              <th class="p-2 text-center font-bold">Vagas Extras</th>
+              <th class="p-2 text-center font-bold">Média Aloc.</th>
+              <th class="p-2 text-right font-bold">Status</th>
+            </tr>
+          </thead>
+          <tbody>${byShiftRows}</tbody>
+        </table>
+      </div>
+      ${unmetHtml}
+    </div>
+  `;
 }
 
 function renderLegalReport(data) {
@@ -3462,12 +3718,31 @@ function renameShift(idx, rawName) {
   renderEmployees();
 }
 
+function syncShiftDesiredWithMin(s) {
+  if (!s) return;
+  const baseMin = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  if (s.desired_staff != null && +s.desired_staff < baseMin) {
+    s.desired_staff = baseMin;
+  }
+  s.min_staff_by_weekday = s.min_staff_by_weekday || {};
+  s.desired_staff_by_weekday = s.desired_staff_by_weekday || {};
+  for (const { key } of WEEKDAY_SPECS) {
+    const effMin = getShiftMinForWeekday(s, key);
+    if (s.desired_staff_by_weekday[key] != null && +s.desired_staff_by_weekday[key] < effMin) {
+      s.desired_staff_by_weekday[key] = effMin;
+    }
+  }
+}
+
 function updateShiftNumber(idx, field, rawVal, minVal, maxVal = 999) {
   const num = Number(rawVal);
   const parsed = Number.isFinite(num)
     ? Math.min(maxVal, Math.max(minVal, Math.floor(num)))
     : minVal;
   shifts[idx][field] = parsed;
+  if (field === "min_staff") {
+    syncShiftDesiredWithMin(shifts[idx]);
+  }
   markTeamDirty();
   renderShifts();
 }
@@ -3478,15 +3753,87 @@ function stepShiftMinStaff(idx, delta) {
   const next = Math.max(1, Math.min(50, cur + delta));
   if (next === cur) return;
   shifts[idx].min_staff = next;
+  syncShiftDesiredWithMin(shifts[idx]);
+  markTeamDirty();
+  renderShifts();
+}
+
+function toggleShiftCapacityPanel(idx) {
+  if (expandedShiftCapacitySet.has(idx)) {
+    expandedShiftCapacitySet.delete(idx);
+  } else {
+    expandedShiftCapacitySet.add(idx);
+  }
+  renderShifts();
+}
+
+function updateShiftWeekdayMin(idx, wdKey, rawVal) {
+  const s = shifts[idx];
+  if (!s) return;
+  const baseMin = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const num = Number(rawVal);
+  const parsed = Number.isFinite(num) ? Math.min(50, Math.max(1, Math.floor(num))) : baseMin;
+  s.min_staff_by_weekday = s.min_staff_by_weekday || {};
+  if (parsed === baseMin) {
+    delete s.min_staff_by_weekday[wdKey];
+  } else {
+    s.min_staff_by_weekday[wdKey] = parsed;
+  }
+  syncShiftDesiredWithMin(s);
+  markTeamDirty();
+  renderShifts();
+}
+
+function updateShiftWeekdayDesired(idx, wdKey, rawVal) {
+  const s = shifts[idx];
+  if (!s) return;
+  const effMin = getShiftMinForWeekday(s, wdKey);
+  const num = Number(rawVal);
+  let parsed = Number.isFinite(num) ? Math.min(50, Math.max(1, Math.floor(num))) : effMin;
+  if (parsed < effMin) {
+    parsed = effMin;
+    showToast(`O desejado não pode ser menor que o mínimo (${effMin}) nesse dia.`, "warning");
+  }
+  s.desired_staff_by_weekday = s.desired_staff_by_weekday || {};
+  if (parsed === effMin && s.desired_staff == null) {
+    delete s.desired_staff_by_weekday[wdKey];
+  } else {
+    s.desired_staff_by_weekday[wdKey] = parsed;
+  }
+  markTeamDirty();
+  renderShifts();
+}
+
+function applyShiftReinforcementPreset(idx, preset) {
+  const s = shifts[idx];
+  if (!s) return;
+  s.min_staff_by_weekday = s.min_staff_by_weekday || {};
+  s.desired_staff_by_weekday = s.desired_staff_by_weekday || {};
+  if (preset === "clear") {
+    s.desired_staff = null;
+    s.min_staff_by_weekday = {};
+    s.desired_staff_by_weekday = {};
+  } else if (preset === "fri_sat") {
+    for (const k of ["sex", "sab"]) {
+      s.desired_staff_by_weekday[k] = Math.min(50, getShiftMinForWeekday(s, k) + 1);
+    }
+    expandedShiftCapacitySet.add(idx);
+  } else if (preset === "weekend") {
+    for (const k of ["sex", "sab", "dom"]) {
+      s.desired_staff_by_weekday[k] = Math.min(50, getShiftMinForWeekday(s, k) + 1);
+    }
+    expandedShiftCapacitySet.add(idx);
+  }
   markTeamDirty();
   renderShifts();
 }
 
 async function restaurarTurnosPadrao(autoSave = false) {
   shifts = [
-    { name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2 },
-    { name: "Tarde", start_hhmm: "13:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2 },
+    normalizeShiftObj({ name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2 }),
+    normalizeShiftObj({ name: "Tarde", start_hhmm: "13:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2 }),
   ];
+  expandedShiftCapacitySet.clear();
   const validNames = new Set(shifts.map((s) => s.name));
   for (const emp of employees) {
     if (emp.fixed_shift && !validNames.has(emp.fixed_shift)) {
@@ -3522,6 +3869,7 @@ function removeShift(idx) {
   const removed = shifts[idx];
   if (!removed) return;
   shifts.splice(idx, 1);
+  expandedShiftCapacitySet.clear();
   let affected = 0;
   for (const emp of employees) {
     if (emp.fixed_shift === removed.name) {
@@ -3618,8 +3966,68 @@ function buildShiftCardsHtml() {
       const intraMode = is12 ? s.intrajornada_mode || "granted" : "granted";
       const prev = computeShiftPreview(s);
       const minStaff = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
-      const recForShift = is12 ? minStaff * 2 : Math.ceil((minStaff * 7) / 5);
-      const isHigh = minStaff > 6;
+      const wdMins = WEEKDAY_SPECS.map((w) => getShiftMinForWeekday(s, w.key));
+      const maxMinStaff = Math.max(...wdMins);
+      const weeklyMinDemand = wdMins.reduce((a, b) => a + b, 0);
+      const maxPairMin12 = Math.max(...wdMins.map((v, i) => v + wdMins[(i + 1) % 7]));
+      const recForShift = is12 ? maxPairMin12 : Math.ceil(weeklyMinDemand / 5);
+      const isHigh = maxMinStaff > 6;
+      const hasCustomCap = shiftHasCustomCapacity(s);
+      const isCapOpen = expandedShiftCapacitySet.has(idx);
+      const capSummary = formatShiftCapacitySummary(s);
+
+      const weekdayPanelHtml = isCapOpen
+        ? `
+          <div class="mt-1.5 p-2.5 rounded-lg border border-teal-200/80 bg-white space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <div>
+                <div class="text-[11px] font-bold text-slate-800">Mínimo obrigatório &times; Reforço desejado (Seg–Dom)</div>
+                <div class="text-[10px] text-slate-500">Mínimo é regra rígida. Desejado é meta flexível atendida conforme equipe disponível, sem violar CLT.</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" onclick="applyShiftReinforcementPreset(${idx}, 'fri_sat')"
+                  class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 cursor-pointer">+1 Sex/Sáb</button>
+                <button type="button" onclick="applyShiftReinforcementPreset(${idx}, 'weekend')"
+                  class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 cursor-pointer">+1 Sex–Dom</button>
+                ${
+                  hasCustomCap
+                    ? `<button type="button" onclick="applyShiftReinforcementPreset(${idx}, 'clear')"
+                        class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer">Limpar</button>`
+                    : ""
+                }
+              </div>
+            </div>
+            <div class="grid grid-cols-8 gap-1 items-center text-center">
+              <div class="text-[10px] font-bold text-slate-400 uppercase text-left">Dia</div>
+              ${WEEKDAY_SPECS.map(
+                (w) => `<div class="text-[10px] font-bold ${w.key === "sex" || w.key === "sab" || w.key === "dom" ? "text-teal-800" : "text-slate-600"}">${w.label}</div>`
+              ).join("")}
+
+              <div class="text-[10px] font-bold text-slate-600 uppercase text-left" title="Mínimo obrigatório neste dia da semana">Mín.</div>
+              ${WEEKDAY_SPECS.map((w) => {
+                const mv = getShiftMinForWeekday(s, w.key);
+                const isOv = s.min_staff_by_weekday?.[w.key] != null && mv !== minStaff;
+                return `<input type="number" min="1" max="50" onwheel="this.blur()" onfocus="this.select()"
+                  aria-label="Mínimo ${esc(s.name)} ${w.label}"
+                  class="w-full border rounded-md py-1 text-center text-[11px] font-semibold ${isOv ? "border-amber-400 bg-amber-50/70 text-amber-950" : "border-slate-200 bg-slate-50/60 text-slate-800"}"
+                  value="${mv}" onchange="updateShiftWeekdayMin(${idx}, '${w.key}', this.value)" />`;
+              }).join("")}
+
+              <div class="text-[10px] font-bold text-emerald-700 uppercase text-left" title="Meta desejada (reforço flexível) neste dia da semana">Des.</div>
+              ${WEEKDAY_SPECS.map((w) => {
+                const mv = getShiftMinForWeekday(s, w.key);
+                const dv = getShiftDesiredForWeekday(s, w.key);
+                const isReinf = dv > mv;
+                return `<input type="number" min="${mv}" max="50" onwheel="this.blur()" onfocus="this.select()"
+                  aria-label="Desejado ${esc(s.name)} ${w.label}"
+                  class="w-full border rounded-md py-1 text-center text-[11px] font-bold ${isReinf ? "border-emerald-400 bg-emerald-50 text-emerald-900" : "border-slate-200 bg-white text-slate-600"}"
+                  value="${dv}" onchange="updateShiftWeekdayDesired(${idx}, '${w.key}', this.value)" />`;
+              }).join("")}
+            </div>
+          </div>
+        `
+        : "";
+
       return `
         <div class="p-3 rounded-xl border ${isHigh ? "border-red-300 bg-red-50/40" : is12 ? "border-indigo-200 bg-indigo-50/35" : "border-slate-200 bg-slate-50"} space-y-2.5 text-xs">
           <div class="flex flex-wrap sm:flex-nowrap items-end gap-2">
@@ -3667,28 +4075,41 @@ function buildShiftCardsHtml() {
               }
               <div>
                 <label class="block text-[10px] font-semibold ${isHigh ? "text-red-700" : "text-slate-600"} uppercase mb-0.5"
-                  title="Quantidade mínima de frentistas trabalhando ao mesmo tempo neste turno por dia">
-                  Frentistas/dia${isHigh ? " (Alto!)" : ""}
+                  title="Quantidade mínima obrigatória de frentistas trabalhando ao mesmo tempo neste turno por dia">
+                  Mínimo/dia${isHigh ? " (Alto!)" : ""}
                 </label>
                 <div class="inline-flex items-center rounded-lg border ${isHigh ? "border-red-400 bg-white" : "border-slate-300 bg-white"} overflow-hidden">
                   <button type="button" onclick="stepShiftMinStaff(${idx}, -1)" title="Diminuir"
                     class="px-2 py-1 text-slate-700 hover:bg-slate-100 font-bold cursor-pointer select-none">&minus;</button>
                   <input type="number" min="1" max="50" onwheel="this.blur()" onfocus="this.select()"
-                    title="Frentistas trabalhando neste turno por dia"
+                    title="Frentistas trabalhando neste turno por dia (mínimo obrigatório)"
                     class="w-11 border-x border-slate-200 py-1 text-center font-bold ${isHigh ? "text-red-700" : "text-slate-900"} outline-none"
                     value="${minStaff}" onchange="updateShiftNumber(${idx}, 'min_staff', this.value, 1, 50)" />
                   <button type="button" onclick="stepShiftMinStaff(${idx}, 1)" title="Aumentar"
                     class="px-2 py-1 text-slate-700 hover:bg-slate-100 font-bold cursor-pointer select-none">+</button>
                 </div>
               </div>
+              <button type="button" onclick="toggleShiftCapacityPanel(${idx})"
+                class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                  isCapOpen
+                    ? "bg-teal-700 text-white border-teal-700"
+                    : hasCustomCap
+                      ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-300"
+                      : "bg-white hover:bg-teal-50 text-teal-800 border-teal-200"
+                }"
+                title="Configurar mínimo e reforço desejado individualizados de segunda a domingo">
+                ${isCapOpen ? "Ocultar seg–dom" : hasCustomCap ? "Editar reforço seg–dom" : "+ Reforço seg–dom"}
+              </button>
             </div>
 
             <button type="button" onclick="removeShift(${idx})" class="text-[11px] text-red-600 hover:underline font-semibold cursor-pointer pb-1">Remover</button>
           </div>
 
+          ${weekdayPanelHtml}
+
           <div class="flex flex-wrap items-center justify-between gap-1 text-[11px]">
             <span class="${!prev.valid ? "text-red-600 font-semibold" : prev.warnBreak ? "text-amber-700 font-medium" : "text-slate-600"}">
-              ${esc(prev.label)}${prev.warnBreak ? " (int. < 60m requer CCT)" : ""}
+              ${esc(prev.label)}${prev.warnBreak ? " (int. < 60m requer CCT)" : ""}${hasCustomCap && !isCapOpen ? ` • <strong class="text-emerald-800">${esc(capSummary)}</strong>` : ""}
             </span>
             <span class="${isHigh ? "text-red-700 font-semibold" : is12 ? "text-indigo-700 font-medium" : "text-slate-500"}">
               Mín. ${recForShift} fixo(s) p/ ${is12 ? "alternância 12x36" : "cobrir folgas 5x2"}
@@ -3879,7 +4300,7 @@ function confirmarRemoverFrentista(idx) {
 function addShift() {
   let n = shifts.length + 1;
   while (shifts.some((s) => s.name.trim().toLowerCase() === `turno ${n}`)) n++;
-  shifts.push({ name: `Turno ${n}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" });
+  shifts.push(normalizeShiftObj({ name: `Turno ${n}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" }));
   markTeamDirty();
   syncWizard12x36Section();
   renderShifts();
@@ -3894,7 +4315,7 @@ function addShift12x36Preset() {
   while (shifts.some((s) => s.name.trim().toLowerCase() === name.toLowerCase())) {
     name = `${baseName} ${k++}`;
   }
-  shifts.push({
+  shifts.push(normalizeShiftObj({
     name,
     start_hhmm: hasDay12 ? "19:00" : "07:00",
     end_hhmm: hasDay12 ? "31:00" : "19:00",
@@ -3902,7 +4323,7 @@ function addShift12x36Preset() {
     min_staff: 1,
     regime: "12x36",
     intrajornada_mode: "granted",
-  });
+  }));
   markTeamDirty();
   syncWizard12x36Section();
   renderShifts();
@@ -3917,9 +4338,11 @@ function pickLeastCoveredShift() {
   for (const s of shifts) {
     const reg = s.regime || "5x2";
     const fixedCnt = employees.filter((e) => e.fixed_shift === s.name && (e.work_regime || "5x2") === reg).length;
-    const minSt = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
-    const target = reg === "12x36" ? minSt * 2 : Math.ceil((minSt * 7) / 5);
-    const ratio = fixedCnt / target;
+    const wdMins = WEEKDAY_SPECS.map((w) => getShiftMinForWeekday(s, w.key));
+    const target = reg === "12x36"
+      ? Math.max(...wdMins.map((v, i) => v + wdMins[(i + 1) % 7]))
+      : Math.ceil(wdMins.reduce((a, b) => a + b, 0) / 5);
+    const ratio = fixedCnt / Math.max(1, target);
     if (ratio < bestScore) {
       bestScore = ratio;
       bestShift = s;
@@ -3961,8 +4384,8 @@ function addEmployee(preferredShift = undefined) {
 function criarEquipeInicialRecomendada(confirmed = false) {
   if (!shifts.length) {
     shifts.push(
-      { name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" },
-      { name: "Tarde", start_hhmm: "13:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" }
+      normalizeShiftObj({ name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" }),
+      normalizeShiftObj({ name: "Tarde", start_hhmm: "13:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" })
     );
   }
   const cap = computeTeamCapacityAnalysis();
@@ -4179,11 +4602,7 @@ async function refreshStationConfigKeepView() {
   const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
   if (!res.ok) return;
   const data = await res.json();
-  shifts = (data.shifts || []).map((s) => ({
-    ...s,
-    regime: s.regime || "5x2",
-    intrajornada_mode: s.intrajornada_mode || "granted",
-  }));
+  shifts = (data.shifts || []).map(normalizeShiftObj);
   employees = (data.employees || []).map((e) => ({
     ...e,
     work_regime: e.work_regime || "5x2",

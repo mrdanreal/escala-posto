@@ -489,6 +489,9 @@ def init_db():
                 end_hhmm TEXT NOT NULL,
                 break_minutes INTEGER NOT NULL DEFAULT 60,
                 min_staff INTEGER NOT NULL DEFAULT 2,
+                desired_staff INTEGER,
+                min_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}',
+                desired_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}',
                 regime TEXT NOT NULL DEFAULT '5x2',
                 intrajornada_mode TEXT NOT NULL DEFAULT 'granted'
             );
@@ -642,6 +645,12 @@ def init_db():
             conn.execute("ALTER TABLE shifts ADD COLUMN regime TEXT NOT NULL DEFAULT '5x2'")
         if "intrajornada_mode" not in shift_cols:
             conn.execute("ALTER TABLE shifts ADD COLUMN intrajornada_mode TEXT NOT NULL DEFAULT 'granted'")
+        if "desired_staff" not in shift_cols:
+            conn.execute("ALTER TABLE shifts ADD COLUMN desired_staff INTEGER")
+        if "min_staff_by_weekday_json" not in shift_cols:
+            conn.execute("ALTER TABLE shifts ADD COLUMN min_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}'")
+        if "desired_staff_by_weekday_json" not in shift_cols:
+            conn.execute("ALTER TABLE shifts ADD COLUMN desired_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}'")
 
         emp_cols = get_table_columns(conn, "employees")
         if "absences_json" not in emp_cols:

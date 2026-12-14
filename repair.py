@@ -21,6 +21,8 @@ from solver import (
     ABSENCE_LABELS,
     DEFAULT_MAX_12X36_SHIFT_MIN,
     REST_12X36_MIN,
+    WEIGHT_DESIRED_DEFICIT,
+    WEIGHT_DESIRED_ZERO_REINF,
     EmployeeConfig,
     ShiftConfig,
     compute_shift_metrics,
@@ -241,16 +243,37 @@ def plan_schedule_repair(
                     out.append((coef, work[e, d, s]))
         return out
 
-    # 1. Cobertura mínima (futuro)
+    # 1. Cobertura mínima (rígida) e reforço desejado (soft) por dia da semana (futuro)
     shortfall_vars: dict[tuple[int, int], cp_model.IntVar] = {}
+    desired_deficit_vars: list[cp_model.IntVar] = []
+    desired_zero_reinf_vars: list[cp_model.IntVar] = []
     for d in range(cut_idx, num_days):
+        wd_idx = dates[d].weekday()
         for s, sh in enumerate(shifts):
+            min_req = sh.min_staff_for_weekday(wd_idx)
+            des_req = sh.desired_staff_for_weekday(wd_idx)
             terms = [(1, work[e, d, s]) for e in range(E)]
             if mode == "coverage_gap":
-                slack = model.NewIntVar(0, sh.min_staff, f"short_{d}_{s}")
+                slack = model.NewIntVar(0, min_req, f"short_{d}_{s}")
                 shortfall_vars[d, s] = slack
                 terms.append((1, slack))
-            add_ge(terms, sh.min_staff)
+            add_ge(terms, min_req)
+
+            extra_needed = des_req - min_req
+            if extra_needed > 0:
+                const, var_terms = _split([(1, work[e, d, s]) for e in range(E)])
+                if var_terms and const < des_req:
+                    max_def = max(0, des_req - const)
+                    ddef = model.NewIntVar(0, max_def, f"des_def_{d}_{s}")
+                    model.Add(sum(c * v for c, v in var_terms) + const + ddef >= des_req)
+                    desired_deficit_vars.append(ddef)
+                    if extra_needed >= 2 and const < min_req + 1:
+                        no_reinf = model.NewBoolVar(f"des_noreinf_{d}_{s}")
+                        model.Add(
+                            sum(c * v for c, v in var_terms) + const + (min_req + 1 - const) * no_reinf
+                            >= min_req + 1
+                        )
+                        desired_zero_reinf_vars.append(no_reinf)
 
     # 2. 5x2 + teto semanal EC 141 (exclusivo 5x2; 12x36 compensa via 36h ininterruptas)
     weeks: dict[tuple[int, int], list[int]] = {}
@@ -409,6 +432,10 @@ def plan_schedule_repair(
         penalties.append(10000 * sum(shortfall_vars.values()))
     if underwork_vars:
         penalties.append(250 * sum(underwork_vars))
+    if desired_deficit_vars:
+        penalties.append(WEIGHT_DESIRED_DEFICIT * sum(desired_deficit_vars))
+    if desired_zero_reinf_vars:
+        penalties.append(WEIGHT_DESIRED_ZERO_REINF * sum(desired_zero_reinf_vars))
 
     if mode == "regenerate" and S > 1:
         for e, emp in enumerate(employees):

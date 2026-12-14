@@ -573,3 +573,208 @@ def test_12x36_auditoria_violacoes_e_hash_dual_v1_v2():
     assert "REGIME_MISMATCH" in codes
     assert "CONSECUTIVE_12X36" in codes
     assert "REST_36H_VIOLATION" in codes
+
+
+def test_desired_staff_validacoes_e_retrocompatibilidade():
+    # Sem desired_staff: comportamento 100% retrocompatível e has_desired_targets == False
+    shifts = _default_shifts()
+    team = _default_team()
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+    cs = res["coverage_summary"]
+    assert cs["has_desired_targets"] is False
+    assert cs["desired_target_periods"] == 0
+    assert cs["below_min_periods"] == 0
+    assert cs["min_met_periods"] == 35 * 2
+    assert all(d["shift_coverage"]["Manhã"]["status"] == "min_met" for d in res["days"])
+
+    # desired_staff < min_staff rejeitado
+    with pytest.raises(ValueError, match="menor que o mínimo"):
+        ShiftConfig("Manhã", "05:00", "13:00", break_minutes=60, min_staff=3, desired_staff=2)
+
+    # desired_staff_by_weekday < min_staff do mesmo dia rejeitado
+    with pytest.raises(ValueError, match="menor que o mínimo"):
+        ShiftConfig(
+            "Manhã", "05:00", "13:00", break_minutes=60, min_staff=2,
+            min_staff_by_weekday={"sex": 3},
+            desired_staff_by_weekday={"sex": 2},
+        )
+
+    # Dia da semana inválido rejeitado
+    with pytest.raises(ValueError, match="Dia da semana inválido"):
+        ShiftConfig(
+            "Manhã", "05:00", "13:00", break_minutes=60, min_staff=2,
+            desired_staff_by_weekday={"foo": 3},
+        )
+
+
+def test_desired_staff_reforco_atendido_e_fallback_gracioso_sem_infeasible():
+    # Cenário A: equipe com capacidade de folga (4 fixos em Manhã -> 20 turnos/sem; min=2 -> 14/sem; 6 vagas extras/sem)
+    # Desejado = 3 em sexta e sábado (+2 vagas extras/sem) -> deve atingir 100% do reforço!
+    shifts_a = [
+        ShiftConfig(
+            "Manhã", "05:00", "13:00", break_minutes=60, min_staff=2,
+            desired_staff_by_weekday={"sex": 3, "sab": 3},
+        ),
+    ]
+    team_a = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã"),
+        EmployeeConfig("E2", "João", "M", "Manhã"),
+        EmployeeConfig("E3", "Ana", "F", "Manhã"),
+        EmployeeConfig("E4", "Mariana", "F", "Manhã"),
+    ]
+    res_a = generate_schedule(team_a, shifts_a, date(2026, 12, 21), num_days=35)
+    aud_a = audit_schedule_consistency(res_a, shifts_a, team_a)
+    assert aud_a["consistency"]["error_count"] == 0
+
+    cs_a = aud_a["coverage_summary"]
+    assert cs_a["has_desired_targets"] is True
+    assert cs_a["desired_target_periods"] == 10  # 5 semanas x (sex + sab)
+    assert cs_a["desired_met_periods"] == 10
+    assert cs_a["desired_at_min_periods"] == 0
+    assert cs_a["desired_fill_rate_pct"] == 100.0
+    assert cs_a["unmet_desired_periods"] == []
+
+    for d in aud_a["days"]:
+        wd = date.fromisoformat(d["date"]).weekday()
+        cov = d["shift_coverage"]["Manhã"]
+        if wd in (4, 5):
+            assert cov["desired"] == 3
+            assert cov["allocated"] >= 3
+            assert cov["status"] == "desired_met"
+        else:
+            assert cov["desired"] == 2
+            assert cov["allocated"] >= 2
+
+    # Equidade de domingos preservada (Mulheres 1x1, diff <= 1)
+    women_suns = [e["sundays_worked"] for e in aud_a["employee_summary"] if e["gender"] == "F"]
+    men_suns = [e["sundays_worked"] for e in aud_a["employee_summary"] if e["gender"] == "M"]
+    assert max(women_suns) - min(women_suns) <= 1
+    assert max(men_suns) - min(men_suns) <= 1
+
+    # Cenário B: fallback gracioso ao mínimo quando equipe é enxuta (3 pessoas = 15 turnos/sem; min=2 -> 14/sem)
+    # Mesmo pedindo desejado = 5 em todos os dias, NÃO pode ficar INFEASIBLE nem violar CLT!
+    shifts_b = [
+        ShiftConfig(
+            "Manhã", "05:00", "13:00", break_minutes=60, min_staff=2,
+            desired_staff=5,
+        ),
+    ]
+    team_b = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã"),
+        EmployeeConfig("E2", "João", "M", "Manhã"),
+        EmployeeConfig("E3", "Pedro", "M", "Manhã"),
+    ]
+    res_b = generate_schedule(team_b, shifts_b, date(2026, 12, 21), num_days=35)
+    aud_b = audit_schedule_consistency(res_b, shifts_b, team_b)
+    assert aud_b["consistency"]["error_count"] == 0
+    cs_b = aud_b["coverage_summary"]
+    assert cs_b["below_min_periods"] == 0
+    assert cs_b["desired_target_periods"] == 35
+    assert cs_b["desired_slots_filled"] == 5  # 1 vaga extra/semana x 5 semanas
+    assert cs_b["desired_partial_periods"] == 5
+    assert cs_b["desired_at_min_periods"] == 30
+    assert len(cs_b["unmet_desired_periods"]) == 35
+
+
+def test_desired_staff_diferenciado_por_turno_e_dia_da_semana_e_auditoria_min_variavel():
+    # Manhã: mínimo 1 no domingo, 2 seg-sáb; reforço desejado 3 em seg/ter
+    # Tarde: mínimo 2 todos os dias; reforço desejado 4 em sex/sáb
+    shifts = [
+        ShiftConfig(
+            "Manhã", "05:00", "13:00", break_minutes=60, min_staff=2,
+            min_staff_by_weekday={"dom": 1},
+            desired_staff_by_weekday={"seg": 3, "ter": 3},
+        ),
+        ShiftConfig(
+            "Tarde", "13:00", "22:00", break_minutes=60, min_staff=2,
+            desired_staff_by_weekday={"sex": 4, "sab": 4},
+        ),
+    ]
+    team = [
+        EmployeeConfig("M1", "Carlos", "M", "Manhã"),
+        EmployeeConfig("M2", "João", "M", "Manhã"),
+        EmployeeConfig("M3", "Ana", "F", "Manhã"),
+        EmployeeConfig("M4", "Mariana", "F", "Manhã"),
+        EmployeeConfig("T1", "Pedro", "M", "Tarde"),
+        EmployeeConfig("T2", "Lucas", "M", "Tarde"),
+        EmployeeConfig("T3", "Rafael", "M", "Tarde"),
+        EmployeeConfig("T4", "Juliana", "F", "Tarde"),
+        EmployeeConfig("T5", "Beatriz", "F", "Tarde"),
+    ]
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["error_count"] == 0
+
+    for d in aud["days"]:
+        wd = date.fromisoformat(d["date"]).weekday()
+        cm = d["shift_coverage"]["Manhã"]
+        ct = d["shift_coverage"]["Tarde"]
+        if wd == 6:
+            assert cm["min"] == 1
+        else:
+            assert cm["min"] == 2
+        if wd in (0, 1):
+            assert cm["desired"] == 3 and cm["allocated"] >= 3
+        if wd in (4, 5):
+            assert ct["desired"] == 4 and ct["allocated"] >= 4
+
+    # Auditoria com edição manual abaixo do mínimo de sábado (2) -> gera MIN_STAFF;
+    # no domingo (min=1), manter 1 pessoa em Manhã NÃO gera MIN_STAFF!
+    sun_idx = next(i for i, d in enumerate(aud["days"]) if date.fromisoformat(d["date"]).weekday() == 6)
+    override_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in aud["days"]]
+    override_days[sun_idx]["assignments"]["M1"] = "Manhã"
+    override_days[sun_idx]["assignments"]["M2"] = "FOLGA"
+    override_days[sun_idx]["assignments"]["M3"] = "FOLGA"
+    override_days[sun_idx]["assignments"]["M4"] = "FOLGA"
+    aud_edit = audit_schedule_consistency(res, shifts, team, override_days=override_days)
+    min_err_sun = [
+        i for i in aud_edit["consistency"]["issues"]
+        if i["code"] == "MIN_STAFF" and i["date"] == aud["days"][sun_idx]["date"] and i["shift"] == "Manhã"
+    ]
+    assert min_err_sun == []
+
+
+def test_desired_staff_em_12x36_e_modo_misto_com_fallback():
+    # Modo misto: 5x2 + 12x36 com desejado em sexta/sábado
+    shifts = [
+        ShiftConfig(
+            "Manhã 5x2", "06:00", "14:00", break_minutes=60, min_staff=1, regime="5x2",
+            desired_staff_by_weekday={"sex": 2, "sab": 2},
+        ),
+        ShiftConfig(
+            "Dia 12x36", "07:00", "19:00", break_minutes=60, min_staff=1, regime="12x36",
+            desired_staff_by_weekday={"sex": 2, "sab": 2},
+        ),
+    ]
+    # Com 4 frentistas 12x36 e 3 frentistas 5x2 -> atinge 100% do reforço nos dois regimes sem violar 36h nem cruzar regimes
+    team_full = [
+        EmployeeConfig("E1", "Pedro", "M", "Manhã 5x2", work_regime="5x2"),
+        EmployeeConfig("E2", "Maria", "F", "Manhã 5x2", work_regime="5x2"),
+        EmployeeConfig("E3", "Lucas", "M", "Manhã 5x2", work_regime="5x2"),
+        EmployeeConfig("D1", "Carlos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Marcos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D3", "Ana", "F", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D4", "Paula", "F", "Dia 12x36", work_regime="12x36"),
+    ]
+    res_full = generate_schedule(
+        team_full, shifts, date(2026, 11, 2), num_days=35, regime_12x36_legal_basis="acordo_individual"
+    )
+    aud_full = audit_schedule_consistency(res_full, shifts, team_full)
+    assert aud_full["consistency"]["error_count"] == 0
+    assert aud_full["coverage_summary"]["desired_met_periods"] == aud_full["coverage_summary"]["desired_target_periods"]
+
+    # Com apenas 2 frentistas 12x36 (mínimo estrito para 1/dia) -> fallback gracioso ao mínimo 1 sem erro nem INFEASIBLE!
+    team_min = [
+        EmployeeConfig("E1", "Pedro", "M", "Manhã 5x2", work_regime="5x2"),
+        EmployeeConfig("E2", "Maria", "F", "Manhã 5x2", work_regime="5x2"),
+        EmployeeConfig("D1", "Carlos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Marcos", "M", "Dia 12x36", work_regime="12x36"),
+    ]
+    res_min = generate_schedule(
+        team_min, shifts, date(2026, 11, 2), num_days=35, regime_12x36_legal_basis="acordo_individual"
+    )
+    aud_min = audit_schedule_consistency(res_min, shifts, team_min)
+    assert aud_min["consistency"]["error_count"] == 0
+    assert aud_min["coverage_summary"]["below_min_periods"] == 0
+    sh12_stat = next(s for s in aud_min["coverage_summary"]["by_shift"] if s["shift"] == "Dia 12x36")
+    assert sh12_stat["desired_at_min_days"] == sh12_stat["desired_target_days"]

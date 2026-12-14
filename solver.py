@@ -19,6 +19,60 @@ REST_12X36_MIN = 2160
 DEFAULT_MAX_12X36_SHIFT_MIN = 720
 MIN_MAX_12X36_SHIFT_MIN = 600
 
+WEEKDAY_KEYS = ("seg", "ter", "qua", "qui", "sex", "sab", "dom")
+WEEKDAY_LABELS_PT = {
+    "seg": "Seg",
+    "ter": "Ter",
+    "qua": "Qua",
+    "qui": "Qui",
+    "sex": "Sex",
+    "sab": "Sáb",
+    "dom": "Dom",
+}
+_WEEKDAY_KEY_ALIASES = {
+    "0": "seg", "seg": "seg", "mon": "seg", "segunda": "seg",
+    "1": "ter", "ter": "ter", "tue": "ter", "terca": "ter", "terça": "ter",
+    "2": "qua", "qua": "qua", "wed": "qua", "quarta": "qua",
+    "3": "qui", "qui": "qui", "thu": "qui", "quinta": "qui",
+    "4": "sex", "sex": "sex", "fri": "sex", "sexta": "sex",
+    "5": "sab", "sab": "sab", "sáb": "sab", "sat": "sab", "sabado": "sab", "sábado": "sab",
+    "6": "dom", "dom": "dom", "sun": "dom", "domingo": "dom",
+}
+WEIGHT_DESIRED_DEFICIT = 10
+WEIGHT_DESIRED_ZERO_REINF = 2
+
+
+def normalize_weekday_staff_map(
+    raw: Optional[dict],
+    field_label: str = "capacidade por dia da semana",
+) -> dict[str, int]:
+    """Normaliza e valida mapa de capacidade por dia da semana (chaves canônicas seg..dom, valores 1..50)."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{field_label} deve ser um objeto mapeando dias da semana (seg..dom) para inteiros.")
+    parsed: dict[str, int] = {}
+    for k, v in raw.items():
+        if v is None or v == "":
+            continue
+        canon = _WEEKDAY_KEY_ALIASES.get(str(k).strip().lower())
+        if not canon:
+            raise ValueError(
+                f"Dia da semana inválido em {field_label}: '{k}'. Use seg, ter, qua, qui, sex, sab ou dom."
+            )
+        if isinstance(v, bool):
+            raise ValueError(f"Valor inválido em {field_label} ({WEEKDAY_LABELS_PT[canon]}): informe um inteiro de 1 a 50.")
+        try:
+            iv = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"Valor inválido em {field_label} ({WEEKDAY_LABELS_PT[canon]}): informe um inteiro de 1 a 50.")
+        if iv < 1 or iv > 50:
+            raise ValueError(
+                f"Valor fora do intervalo em {field_label} ({WEEKDAY_LABELS_PT[canon]}): {iv} (permitido: 1 a 50)."
+            )
+        parsed[canon] = iv
+    return {wd: parsed[wd] for wd in WEEKDAY_KEYS if wd in parsed}
+
 ABSENCE_LABELS = {
     "ferias": "FÉRIAS",
     "atestado": "ATESTADO",
@@ -129,6 +183,9 @@ class ShiftConfig:
     min_staff: int = 2
     regime: str = "5x2"
     intrajornada_mode: str = "granted"
+    desired_staff: Optional[int] = None
+    min_staff_by_weekday: dict[str, int] = field(default_factory=dict)
+    desired_staff_by_weekday: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         reg = (self.regime or "5x2").strip().lower()
@@ -139,6 +196,61 @@ class ShiftConfig:
         if mode not in VALID_INTRAJORNADA_MODES:
             raise ValueError(f"Modo de intrajornada inválido no turno '{self.name}': '{self.intrajornada_mode}'.")
         self.intrajornada_mode = mode if self.regime == "12x36" else "granted"
+
+        self.min_staff_by_weekday = normalize_weekday_staff_map(
+            self.min_staff_by_weekday, f"mínimo por dia do turno '{self.name}'"
+        )
+        self.desired_staff_by_weekday = normalize_weekday_staff_map(
+            self.desired_staff_by_weekday, f"desejado por dia do turno '{self.name}'"
+        )
+        if self.desired_staff is not None:
+            if isinstance(self.desired_staff, bool):
+                raise ValueError(f"Turno '{self.name}': desejado deve ser um inteiro entre 1 e 50.")
+            self.desired_staff = int(self.desired_staff)
+            if self.desired_staff < 1 or self.desired_staff > 50:
+                raise ValueError(f"Turno '{self.name}': desejado deve ficar entre 1 e 50.")
+            if self.desired_staff < self.min_staff:
+                raise ValueError(
+                    f"Turno '{self.name}': desejado ({self.desired_staff}) não pode ser menor que o mínimo ({self.min_staff})."
+                )
+        for wd_key, des_val in self.desired_staff_by_weekday.items():
+            eff_min = self.min_staff_by_weekday.get(wd_key, self.min_staff)
+            if des_val < eff_min:
+                raise ValueError(
+                    f"Turno '{self.name}' ({WEEKDAY_LABELS_PT[wd_key]}): desejado ({des_val}) não pode ser menor que o mínimo ({eff_min})."
+                )
+
+    def min_staff_for_weekday(self, weekday: int) -> int:
+        key = WEEKDAY_KEYS[weekday]
+        if key in self.min_staff_by_weekday:
+            return int(self.min_staff_by_weekday[key])
+        return int(self.min_staff)
+
+    def desired_staff_for_weekday(self, weekday: int) -> int:
+        key = WEEKDAY_KEYS[weekday]
+        min_req = self.min_staff_for_weekday(weekday)
+        if key in self.desired_staff_by_weekday:
+            return max(min_req, int(self.desired_staff_by_weekday[key]))
+        if self.desired_staff is not None:
+            return max(min_req, int(self.desired_staff))
+        return min_req
+
+    def has_desired_targets(self) -> bool:
+        return any(self.desired_staff_for_weekday(wd) > self.min_staff_for_weekday(wd) for wd in range(7))
+
+    def to_snapshot_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "start_hhmm": self.start_hhmm,
+            "end_hhmm": self.end_hhmm,
+            "break_minutes": self.break_minutes,
+            "min_staff": self.min_staff,
+            "desired_staff": self.desired_staff,
+            "min_staff_by_weekday": dict(self.min_staff_by_weekday),
+            "desired_staff_by_weekday": dict(self.desired_staff_by_weekday),
+            "regime": self.regime,
+            "intrajornada_mode": self.intrajornada_mode,
+        }
 
     @property
     def start_min(self) -> int:
@@ -331,25 +443,41 @@ def generate_schedule(
                     f"de {max_daily_min/60:.2f}h (verifique redução noturna)."
                 )
 
-    # Validação de capacidade mínima por pool 12x36 (exige >= 2 pessoas por vaga diária para alternância 12x36)
+    holiday_set = set(holidays or [])
+    h_names = holiday_names or {}
+    dates = [start_date + timedelta(days=d) for d in range(num_days)]
+
+    # Validação de capacidade mínima por pool 12x36 (exige alternância sem dias seguidos apenas sobre o mínimo rígido)
     if shifts_12x36_indices:
-        total_12x36_demand = sum(shifts[i].min_staff for i in shifts_12x36_indices)
-        if len(emps_12x36_indices) < 2 * total_12x36_demand:
+        pair_demands = [
+            sum(
+                shifts[i].min_staff_for_weekday(dates[d].weekday())
+                + shifts[i].min_staff_for_weekday(dates[d + 1].weekday())
+                for i in shifts_12x36_indices
+            )
+            for d in range(num_days - 1)
+        ]
+        min_needed_12x36 = max(pair_demands) if pair_demands else 0
+        if len(emps_12x36_indices) < min_needed_12x36:
             raise ValueError(
-                f"Equipe 12x36 insuficiente: os turnos 12x36 exigem {total_12x36_demand} vaga(s)/dia "
-                f"(mínimo de {2 * total_12x36_demand} frentistas em regime 12x36 para alternância sem dias seguidos), "
-                f"mas há apenas {len(emps_12x36_indices)} cadastrado(s)."
+                f"Equipe 12x36 insuficiente: os turnos 12x36 exigem no mínimo {min_needed_12x36} frentista(s) "
+                f"em regime 12x36 para alternância sem dias seguidos, mas há apenas {len(emps_12x36_indices)} cadastrado(s)."
             )
         for s_idx in shifts_12x36_indices:
             s_obj = shifts[s_idx]
+            min_needed_s = max(
+                s_obj.min_staff_for_weekday(dates[d].weekday())
+                + s_obj.min_staff_for_weekday(dates[d + 1].weekday())
+                for d in range(num_days - 1)
+            )
             eligible_for_s = sum(
                 1 for e_idx in emps_12x36_indices
                 if ignore_fixed_shift or employees[e_idx].fixed_shift is None or employees[e_idx].fixed_shift == s_obj.name
             )
-            if eligible_for_s < 2 * s_obj.min_staff:
+            if eligible_for_s < min_needed_s:
                 raise ValueError(
-                    f"Turno 12x36 '{s_obj.name}' exige {s_obj.min_staff} frentista(s)/dia "
-                    f"(mínimo de {2 * s_obj.min_staff} elegíveis em 12x36 para alternância), mas dispõe de apenas {eligible_for_s}."
+                    f"Turno 12x36 '{s_obj.name}' exige no mínimo {min_needed_s} elegível(is) em 12x36 para "
+                    f"alternância sem dias seguidos, mas dispõe de apenas {eligible_for_s}."
                 )
 
     # OJ 360 TST aplicada POR FRENTISTA em turno variável do regime 5x2 (não bloqueia fixos nem 12x36):
@@ -373,16 +501,14 @@ def generate_schedule(
                     1 for e_idx in emps_5x2_indices
                     if e_idx not in variable_5x2_indices and employees[e_idx].fixed_shift == s_obj.name
                 )
-                if fixed_on_s < s_obj.min_staff:
+                max_min_s = max(s_obj.min_staff_for_weekday(dt.weekday()) for dt in dates)
+                if fixed_on_s < max_min_s:
                     raise ValueError(
                         f"Turno noturno '{s_obj.name}' ({shift_metrics[s_idx]['computed_min']/60:.2f}h) exige frentistas em turno fixo "
                         "ou autorização em CCT (OJ 360 TST) para receber frentistas em turno variável."
                     )
             blocked_night_for_variable = long_night_shifts
 
-    holiday_set = set(holidays or [])
-    h_names = holiday_names or {}
-    dates = [start_date + timedelta(days=d) for d in range(num_days)]
     absence_map = _expand_absences(employees, dates)
     model = cp_model.CpModel()
 
@@ -410,10 +536,14 @@ def generate_schedule(
                 for s_idx in blocked_night_for_variable:
                     model.Add(work[e_idx, d, s_idx] == 0)
 
-    # 1. Cobertura mínima por turno
+    # 1. Cobertura mínima por turno e dia da semana (restrição rígida)
     for d in range(num_days):
+        wd_idx = dates[d].weekday()
         for s_idx, s in enumerate(shifts):
-            model.Add(sum(work[e_idx, d, s_idx] for e_idx in range(len(employees))) >= s.min_staff)
+            model.Add(
+                sum(work[e_idx, d, s_idx] for e_idx in range(len(employees)))
+                >= s.min_staff_for_weekday(wd_idx)
+            )
 
     # 2. Restrições exclusivas do regime 5x2 (EC 141 + abatimento de ausências)
     weeks: dict[tuple[int, int], list[int]] = {}
@@ -600,14 +730,33 @@ def generate_schedule(
                 model.Add(worked_day[e_idx, d + 2] - worked_day[e_idx, d] <= cad)
                 penalties.append(cad * 2)
 
+    # Reforço desejado por turno e dia da semana (meta soft: reforça picos conforme disponibilidade sem violar CLT)
+    for d in range(num_days):
+        wd_idx = dates[d].weekday()
+        for s_idx, s in enumerate(shifts):
+            min_req = s.min_staff_for_weekday(wd_idx)
+            des_req = s.desired_staff_for_weekday(wd_idx)
+            extra_needed = des_req - min_req
+            if extra_needed > 0:
+                shift_sum = sum(work[e_idx, d, s_idx] for e_idx in range(len(employees)))
+                deficit = model.NewIntVar(0, extra_needed, f"des_def_{d}_{s_idx}")
+                model.Add(shift_sum + deficit >= des_req)
+                penalties.append(deficit * WEIGHT_DESIRED_DEFICIT)
+                if extra_needed >= 2:
+                    no_reinf = model.NewBoolVar(f"des_noreinf_{d}_{s_idx}")
+                    model.Add(shift_sum + no_reinf >= min_req + 1)
+                    penalties.append(no_reinf * WEIGHT_DESIRED_ZERO_REINF)
+
     if prefer_lunch_backup:
         for d in range(num_days):
+            wd_idx = dates[d].weekday()
             for s_idx, s in enumerate(shifts):
-                if s.regime == "5x2" and s.break_minutes > 0 and s.min_staff <= 2:
+                min_req = s.min_staff_for_weekday(wd_idx)
+                if s.regime == "5x2" and s.break_minutes > 0 and min_req <= 2:
                     u3 = model.NewBoolVar(f"u3_{d}_{s_idx}")
                     model.Add(sum(work[e_idx, d, s_idx] for e_idx in range(len(employees))) + 3 * u3 >= 3)
                     penalties.append(u3 * 3)
-                elif s.regime == "12x36" and s.intrajornada_mode == "granted" and s.break_minutes > 0 and s.min_staff == 1:
+                elif s.regime == "12x36" and s.intrajornada_mode == "granted" and s.break_minutes > 0 and min_req == 1:
                     u2 = model.NewBoolVar(f"u2_{d}_{s_idx}")
                     model.Add(sum(work[e_idx, d, s_idx] for e_idx in range(len(employees))) + 2 * u2 >= 2)
                     penalties.append(u2 * 3)
@@ -756,6 +905,15 @@ def generate_schedule(
             "shift_switches": switches,
         })
 
+    shift_defs_gen = {s.name: s for s in shifts}
+    coverage_summary = _compute_coverage_report(
+        days_list=days_out,
+        dates=dates,
+        ordered_shift_names=[s.name for s in shifts],
+        shift_defs=shift_defs_gen,
+        active_counts_by_day=[d["shift_counts"] for d in days_out],
+    )
+
     return {
         "legal_ruleset_version": LEGAL_RULESET_VERSION,
         "legal_weekly_cap": legal_weekly_hours_for_date(start_date),
@@ -768,20 +926,162 @@ def generate_schedule(
         "max_12x36_shift_minutes": int(max_12x36_shift_minutes),
         "pay_holidays_100_in_12x36_cct": bool(pay_holidays_100_in_12x36_cct),
         "apply_reduced_hour_on_prorogation": bool(apply_reduced_hour_on_prorogation),
-        "shifts_snapshot": [
-            {
-                "name": s.name,
-                "start_hhmm": s.start_hhmm,
-                "end_hhmm": s.end_hhmm,
-                "break_minutes": s.break_minutes,
-                "min_staff": s.min_staff,
-                "regime": s.regime,
-                "intrajornada_mode": s.intrajornada_mode,
-            }
-            for s in shifts
-        ],
+        "shifts_snapshot": [s.to_snapshot_dict() for s in shifts],
+        "coverage_summary": coverage_summary,
         "days": days_out,
         "employee_summary": emp_summary,
+    }
+
+
+def _compute_coverage_report(
+    days_list: list[dict],
+    dates: list[date],
+    ordered_shift_names: list[str],
+    shift_defs: dict[str, ShiftConfig],
+    active_counts_by_day: list[dict[str, int]],
+) -> dict:
+    """Anexa shift_coverage em cada dia e consolida mínimo × desejado × alocado da escala."""
+    total_periods = 0
+    below_min_periods = 0
+    min_met_periods = 0
+    desired_target_periods = 0
+    desired_met_periods = 0
+    desired_partial_periods = 0
+    desired_at_min_periods = 0
+    desired_slots_requested = 0
+    desired_slots_filled = 0
+    unmet_desired_periods: list[dict] = []
+
+    per_shift_stats: dict[str, dict] = {}
+    for s_name in ordered_shift_names:
+        sc = shift_defs.get(s_name)
+        if not sc:
+            continue
+        per_shift_stats[s_name] = {
+            "shift": s_name,
+            "regime": sc.regime,
+            "min_staff": sc.min_staff,
+            "desired_staff": sc.desired_staff,
+            "has_desired_targets": False,
+            "total_days": 0,
+            "below_min_days": 0,
+            "desired_target_days": 0,
+            "desired_met_days": 0,
+            "desired_partial_days": 0,
+            "desired_at_min_days": 0,
+            "desired_slots_requested": 0,
+            "desired_slots_filled": 0,
+            "_sum_allocated": 0,
+        }
+
+    for d_idx, day_obj in enumerate(days_list):
+        wd_idx = dates[d_idx].weekday()
+        counts = active_counts_by_day[d_idx]
+        day_cov: dict[str, dict] = {}
+        for s_name in ordered_shift_names:
+            sc = shift_defs.get(s_name)
+            if not sc:
+                continue
+            min_req = sc.min_staff_for_weekday(wd_idx)
+            des_req = sc.desired_staff_for_weekday(wd_idx)
+            alloc = int(counts.get(s_name, 0))
+            extra_req = max(0, des_req - min_req)
+            extra_filled = max(0, min(des_req, alloc) - min_req) if extra_req > 0 else 0
+
+            if alloc < min_req:
+                cov_status = "below_min"
+            elif extra_req > 0:
+                if alloc >= des_req:
+                    cov_status = "desired_met"
+                elif alloc > min_req:
+                    cov_status = "partial"
+                else:
+                    cov_status = "at_min"
+            else:
+                cov_status = "min_met"
+
+            day_cov[s_name] = {
+                "min": min_req,
+                "desired": des_req,
+                "allocated": alloc,
+                "status": cov_status,
+            }
+
+            st = per_shift_stats[s_name]
+            st["total_days"] += 1
+            st["_sum_allocated"] += alloc
+            total_periods += 1
+
+            if alloc < min_req:
+                below_min_periods += 1
+                st["below_min_days"] += 1
+            else:
+                min_met_periods += 1
+
+            if extra_req > 0:
+                st["has_desired_targets"] = True
+                st["desired_target_days"] += 1
+                st["desired_slots_requested"] += extra_req
+                st["desired_slots_filled"] += extra_filled
+                desired_target_periods += 1
+                desired_slots_requested += extra_req
+                desired_slots_filled += extra_filled
+
+                if cov_status == "desired_met":
+                    desired_met_periods += 1
+                    st["desired_met_days"] += 1
+                elif cov_status == "partial":
+                    desired_partial_periods += 1
+                    st["desired_partial_days"] += 1
+                elif cov_status == "at_min":
+                    desired_at_min_periods += 1
+                    st["desired_at_min_days"] += 1
+
+                if alloc < des_req:
+                    unmet_desired_periods.append({
+                        "date": day_obj.get("date", dates[d_idx].isoformat()),
+                        "date_br": day_obj.get("date_br", dates[d_idx].strftime("%d/%m/%Y")),
+                        "weekday": day_obj.get("weekday", WEEKDAY_LABELS_PT[WEEKDAY_KEYS[wd_idx]]),
+                        "shift": s_name,
+                        "min": min_req,
+                        "desired": des_req,
+                        "allocated": alloc,
+                        "gap": des_req - alloc,
+                        "status": cov_status,
+                    })
+
+        day_obj["shift_coverage"] = day_cov
+
+    by_shift_out = []
+    for s_name in ordered_shift_names:
+        if s_name not in per_shift_stats:
+            continue
+        st = per_shift_stats[s_name]
+        tot_d = st["total_days"]
+        avg_alloc = round(st.pop("_sum_allocated") / tot_d, 2) if tot_d > 0 else 0.0
+        st["avg_allocated"] = avg_alloc
+        by_shift_out.append(st)
+
+    fill_rate_pct = (
+        round((desired_slots_filled / desired_slots_requested) * 100.0, 1)
+        if desired_slots_requested > 0
+        else 100.0
+    )
+
+    return {
+        "has_desired_targets": desired_target_periods > 0,
+        "total_periods": total_periods,
+        "below_min_periods": below_min_periods,
+        "min_met_periods": min_met_periods,
+        "desired_target_periods": desired_target_periods,
+        "desired_met_periods": desired_met_periods,
+        "desired_partial_periods": desired_partial_periods,
+        "desired_at_min_periods": desired_at_min_periods,
+        "desired_slots_requested": desired_slots_requested,
+        "desired_slots_filled": desired_slots_filled,
+        "desired_fill_rate_pct": fill_rate_pct,
+        "by_shift": by_shift_out,
+        "unmet_desired_periods": unmet_desired_periods,
     }
 
 
@@ -826,6 +1126,9 @@ def audit_schedule_consistency(
                 "end_hhmm": snap["end_hhmm"],
                 "break_minutes": int(snap.get("break_minutes", 60)),
                 "min_staff": int(snap.get("min_staff", 2)),
+                "desired_staff": int(snap["desired_staff"]) if snap.get("desired_staff") is not None else None,
+                "min_staff_by_weekday": snap.get("min_staff_by_weekday") or {},
+                "desired_staff_by_weekday": snap.get("desired_staff_by_weekday") or {},
                 "regime": str(snap.get("regime") or "5x2"),
                 "intrajornada_mode": str(snap.get("intrajornada_mode") or "granted"),
             }
@@ -910,6 +1213,7 @@ def audit_schedule_consistency(
 
     issues: list[dict] = []
     rebuilt_days: list[dict] = []
+    active_counts_by_day: list[dict[str, int]] = []
     lunch_alerts = 0
     uncovered_12x36_break_by_shift: dict[str, int] = {}
 
@@ -1034,14 +1338,16 @@ def audit_schedule_consistency(
                         })
                         break
 
-        # Check min_staff per shift
+        # Check min_staff per shift (respeitando mínimo individualizado por dia da semana)
+        wd_idx = dates[d_idx].weekday()
         for s_name in ordered_shift_names:
             sc = shift_defs.get(s_name)
             if not sc:
                 continue
+            min_req = sc.min_staff_for_weekday(wd_idx)
             act_cnt = active_shift_counts.get(s_name, 0)
             tot_cnt = shift_counts.get(s_name, 0)
-            if act_cnt < sc.min_staff:
+            if act_cnt < min_req:
                 extra = f" ({tot_cnt - act_cnt} vaga(s) ocupada(s) por frentista excluído)" if tot_cnt > act_cnt else ""
                 issues.append({
                     "severity": "error",
@@ -1051,7 +1357,7 @@ def audit_schedule_consistency(
                     "employee_id": None,
                     "employee_name": None,
                     "shift": s_name,
-                    "message": f"Turno '{s_name}' em {dt_br} tem {act_cnt} frentista(s) ativo(s) — abaixo do mínimo exigido ({sc.min_staff}){extra}.",
+                    "message": f"Turno '{s_name}' em {dt_br} tem {act_cnt} frentista(s) ativo(s) — abaixo do mínimo exigido ({min_req}){extra}.",
                 })
             if sc.regime == "12x36" and sc.intrajornada_mode == "granted" and sc.break_minutes > 0 and act_cnt == 1:
                 uncovered_12x36_break_by_shift[s_name] = uncovered_12x36_break_by_shift.get(s_name, 0) + 1
@@ -1066,6 +1372,7 @@ def audit_schedule_consistency(
         if tight:
             lunch_alerts += 1
 
+        active_counts_by_day.append(active_shift_counts)
         rebuilt_days.append({
             **orig_day,
             "assignments": base_assign,
@@ -1533,6 +1840,14 @@ def audit_schedule_consistency(
         pay_hol_100_12x36=pay_hol_100_12x36,
     )
 
+    coverage_summary = _compute_coverage_report(
+        days_list=rebuilt_days,
+        dates=dates,
+        ordered_shift_names=ordered_shift_names,
+        shift_defs=shift_defs,
+        active_counts_by_day=active_counts_by_day,
+    )
+
     return {
         **schedule_data,
         "has_12x36": has_12x36,
@@ -1542,6 +1857,7 @@ def audit_schedule_consistency(
         "apply_reduced_hour_on_prorogation": apply_reduced_prorog,
         "lunch_alert_days": lunch_alerts,
         "shift_switches_total": shift_switches_total,
+        "coverage_summary": coverage_summary,
         "days": rebuilt_days,
         "employee_summary": emp_summary,
         "payroll_by_competence": payroll_by_competence,

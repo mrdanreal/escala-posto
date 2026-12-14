@@ -129,7 +129,10 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 | `id` | `INTEGER PK AUTOINCREMENT` | — | **Reconstruído a cada `PUT /config`** (não referenciar por FK). |
 | `station_id` | `INTEGER NOT NULL FK -> stations(id) ON DELETE CASCADE` | — | Posto dono do turno. |
 | `name`, `start_hhmm`, `end_hhmm` | `TEXT NOT NULL` | — | Nome e horários (`>= 24:00` após meia-noite). |
-| `break_minutes`, `min_staff` | `INTEGER NOT NULL` | `60` / `2` | Intervalo intrajornada (0–240 min) e cobertura mínima (1–50). |
+| `break_minutes`, `min_staff` | `INTEGER NOT NULL` | `60` / `2` | Intervalo intrajornada (0–240 min) e cobertura mínima padrão (1–50). |
+| `desired_staff` | `INTEGER` | `NULL` | Meta de reforço desejada padrão (1–50, `>= min_staff`); `NULL` equivale a usar somente o mínimo. |
+| `min_staff_by_weekday_json` | `TEXT NOT NULL` | `'{}'` | JSON opcional de mínimo por dia da semana (`{"seg": 2, ..., "dom": 1}`, valores 1–50). |
+| `desired_staff_by_weekday_json` | `TEXT NOT NULL` | `'{}'` | JSON opcional de reforço desejado por dia da semana (`{"sex": 3, "sab": 3}`, sempre `>= mínimo` do dia). |
 | `regime` | `TEXT NOT NULL` | `'5x2'` | Regime do turno (`'5x2'` ou `'12x36'`). |
 | `intrajornada_mode` | `TEXT NOT NULL` | `'granted'` | Modo de intrajornada na 12x36 (`'granted'` ou `'indemnified'` +50%). |
 
