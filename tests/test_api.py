@@ -972,3 +972,51 @@ def test_migracao_banco_legado_sem_colunas_12x36(tmp_path, monkeypatch):
         assert sh["intrajornada_mode"] == "granted"
         assert em["work_regime"] == "5x2"
         assert em["prev_last_shift_end_offset_min"] is None
+
+
+def test_login_nao_expoe_password_hash(tmp_path):
+    database, main_mod, client = _load_app_with_tmp_db(tmp_path)
+
+    r_login = client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"})
+    assert r_login.status_code == 200
+    login_data = r_login.json()
+    assert "password_hash" not in login_data
+    assert "password_hash" not in r_login.text
+
+    r_me = client.get("/api/me")
+    assert r_me.status_code == 200
+    me_data = r_me.json()
+    assert "password_hash" not in me_data
+    assert set(login_data.keys()) == set(me_data.keys())
+
+    # Também valida login por e-mail
+    r_create = client.post(
+        "/api/users",
+        json={
+            "username": "gestor_sec",
+            "email": "gestor.sec@posto.com.br",
+            "password": "Password123",
+            "role": "usuario",
+            "station_id": 1,
+        },
+    )
+    assert r_create.status_code == 200
+    assert "password_hash" not in r_create.json()
+
+    r_email_login = client.post(
+        "/api/login",
+        json={"username": "gestor.sec@posto.com.br", "password": "Password123"},
+    )
+    assert r_email_login.status_code == 200
+    email_data = r_email_login.json()
+    assert email_data["username"] == "gestor_sec"
+    assert "password_hash" not in email_data
+    assert "password_hash" not in r_email_login.text
+
+    # Defesa em profundidade: _build_user_context nunca vaza password_hash mesmo se receber SELECT *
+    with database.get_conn() as conn:
+        full_row = conn.execute("SELECT * FROM users WHERE username = 'admin'").fetchone()
+        assert "password_hash" in dict(full_row)
+        ctx = main_mod._build_user_context(conn, full_row)
+        assert "password_hash" not in ctx
+        assert "created_at" not in ctx

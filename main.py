@@ -323,9 +323,16 @@ def _resolve_requested_station_ids(
 
 
 def _build_user_context(conn, user_row) -> dict:
-    u_dict = dict(user_row)
-    u_dict["must_change_password"] = bool(u_dict["must_change_password"])
-    u_dict["email"] = u_dict.get("email") or ""
+    raw = dict(user_row)
+    u_dict = {
+        "id": raw["id"],
+        "username": raw["username"],
+        "email": raw.get("email") or "",
+        "role": raw["role"],
+        "organization_id": raw.get("organization_id"),
+        "station_id": raw.get("station_id"),
+        "must_change_password": bool(raw.get("must_change_password")),
+    }
     org_id = u_dict.get("organization_id")
     org_row = (
         conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
@@ -869,10 +876,13 @@ def login(payload: LoginPayload, request: Request, response: Response):
     _check_rate_limit(user_key, MAX_LOGIN_ATTEMPTS)
 
     with get_conn() as conn:
-        user = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+        user = conn.execute(
+            "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password FROM users WHERE username = ?",
+            (uname,),
+        ).fetchone()
         if not user and "@" in uname:
             user = conn.execute(
-                "SELECT * FROM users WHERE LOWER(email) = ? AND email != ''",
+                "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password FROM users WHERE LOWER(email) = ? AND email != ''",
                 (uname.lower(),),
             ).fetchone()
         if not user or not verify_password(payload.password, user["password_hash"]):
