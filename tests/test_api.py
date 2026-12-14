@@ -504,7 +504,7 @@ def test_gerente_multi_posto_e_exportacao_json_laudo(tmp_path):
     exp = client.get(f"/api/schedules/{sched_id}/export.json")
     assert exp.status_code == 200
     body = exp.json()
-    assert body["schema_version"] == "1.1"
+    assert body["schema_version"] == "1.2"
     assert body["legal_report"]["rules_total"] == 10
     assert len(body["payroll_audit_summary"]) == len(cfg1["employees"])
     assert len(body["daily_assignments"]) == 30
@@ -780,3 +780,195 @@ def test_integracoes_pagas_gate_402_webhook_hmac_e_api_token(tmp_path, monkeypat
         headers={"Authorization": f"Bearer {api_token}"},
     )
     assert r_pull_402.status_code == 402
+
+
+def test_escala_12x36_api_carryover_31_dias_exportacoes_e_crew_isolamento(tmp_path):
+    import csv
+    import io
+
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    st_res = client.post("/api/stations", json={"name": "Posto 12x36 Rodovia", "code": "P12"})
+    assert st_res.status_code == 200
+    st_id = st_res.json()["id"]
+
+    shifts_payload = [
+        {"name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:00", "break_minutes": 60, "min_staff": 1, "regime": "5x2", "intrajornada_mode": "granted"},
+        {"name": "Dia 12x36", "start_hhmm": "07:00", "end_hhmm": "19:00", "break_minutes": 60, "min_staff": 1, "regime": "12x36", "intrajornada_mode": "granted"},
+        {"name": "Noite 12x36", "start_hhmm": "19:00", "end_hhmm": "31:00", "break_minutes": 60, "min_staff": 1, "regime": "12x36", "intrajornada_mode": "indemnified"},
+    ]
+    emps_payload = [
+        {"id": "M1", "name": "João 5x2", "gender": "M", "fixed_shift": "Manhã", "work_regime": "5x2"},
+        {"id": "M2", "name": "Paula 5x2", "gender": "F", "fixed_shift": "Manhã", "work_regime": "5x2"},
+        {"id": "D1", "name": "Carlos Dia", "gender": "M", "fixed_shift": "Dia 12x36", "work_regime": "12x36"},
+        {"id": "D2", "name": "Ana Dia", "gender": "F", "fixed_shift": "Dia 12x36", "work_regime": "12x36"},
+        {"id": "N1", "name": "Bruno Noite", "gender": "M", "fixed_shift": "Noite 12x36", "work_regime": "12x36"},
+        {"id": "N2", "name": "Diana Noite", "gender": "F", "fixed_shift": "Noite 12x36", "work_regime": "12x36"},
+    ]
+
+    # Gera mês de 31 dias (outubro/2026) com feriado 12/10
+    r_gen = client.post(
+        f"/api/stations/{st_id}/generate",
+        json={
+            "start_date": "2026-10-01",
+            "num_days": 31,
+            "holidays": [{"date": "2026-10-12", "name": "Nossa Sra. Aparecida"}],
+            "shifts": shifts_payload,
+            "employees": emps_payload,
+            "regime_12x36_legal_basis": "acordo_individual",
+            "max_12x36_shift_minutes": 720,
+            "pay_holidays_100_in_12x36_cct": False,
+            "apply_reduced_hour_on_prorogation": True,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    g1 = r_gen.json()
+    sched_id = g1["schedule_id"]
+    assert g1["has_12x36"] is True
+    assert g1["regime_12x36_legal_basis"] == "acordo_individual"
+    assert g1["consistency"]["error_count"] == 0
+    assert g1["legal_report"]["rules_total"] == 13
+
+    # Publica e valida integridade SHA-256 v2
+    r_pub = client.post(f"/api/schedules/{sched_id}/publish")
+    assert r_pub.status_code == 200
+    assert r_pub.json()["integrity_valid"] is True
+
+    # Carryover para 01/11/2026 (mês seguinte após mês de 31 dias): quem trabalhou Noite 12x36 em 31/10 tem offset +420 (07:00 de 01/11)
+    r_co = client.get(f"/api/stations/{st_id}/carryover?start_date=2026-11-01")
+    assert r_co.status_code == 200
+    co = r_co.json()
+    assert co["found"] is True
+    last_day_assign = g1["days"][-1]["assignments"]
+    night_worker_last = "N1" if last_day_assign["N1"] == "Noite 12x36" else "N2"
+    assert co["carryover"][night_worker_last]["prev_worked_last_day"] is True
+    assert co["carryover"][night_worker_last]["prev_last_shift_end_offset_min"] == 420
+
+    # Gera novembro aplicando carryover: quem trabalhou em 31/10 obrigatoriamente folga em 01/11
+    emps_nov = []
+    for e in emps_payload:
+        c = co["carryover"][e["id"]]
+        emps_nov.append({
+            **e,
+            "prev_sundays_streak": c["prev_sundays_streak"],
+            "prev_consecutive_days": c["prev_consecutive_days"],
+            "prev_last_shift_end_offset_min": c["prev_last_shift_end_offset_min"],
+        })
+    r_nov = client.post(
+        f"/api/stations/{st_id}/generate",
+        json={
+            "start_date": "2026-11-01",
+            "num_days": 30,
+            "holidays": [],
+            "shifts": shifts_payload,
+            "employees": emps_nov,
+            "regime_12x36_legal_basis": "acordo_individual",
+            "save_to_history": False,
+        },
+    )
+    assert r_nov.status_code == 200
+    assert r_nov.json()["days"][0]["assignments"][night_worker_last] == "FOLGA"
+
+    # Export JSON v1.2 + Folha CSV + REP-P CSV
+    r_json = client.get(f"/api/schedules/{sched_id}/export.json")
+    assert r_json.status_code == 200
+    ej = r_json.json()
+    assert ej["schema_version"] == "1.2"
+    assert ej["schedule"]["has_12x36"] is True
+    assert any(s["regime"] == "12x36" and s["intrajornada_mode"] == "indemnified" for s in ej["shifts"])
+
+    r_pay = client.get(f"/api/schedules/{sched_id}/export-payroll.csv")
+    assert r_pay.status_code == 200
+    pay_rows = list(csv.DictReader(io.StringIO(r_pay.text.lstrip("\ufeff")), delimiter=";"))
+    assert "regime_jornada" in pay_rows[0]
+    assert "feriados_12x36_compensados" in pay_rows[0]
+    assert "horas_prorrogacao_pos_05h" in pay_rows[0]
+    assert "intrajornada_indenizada_h" in pay_rows[0]
+    n1_row = next(r for r in pay_rows if r["nome"] == "Bruno Noite")
+    assert n1_row["regime_jornada"] == "12x36"
+    assert float(n1_row["horas_prorrogacao_pos_05h"]) > 0
+    assert float(n1_row["intrajornada_indenizada_h"]) > 0
+
+    r_rep = client.get(f"/api/schedules/{sched_id}/export-rep.csv")
+    assert r_rep.status_code == 200
+    rep_rows = list(csv.DictReader(io.StringIO(r_rep.text.lstrip("\ufeff")), delimiter=";"))
+    assert "regime_jornada" in rep_rows[0]
+    assert "feriado_compensado_12x36" in rep_rows[0]
+    assert any(r["tipo_dia"] == "DSR_FOLGA" and r["regime_jornada"] == "12x36" for r in rep_rows)
+    assert any(r["data"] == "2026-10-12" and r["feriado_compensado_12x36"] == "SIM" for r in rep_rows)
+
+    # Férias em frentista 12x36 emite alerta CLT Art. 134 §3º
+    r_vac = client.post(
+        f"/api/stations/{st_id}/absences",
+        json={"employee_id": "D1", "start": "2026-12-01", "end": "2026-12-10", "type": "ferias"},
+    )
+    assert r_vac.status_code == 200
+    assert any("134 §3º" in w for w in r_vac.json().get("clt_warnings", []))
+
+    # App do Frentista (/api/crew): expõe work_regime e bloqueia troca_turno entre regimes diferentes
+    link = client.post(f"/api/stations/{st_id}/crew/N1/link").json()
+    hdr = {"X-Crew-Token": link["token"]}
+    me = client.get("/api/crew/me", headers=hdr).json()
+    assert me["employee"]["work_regime"] == "12x36"
+    r_bad_swap = client.post(
+        "/api/crew/requests",
+        headers=hdr,
+        json={"type": "troca_turno", "start": "2026-12-20", "desired_shift": "Manhã"},
+    )
+    assert r_bad_swap.status_code == 400
+    assert "regime" in r_bad_swap.json()["detail"].lower()
+
+
+def test_migracao_banco_legado_sem_colunas_12x36(tmp_path, monkeypatch):
+    import importlib
+    import sqlite3
+
+    db_file = tmp_path / "legacy_pre_12x36.db"
+    conn = sqlite3.connect(db_file)
+    conn.executescript(
+        """
+        CREATE TABLE stations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, code TEXT DEFAULT '');
+        CREATE TABLE shifts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            station_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            start_hhmm TEXT NOT NULL,
+            end_hhmm TEXT NOT NULL,
+            break_minutes INTEGER NOT NULL DEFAULT 60,
+            min_staff INTEGER NOT NULL DEFAULT 2
+        );
+        CREATE TABLE employees (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            station_id INTEGER NOT NULL,
+            ext_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            gender TEXT NOT NULL,
+            fixed_shift TEXT,
+            prev_sundays_streak INTEGER NOT NULL DEFAULT 0,
+            prev_consecutive_days INTEGER NOT NULL DEFAULT 0,
+            absences_json TEXT NOT NULL DEFAULT '[]'
+        );
+        INSERT INTO stations (id, name, code) VALUES (1, 'Posto Legado 5x2', 'LEG');
+        INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff)
+            VALUES (1, 'Manhã', '06:00', '14:00', 60, 2);
+        INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift)
+            VALUES (1, 'E1', 'José', 'M', 'Manhã');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("ESCALA_DB_PATH", str(db_file))
+    import database as db_mod
+    importlib.reload(db_mod)
+    db_mod.init_db()
+
+    with db_mod.get_conn() as c:
+        sh = c.execute("SELECT regime, intrajornada_mode FROM shifts WHERE station_id = 1").fetchone()
+        em = c.execute("SELECT work_regime, prev_last_shift_end_offset_min FROM employees WHERE station_id = 1").fetchone()
+        assert sh["regime"] == "5x2"
+        assert sh["intrajornada_mode"] == "granted"
+        assert em["work_regime"] == "5x2"
+        assert em["prev_last_shift_end_offset_min"] is None

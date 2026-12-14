@@ -191,3 +191,73 @@ def test_usuario_sem_posto_vinculado_nao_acessa_nenhum_posto(tmp_path):
     assert client.post("/api/legal/accept", json={"accepted": True}).status_code == 200
     assert client.get("/api/stations").json() == []
     assert client.get("/api/stations/1/config").status_code == 403
+
+
+def test_reparo_12x36_com_folguista_e_sem_folguista_sem_cruzar_5x2():
+    from datetime import date
+    from repair import plan_schedule_repair
+    from solver import EmployeeConfig, ShiftConfig, audit_schedule_consistency, generate_schedule
+
+    shifts = [
+        ShiftConfig("Manhã", "06:00", "14:00", break_minutes=60, min_staff=1, regime="5x2"),
+        ShiftConfig("Dia 12x36", "07:00", "19:00", break_minutes=60, min_staff=1, regime="12x36"),
+    ]
+
+    # Cenário A: 12x36 com folguista (3 frentistas p/ 1/dia) + equipe 5x2 -> reparo mínimo cobre sem cruzar regime
+    team_with_backup = [
+        EmployeeConfig("E1", "Pedro", "M", "Manhã", work_regime="5x2"),
+        EmployeeConfig("E2", "Maria", "F", "Manhã", work_regime="5x2"),
+        EmployeeConfig("D1", "Carlos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Marcos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D3", "Lucas", "M", "Dia 12x36", work_regime="12x36"),
+    ]
+    res = generate_schedule(team_with_backup, shifts, date(2026, 11, 2), num_days=30, regime_12x36_legal_basis="acordo_individual")
+    # Atestado de 4 dias em D1 no meio do mês
+    team_sick = [
+        EmployeeConfig(
+            e.id,
+            e.name,
+            e.gender,
+            e.fixed_shift,
+            work_regime=e.work_regime,
+            absences=[{"start": "2026-11-14", "end": "2026-11-17", "type": "atestado"}] if e.id == "D1" else [],
+        )
+        for e in team_with_backup
+    ]
+    plan = plan_schedule_repair(res["days"], shifts, team_sick, cutoff=date(2026, 11, 14), mode="minimal")
+    assert plan["feasible"] is True
+    aud = audit_schedule_consistency(res, shifts, team_sick, override_days=plan["days"])
+    assert aud["consistency"]["error_count"] == 0
+    for d in aud["days"]:
+        assert d["assignments"]["E1"] in ("Manhã", "FOLGA")
+        assert d["assignments"]["E2"] in ("Manhã", "FOLGA")
+
+    # Cenário B: 12x36 SEM folguista (exatamente 2 frentistas p/ 1/dia) + equipe 5x2 -> coverage_gap NUNCA puxa 5x2
+    team_tight = [
+        EmployeeConfig("E1", "Pedro", "M", "Manhã", work_regime="5x2"),
+        EmployeeConfig("E2", "Maria", "F", "Manhã", work_regime="5x2"),
+        EmployeeConfig("D1", "Carlos", "M", "Dia 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Marcos", "M", "Dia 12x36", work_regime="12x36"),
+    ]
+    res_tight = generate_schedule(team_tight, shifts, date(2026, 11, 2), num_days=30, regime_12x36_legal_basis="acordo_individual")
+    team_tight_sick = [
+        EmployeeConfig(
+            e.id,
+            e.name,
+            e.gender,
+            e.fixed_shift,
+            work_regime=e.work_regime,
+            absences=[{"start": "2026-11-14", "end": "2026-11-17", "type": "atestado"}] if e.id == "D1" else [],
+        )
+        for e in team_tight
+    ]
+    plan_min = plan_schedule_repair(res_tight["days"], shifts, team_tight_sick, cutoff=date(2026, 11, 14), mode="minimal")
+    assert plan_min["feasible"] is False
+
+    plan_gap = plan_schedule_repair(res_tight["days"], shifts, team_tight_sick, cutoff=date(2026, 11, 14), mode="coverage_gap")
+    assert plan_gap["feasible"] is True
+    assert len(plan_gap["coverage_shortfall"]) >= 1
+    assert all(sf["shift"] == "Dia 12x36" for sf in plan_gap["coverage_shortfall"])
+    for d in plan_gap["days"]:
+        assert d["assignments"]["E1"] != "Dia 12x36"
+        assert d["assignments"]["E2"] != "Dia 12x36"

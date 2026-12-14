@@ -130,6 +130,8 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 | `station_id` | `INTEGER NOT NULL FK -> stations(id) ON DELETE CASCADE` | — | Posto dono do turno. |
 | `name`, `start_hhmm`, `end_hhmm` | `TEXT NOT NULL` | — | Nome e horários (`>= 24:00` após meia-noite). |
 | `break_minutes`, `min_staff` | `INTEGER NOT NULL` | `60` / `2` | Intervalo intrajornada (0–240 min) e cobertura mínima (1–50). |
+| `regime` | `TEXT NOT NULL` | `'5x2'` | Regime do turno (`'5x2'` ou `'12x36'`). |
+| `intrajornada_mode` | `TEXT NOT NULL` | `'granted'` | Modo de intrajornada na 12x36 (`'granted'` ou `'indemnified'` +50%). |
 
 ### 1.10 `employees` — Equipe de frentistas por posto
 | Coluna | Tipo / Restrição | Padrão | Descrição |
@@ -140,7 +142,9 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 | `name` | `TEXT NOT NULL` | — | Nome de exibição. |
 | `gender` | `TEXT NOT NULL` | — | `CHECK(gender IN ('M', 'F'))` (`2x1` vs `1x1` nos domingos). |
 | `fixed_shift` | `TEXT` | `NULL` | Nome do turno fixo ou `NULL` para variável. |
+| `work_regime` | `TEXT NOT NULL` | `'5x2'` | Regime contratual do frentista (`'5x2'` ou `'12x36'`). |
 | `prev_sundays_streak`, `prev_consecutive_days` | `INTEGER NOT NULL` | `0` / `0` | Carryover da escala anterior (`0–2` e `0–6`). |
+| `prev_last_shift_end_offset_min` | `INTEGER` | `NULL` | Minuto de término do último plantão 12x36 relativo a `start_date 00:00` (suporta plantões noturnos encerrando às `07:00`). |
 | `absences_json` | `TEXT NOT NULL` | `'[]'` | `[{"start":"YYYY-MM-DD","end":"YYYY-MM-DD","type":"ferias\|atestado\|folga","note":"..."}]`. |
 | `registration_code`, `cpf` | `TEXT NOT NULL` | `''` / `''` | Matrícula (única case-insensitive/posto) e CPF 11 dígitos mod11 (único/posto). |
 

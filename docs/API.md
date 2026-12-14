@@ -91,7 +91,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 ### 2.5 Exportações e Integrações Pagas (7 rotas)
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| `GET` | `/api/schedules/{schedule_id}/export.json` | Leitura posto | Exportação JSON `schema_version: "1.1"` (`?competence=YYYY-MM`). |
+| `GET` | `/api/schedules/{schedule_id}/export.json` | Leitura posto | Exportação JSON `schema_version: "1.2"` (`?competence=YYYY-MM`). |
 | `GET` | `/api/schedules/{schedule_id}/export-payroll.csv` | Leitura posto | CSV Folha (`;` + BOM UTF-8, `?competence=YYYY-MM`). |
 | `GET` | `/api/schedules/{schedule_id}/export-rep.csv` | Leitura posto | CSV Ponto REP-P (`;` + BOM UTF-8, `?competence=YYYY-MM`). |
 | `GET` | `/api/stations/{station_id}/integrations` | `admin` / `superadmin` | Estado de billing, webhook, previews mascarados, `emails`, `auto_send`, `pull_endpoint`, `email_provider` e `integration_readiness`. |
@@ -134,8 +134,8 @@ Prioridade resolvida por `_resolve_integration_key`:
 3. `local:<station_id>:<ext_id>` (`key_source = "local_id"`).
 
 ### 3.2 Colunas dos CSVs (delimitador `;`, UTF-8 com BOM `\ufeff`)
-- **Folha (`export-payroll.csv`):** `posto;competencia;chave_integracao;matricula;cpf;nome;genero;turno_padrao;dias_trabalhados;folgas_dsr;ferias_dias;atestado_dias;folga_solic_dias;domingos_trab;feriados_100;horas_noturnas_52m30s;max_horas_semana;trocas_turno;conforme_clt;status_escala;hash_laudo_sha256`
-- **Ponto REP-P (`export-rep.csv`):** `data;dia_semana;chave_integracao;matricula;cpf;nome;tipo_dia;turno;entrada;saida;intervalo_min;eh_feriado;feriado_nome;status_escala`
+- **Folha (`export-payroll.csv`):** `posto;competencia;chave_integracao;matricula;cpf;nome;genero;turno_padrao;dias_trabalhados;folgas_dsr;ferias_dias;atestado_dias;folga_solic_dias;domingos_trab;feriados_100;horas_noturnas_52m30s;max_horas_semana;trocas_turno;conforme_clt;status_escala;hash_laudo_sha256;regime_jornada;feriados_12x36_compensados;horas_prorrogacao_pos_05h;horas_fictas_noturnas;intrajornada_indenizada_h`
+- **Ponto REP-P (`export-rep.csv`):** `data;dia_semana;chave_integracao;matricula;cpf;nome;tipo_dia;turno;entrada;saida;intervalo_min;eh_feriado;feriado_nome;status_escala;regime_jornada;intrajornada_modo;feriado_compensado_12x36`
 
 ### 3.3 Eventos e Verificação de Assinatura de Webhooks
 - **Eventos (`X-EscalaLegal-Event`):** `schedule.published`, `schedule.retified`, `integration.test`.

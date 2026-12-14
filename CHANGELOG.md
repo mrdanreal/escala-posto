@@ -12,11 +12,23 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 ## [Não lançado]
 
 ### Adicionado
+- **Suporte completo à escala 12x36 (Art. 59-A CLT / STF ADI 5994)** com convivência mista `5x2 + 12x36` no mesmo posto e isolamento estrito entre regimes:
+  - Modelo híbrido `shifts.regime` (`'5x2' | '12x36'`), `shifts.intrajornada_mode` (`'granted' | 'indemnified'` +50%), `employees.work_regime` e `employees.prev_last_shift_end_offset_min`, com migração automática idempotente em SQLite e PostgreSQL.
+  - Motor CP-SAT (`solver.py`) e reparo mid-month (`repair.py`) com limite configurável de plantão 12x36 (`600–720 min`, teto legal 12h), descanso ininterrupto `>= 36h`, carryover preciso para virada de mês (incluindo noturno 19h–07h), rodízio de domingos 1x1 rígido para mulheres (Art. 386 CLT) e isolamento total entre regimes em todos os modos de reparo.
+  - Apuração trabalhista dedicada para folha: prorrogação noturna pós-05h (Súmula 60 II TST / Art. 73 §5º CLT), hora ficta noturna (52m30s), intrajornada indenizada (+50%, Art. 71 §4º CLT) e feriados 12x36 compensados por padrão (Art. 59-A § único) com opção de dobra 100% por CCT.
+  - Laudo Técnico-Trabalhista estendido com 3 regras 12x36 (incluindo alerta SST de Periculosidade NR-16 vs. Insalubridade/benzeno NR-15/Portaria MTb 1.109/2016 e CCT SINPOSPETRO), hash dual (`escala-legal-hash-v1` preservado para 5x2 puro e `escala-legal-hash-v2` com 12x36), `export.json` v1.2 e novas colunas append-only em `export-payroll.csv` e `export-rep.csv`.
+  - Interface completa no painel (presets `+ 12x36`, seletor de regime e intrajornada, bloco condicional na Etapa 4 do assistente, badges `12x36` no mural/auditoria e popover filtrado por regime) e no App da Equipe (`/equipe`).
 - Governança do projeto: atores, matriz RACI, cadência, matriz de riscos, releases e ambientes, suporte e SLA, LGPD e KPIs (`docs/gestao/`) ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
 - Registro de decisões de arquitetura (ADRs 0001–0007 em `docs/adr/`) ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
 - CI no GitHub Actions (`pytest` + checagem de sintaxe do frontend), template de PR com Definition of Done, templates de issue, `CODEOWNERS`, `CONTRIBUTING.md`, `SECURITY.md` e este `CHANGELOG.md` ([#13](https://github.com/mrdanreal/escala-posto/pull/13)).
 - Tags retroativas `v0.1.0` a `v0.6.1` criadas no repositório.
 - Rotina automatizada de backup criptografado do PostgreSQL para Cloudflare R2 a cada 6h (`scripts/backup_r2.py`, `.github/workflows/backup.yml`) e workflow de ensaio de restauração (`.github/workflows/backup-verify-restore.yml`), atendendo RPO/RTO de 6h/6h.
+
+### Corrigido
+- Chamada indefinida `shift_units_in_window` em `solver.audit_schedule_consistency` substituída por `overlap_units_in_24h` na auditoria de janela móvel de 24h (5x2).
+
+### Atualização Legal
+- `LEGAL_RULESET_VERSION` atualizado para `CLT-EC141-2026.2` e Marco Legal / Termos de Uso atualizados para `DEFAULT_TERMS_VERSION = "2026.2"`, incorporando Art. 59-A CLT, ADI 5994 STF, Súmula 60 II TST, Art. 60 § único, Art. 71 §4º, Art. 193 CLT, NR-15/NR-16 e Portaria MTb nº 1.109/2016 (benzeno).
 
 ### Alterado
 - Calibração dos documentos de gestão com as decisões do PO: proteção da `main` ativada (exigindo PR + check `testes`), RPO/RTO definidos em 6h/6h, SLA aprovado, ausência de backups nativos no Railway registrada, e-mail provisório de suporte documentado e marcos de revisão agendados (antes de produção plena e ~1 mês após produção).

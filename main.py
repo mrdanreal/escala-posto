@@ -41,12 +41,15 @@ from mailer import (
 )
 from solver import (
     ABSENCE_LABELS,
+    DEFAULT_MAX_12X36_SHIFT_MIN,
     LEGAL_RULESET_VERSION,
+    MIN_MAX_12X36_SHIFT_MIN,
     EmployeeConfig,
     ShiftConfig,
     audit_schedule_consistency,
     compute_schedule_legal_hash,
     generate_schedule,
+    verify_schedule_legal_hash,
 )
 from repair import (
     REPAIR_LADDER,
@@ -475,7 +478,12 @@ def _normalize_holidays_from_db(raw_json: Optional[str]) -> list[dict]:
 def compute_carryover_for_station(station_id: int, target_start_date: date) -> dict:
     with get_conn() as conn:
         emps = conn.execute(
-            "SELECT ext_id AS id, name, cpf, registration_code FROM employees WHERE station_id = ?", (station_id,)
+            "SELECT ext_id AS id, name, cpf, registration_code, work_regime FROM employees WHERE station_id = ?",
+            (station_id,),
+        ).fetchall()
+        cur_shifts_rows = conn.execute(
+            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode FROM shifts WHERE station_id = ?",
+            (station_id,),
         ).fetchall()
         scheds = conn.execute(
             "SELECT id, start_date, num_days, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 15",
@@ -499,6 +507,28 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
         return {"found": False, "carryover": {}}
 
     _, res = chosen_sched
+    shift_defs: dict[str, ShiftConfig] = {}
+    for sr in cur_shifts_rows:
+        try:
+            sc_obj = ShiftConfig(**dict(sr))
+            shift_defs[sc_obj.name] = sc_obj
+        except Exception:
+            pass
+    for snap in res.get("shifts_snapshot") or []:
+        try:
+            sc_obj = ShiftConfig(
+                name=snap["name"],
+                start_hhmm=snap["start_hhmm"],
+                end_hhmm=snap["end_hhmm"],
+                break_minutes=int(snap.get("break_minutes", 60)),
+                min_staff=int(snap.get("min_staff", 2)),
+                regime=str(snap.get("regime") or "5x2"),
+                intrajornada_mode=str(snap.get("intrajornada_mode") or "granted"),
+            )
+            shift_defs[sc_obj.name] = sc_obj
+        except Exception:
+            pass
+
     summary_list = res.get("employee_summary", [])
     cpf_to_old_id = {s["cpf"]: s["id"] for s in summary_list if s.get("cpf")}
     reg_to_old_id = {s["registration_code"]: s["id"] for s in summary_list if s.get("registration_code")}
@@ -540,9 +570,28 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
                     if s2_val not in NON_WORK_LABELS:
                         streak = 2
 
+        # Carryover preciso para 12x36 (inspeciona os últimos 3 dias para capturar plantão noturno terminando às 07h)
+        prev_worked_last_day = False
+        prev_last_shift_name = ""
+        prev_last_shift_end_offset_min: Optional[int] = None
+        tail_days = days_before[-3:]
+        for rev_idx, d in enumerate(reversed(tail_days)):
+            val = d.get("assignments", {}).get(lookup_id, "FOLGA")
+            if val not in NON_WORK_LABELS:
+                days_ago = rev_idx + 1  # 1 = prev_day_iso (day -1), 2 = day -2, 3 = day -3
+                prev_worked_last_day = (days_ago == 1)
+                prev_last_shift_name = val
+                sh_obj = shift_defs.get(val)
+                if sh_obj is not None:
+                    prev_last_shift_end_offset_min = -1440 * days_ago + sh_obj.end_min
+                break
+
         carryover[emp_id] = {
             "prev_consecutive_days": consec,
             "prev_sundays_streak": streak,
+            "prev_worked_last_day": prev_worked_last_day,
+            "prev_last_shift_name": prev_last_shift_name,
+            "prev_last_shift_end_offset_min": prev_last_shift_end_offset_min,
         }
 
     return {
@@ -673,6 +722,8 @@ class ShiftPayload(BaseModel):
     end_hhmm: str
     break_minutes: int = Field(60, ge=0, le=240)
     min_staff: int = Field(2, ge=1, le=50)
+    regime: str = Field("5x2", pattern="^(5x2|12x36)$")
+    intrajornada_mode: str = Field("granted", pattern="^(granted|indemnified)$")
 
 
 class EmployeePayload(BaseModel):
@@ -680,8 +731,10 @@ class EmployeePayload(BaseModel):
     name: str
     gender: str = Field(..., pattern="^[MFmf]$")
     fixed_shift: Optional[str] = None
+    work_regime: str = Field("5x2", pattern="^(5x2|12x36)$")
     prev_sundays_streak: int = Field(0, ge=0, le=2)
     prev_consecutive_days: int = Field(0, ge=0, le=6)
+    prev_last_shift_end_offset_min: Optional[int] = Field(None, ge=-4320, le=1440)
     absences: list[AbsencePayload] = []
     registration_code: str = Field("", max_length=40)
     cpf: str = Field("", max_length=20)
@@ -739,6 +792,10 @@ class GenerateRequest(BaseModel):
     allow_8h_revezamento_cct: bool = False
     compensate_holidays_in_scale: bool = False
     prefer_lunch_backup: bool = True
+    regime_12x36_legal_basis: str = Field("acordo_individual", pattern="^(acordo_individual|cct|act)$")
+    max_12x36_shift_minutes: int = Field(DEFAULT_MAX_12X36_SHIFT_MIN, ge=MIN_MAX_12X36_SHIFT_MIN, le=DEFAULT_MAX_12X36_SHIFT_MIN)
+    pay_holidays_100_in_12x36_cct: bool = False
+    apply_reduced_hour_on_prorogation: bool = True
     save_to_history: bool = True
 
 
@@ -1365,7 +1422,7 @@ def _attach_schedule_metadata(audited: dict, row, station_id: int) -> dict:
     published_at = row["published_at"] if row is not None and "published_at" in row.keys() else None
     published_by = row["published_by"] if row is not None and "published_by" in row.keys() else None
     integrity_valid = (
-        bool(stored_hash) and hmac.compare_digest(stored_hash, computed_hash)
+        verify_schedule_legal_hash(station_id, audited, stored_hash)
         if sched_status == "published"
         else None
     )
@@ -1510,18 +1567,21 @@ def delete_station(station_id: int, user: dict = Depends(require_admin)):
 
 def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig], list[EmployeeConfig]]:
     shift_rows = conn.execute(
-        "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff FROM shifts WHERE station_id = ? ORDER BY id",
+        "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
         (station_id,),
     ).fetchall()
     emp_rows = conn.execute(
-        "SELECT ext_id AS id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
+        "SELECT ext_id AS id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
         (station_id,),
     ).fetchall()
 
     domain_shifts: list[ShiftConfig] = []
     for s in shift_rows:
+        sd = dict(s)
+        sd["regime"] = sd.get("regime") or "5x2"
+        sd["intrajornada_mode"] = sd.get("intrajornada_mode") or "granted"
         try:
-            domain_shifts.append(ShiftConfig(**dict(s)))
+            domain_shifts.append(ShiftConfig(**sd))
         except Exception:
             pass
 
@@ -1531,6 +1591,7 @@ def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig
         ed["absences"] = json.loads(ed.pop("absences_json", "[]") or "[]")
         ed["registration_code"] = ed.get("registration_code") or ""
         ed["cpf"] = ed.get("cpf") or ""
+        ed["work_regime"] = ed.get("work_regime") or "5x2"
         try:
             domain_emps.append(EmployeeConfig(**ed))
         except Exception:
@@ -1551,11 +1612,11 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
         holidays = _normalize_holidays_from_db(st_row["holidays_json"])
 
         shifts = conn.execute(
-            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff FROM shifts WHERE station_id = ? ORDER BY id",
+            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
             (station_id,),
         ).fetchall()
         emps = conn.execute(
-            "SELECT ext_id AS id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
+            "SELECT ext_id AS id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
             (station_id,),
         ).fetchall()
         history = conn.execute(
@@ -1671,8 +1732,10 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
                 e.name,
                 e.gender.upper(),
                 e.fixed_shift,
+                e.work_regime,
                 e.prev_sundays_streak,
                 e.prev_consecutive_days,
+                e.prev_last_shift_end_offset_min,
                 json.dumps([
                     {"start": a.start.isoformat(), "end": a.end.isoformat(), "type": a.type, "note": a.note}
                     for a in e.absences
@@ -1685,11 +1748,11 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
         conn.execute("DELETE FROM shifts WHERE station_id = ?", (station_id,))
         conn.execute("DELETE FROM employees WHERE station_id = ?", (station_id,))
         conn.executemany(
-            "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff) VALUES (?, ?, ?, ?, ?, ?)",
-            [(station_id, s.name, s.start_hhmm, s.end_hhmm, s.break_minutes, s.min_staff) for s in payload.shifts],
+            "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(station_id, s.name, s.start_hhmm, s.end_hhmm, s.break_minutes, s.min_staff, s.regime, s.intrajornada_mode) for s in payload.shifts],
         )
         conn.executemany(
-            "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, prev_sundays_streak, prev_consecutive_days, absences_json, registration_code, cpf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             normalized_emps,
         )
     return {"ok": True}
@@ -1744,11 +1807,16 @@ def create_station_absence(
                         )
 
         emp_row = conn.execute(
-            "SELECT id, ext_id, name, absences_json FROM employees WHERE station_id = ? AND ext_id = ?",
+            "SELECT id, ext_id, name, work_regime, absences_json FROM employees WHERE station_id = ? AND ext_id = ?",
             (station_id, payload.employee_id),
         ).fetchone()
         if not emp_row:
             raise HTTPException(status_code=404, detail="Frentista não encontrado neste posto.")
+
+        if payload.type == "ferias" and (emp_row["work_regime"] or "5x2") == "12x36":
+            clt_warnings.append(
+                "CLT Art. 134 §3º (12x36): confirme que o início das férias não cai nos 2 dias que antecedem o descanso de 36h do frentista."
+            )
 
         abs_list = json.loads(emp_row["absences_json"] or "[]")
         if payload.type == "ferias":
@@ -1929,8 +1997,10 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
                 name=e.name,
                 gender=e.gender,
                 fixed_shift=e.fixed_shift,
+                work_regime=e.work_regime,
                 prev_sundays_streak=e.prev_sundays_streak,
                 prev_consecutive_days=e.prev_consecutive_days,
+                prev_last_shift_end_offset_min=e.prev_last_shift_end_offset_min,
                 absences=[
                     {"start": a.start.isoformat(), "end": a.end.isoformat(), "type": a.type, "note": a.note}
                     for a in e.absences
@@ -1954,6 +2024,10 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
             allow_8h_revezamento_cct=req.allow_8h_revezamento_cct,
             compensate_holidays_in_scale=req.compensate_holidays_in_scale,
             prefer_lunch_backup=req.prefer_lunch_backup,
+            regime_12x36_legal_basis=req.regime_12x36_legal_basis,
+            max_12x36_shift_minutes=req.max_12x36_shift_minutes,
+            pay_holidays_100_in_12x36_cct=req.pay_holidays_100_in_12x36_cct,
+            apply_reduced_hour_on_prorogation=req.apply_reduced_hour_on_prorogation,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2096,7 +2170,7 @@ def _build_export_json_payload(
         daily_days = [d for d in daily_days if str(d.get("date", "")).startswith(comp_clean)]
 
     return {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "competence_filter": competence.strip() if competence else None,
         "competences": audited.get("competences", []),
@@ -2120,6 +2194,11 @@ def _build_export_json_payload(
             "created_by": row["created_by"],
             "created_at": row["created_at"],
             "legal_weekly_cap_hours": audited.get("legal_weekly_cap"),
+            "has_12x36": bool(audited.get("has_12x36", False)),
+            "regime_12x36_legal_basis": audited.get("regime_12x36_legal_basis", ""),
+            "max_12x36_shift_minutes": int(audited.get("max_12x36_shift_minutes") or DEFAULT_MAX_12X36_SHIFT_MIN),
+            "pay_holidays_100_in_12x36_cct": bool(audited.get("pay_holidays_100_in_12x36_cct", False)),
+            "apply_reduced_hour_on_prorogation": bool(audited.get("apply_reduced_hour_on_prorogation", True)),
         },
         "integration_readiness": audited["integration_readiness"],
         "shifts": [
@@ -2129,6 +2208,8 @@ def _build_export_json_payload(
                 "end_hhmm": s.end_hhmm,
                 "break_minutes": s.break_minutes,
                 "min_staff": s.min_staff,
+                "regime": s.regime,
+                "intrajornada_mode": s.intrajornada_mode,
             }
             for s in domain_shifts
         ],
@@ -2530,6 +2611,8 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
             plan = plan_schedule_repair(
                 draft, domain_shifts, domain_emps, cutoff, mode=mode, pinned=pinned, baseline_days=base_days,
                 allow_8h_revezamento_cct=bool(schedule_data.get("allow_8h_revezamento_cct")),
+                max_12x36_shift_minutes=int(schedule_data.get("max_12x36_shift_minutes") or DEFAULT_MAX_12X36_SHIFT_MIN),
+                apply_reduced_hour_on_prorogation=bool(schedule_data.get("apply_reduced_hour_on_prorogation", True)),
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -2783,7 +2866,7 @@ def get_current_crew(request: Request) -> dict:
                 detail="Acesso temporariamente suspenso para esta organização. Contate o gerente do posto.",
             )
         emp = conn.execute(
-            "SELECT ext_id, name, gender, fixed_shift, cpf FROM employees WHERE station_id = ? AND ext_id = ?",
+            "SELECT ext_id, name, gender, fixed_shift, work_regime, cpf FROM employees WHERE station_id = ? AND ext_id = ?",
             (acc["station_id"], acc["employee_ext_id"]),
         ).fetchone()
         if not emp:
@@ -2794,6 +2877,7 @@ def get_current_crew(request: Request) -> dict:
         "employee_id": emp["ext_id"],
         "name": emp["name"],
         "fixed_shift": emp["fixed_shift"] or "",
+        "work_regime": emp["work_regime"] or "5x2",
         "cpf": emp["cpf"] or "",
     }
 
@@ -2944,7 +3028,7 @@ def crew_me(crew: dict = Depends(get_current_crew)):
         ).fetchone()["c"]
         shifts = [
             dict(s) for s in conn.execute(
-                "SELECT name, start_hhmm, end_hhmm FROM shifts WHERE station_id = ? ORDER BY id", (crew["station_id"],)
+                "SELECT name, start_hhmm, end_hhmm, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id", (crew["station_id"],)
             ).fetchall()
         ]
     return {
@@ -2953,6 +3037,7 @@ def crew_me(crew: dict = Depends(get_current_crew)):
             "id": crew["employee_id"],
             "name": crew["name"],
             "fixed_shift": crew["fixed_shift"],
+            "work_regime": crew.get("work_regime", "5x2"),
             "cpf_masked": _format_cpf_masked(crew["cpf"]),
         },
         "today": _today_local().isoformat(),
@@ -3028,9 +3113,18 @@ def crew_create_request(payload: CrewRequestPayload, crew: dict = Depends(get_cu
     desired = payload.desired_shift.strip()
     with get_conn() as conn:
         if payload.type == "troca_turno":
-            names = {r["name"] for r in conn.execute("SELECT name FROM shifts WHERE station_id = ?", (crew["station_id"],)).fetchall()}
-            if desired not in names:
+            shift_rows = conn.execute(
+                "SELECT name, regime FROM shifts WHERE station_id = ?", (crew["station_id"],)
+            ).fetchall()
+            shift_regimes = {r["name"]: (r["regime"] or "5x2") for r in shift_rows}
+            if desired not in shift_regimes:
                 raise HTTPException(status_code=400, detail="Escolha o turno desejado para a troca.")
+            emp_regime = crew.get("work_regime", "5x2")
+            if shift_regimes[desired] != emp_regime:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Troca não permitida entre regimes diferentes: seu contrato é {emp_regime} e o turno '{desired}' é {shift_regimes[desired]}.",
+                )
         dup = conn.execute(
             "SELECT id FROM crew_requests WHERE station_id = ? AND employee_ext_id = ? AND type = ? AND start_date = ? AND end_date = ? AND status = 'pending'",
             (crew["station_id"], crew["employee_id"], payload.type, payload.start.isoformat(), end.isoformat()),
@@ -3200,11 +3294,19 @@ def export_schedule_payroll_csv(
         "conforme_clt",
         "status_escala",
         "hash_laudo_sha256",
+        "regime_jornada",
+        "feriados_12x36_compensados",
+        "horas_prorrogacao_pos_05h",
+        "horas_fictas_noturnas",
+        "intrajornada_indenizada_h",
     ])
     for emp in payload["payroll_audit_summary"]:
         conforme = emp.get("conforme_clt")
         if conforme is None:
             conforme = (payload["consistency"]["error_count"] == 0)
+        hol_100 = emp.get("holidays_worked_100")
+        if hol_100 is None:
+            hol_100 = emp.get("holidays_worked", 0)
         writer.writerow([
             station_name,
             comp_label,
@@ -3220,13 +3322,18 @@ def export_schedule_payroll_csv(
             emp.get("medical_leave_days", 0),
             emp.get("requested_off_days", 0),
             emp.get("sundays_worked", 0),
-            emp.get("holidays_worked", 0),
+            hol_100,
             f"{float(emp.get('night_hours', 0.0)):.2f}",
             f"{float(emp.get('max_weekly_hours', 0.0)):.2f}",
             emp.get("shift_switches", 0),
             "SIM" if conforme else "NAO",
             "PUBLICADA" if sched_status == "published" else "RASCUNHO",
             legal_hash,
+            emp.get("work_regime", "5x2"),
+            emp.get("holidays_worked_compensated", 0),
+            f"{float(emp.get('night_prorogation_hours', 0.0)):.2f}",
+            f"{float(emp.get('night_ficta_extra_hours', 0.0)):.2f}",
+            f"{float(emp.get('indemnified_break_hours', 0.0)):.2f}",
         ])
 
     csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
@@ -3261,6 +3368,7 @@ def export_schedule_rep_csv(
 
     buf = io.StringIO()
     writer = csv.writer(buf, delimiter=";")
+    pay_hol_100_12x36 = bool(payload["schedule"].get("pay_holidays_100_in_12x36_cct", False))
     writer.writerow([
         "data",
         "dia_semana",
@@ -3276,11 +3384,15 @@ def export_schedule_rep_csv(
         "eh_feriado",
         "feriado_nome",
         "status_escala",
+        "regime_jornada",
+        "intrajornada_modo",
+        "feriado_compensado_12x36",
     ])
     for day in payload["daily_assignments"]:
         assigns = day.get("assignments", {})
         for emp in payload["payroll_audit_summary"]:
             val = assigns.get(emp["id"], "FOLGA")
+            emp_regime = emp.get("work_regime", "5x2")
             if val == "FOLGA":
                 day_type = "DSR_FOLGA"
                 shift_info = None
@@ -3290,6 +3402,12 @@ def export_schedule_rep_csv(
             else:
                 day_type = "TRABALHO"
                 shift_info = shift_by_name.get(val)
+            is_comp_hol_12 = (
+                day_type == "TRABALHO"
+                and bool(day.get("is_holiday"))
+                and emp_regime == "12x36"
+                and not pay_hol_100_12x36
+            )
             writer.writerow([
                 day["date"],
                 day.get("weekday", ""),
@@ -3305,6 +3423,9 @@ def export_schedule_rep_csv(
                 "SIM" if day.get("is_holiday") else "NAO",
                 day.get("holiday_name", ""),
                 sched_status,
+                emp_regime,
+                shift_info.get("intrajornada_mode", "granted") if shift_info else "",
+                "SIM" if is_comp_hol_12 else "NAO",
             ])
 
     csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")

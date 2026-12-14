@@ -488,7 +488,9 @@ def init_db():
                 start_hhmm TEXT NOT NULL,
                 end_hhmm TEXT NOT NULL,
                 break_minutes INTEGER NOT NULL DEFAULT 60,
-                min_staff INTEGER NOT NULL DEFAULT 2
+                min_staff INTEGER NOT NULL DEFAULT 2,
+                regime TEXT NOT NULL DEFAULT '5x2',
+                intrajornada_mode TEXT NOT NULL DEFAULT 'granted'
             );
 
             CREATE TABLE IF NOT EXISTS employees (
@@ -502,7 +504,9 @@ def init_db():
                 prev_consecutive_days INTEGER NOT NULL DEFAULT 0,
                 absences_json TEXT NOT NULL DEFAULT '[]',
                 registration_code TEXT NOT NULL DEFAULT '',
-                cpf TEXT NOT NULL DEFAULT ''
+                cpf TEXT NOT NULL DEFAULT '',
+                work_regime TEXT NOT NULL DEFAULT '5x2',
+                prev_last_shift_end_offset_min INTEGER
             );
 
             CREATE TABLE IF NOT EXISTS schedules (
@@ -633,6 +637,12 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_org ON users(organization_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
 
+        shift_cols = get_table_columns(conn, "shifts")
+        if "regime" not in shift_cols:
+            conn.execute("ALTER TABLE shifts ADD COLUMN regime TEXT NOT NULL DEFAULT '5x2'")
+        if "intrajornada_mode" not in shift_cols:
+            conn.execute("ALTER TABLE shifts ADD COLUMN intrajornada_mode TEXT NOT NULL DEFAULT 'granted'")
+
         emp_cols = get_table_columns(conn, "employees")
         if "absences_json" not in emp_cols:
             conn.execute("ALTER TABLE employees ADD COLUMN absences_json TEXT NOT NULL DEFAULT '[]'")
@@ -640,6 +650,10 @@ def init_db():
             conn.execute("ALTER TABLE employees ADD COLUMN registration_code TEXT NOT NULL DEFAULT ''")
         if "cpf" not in emp_cols:
             conn.execute("ALTER TABLE employees ADD COLUMN cpf TEXT NOT NULL DEFAULT ''")
+        if "work_regime" not in emp_cols:
+            conn.execute("ALTER TABLE employees ADD COLUMN work_regime TEXT NOT NULL DEFAULT '5x2'")
+        if "prev_last_shift_end_offset_min" not in emp_cols:
+            conn.execute("ALTER TABLE employees ADD COLUMN prev_last_shift_end_offset_min INTEGER")
 
         sched_cols = get_table_columns(conn, "schedules")
         if "status" not in sched_cols:

@@ -183,18 +183,31 @@ function parseHHMM(hhmm) {
 }
 
 function computeShiftPreview(s) {
+  const regime = s.regime || "5x2";
+  const intraMode = regime === "12x36" ? s.intrajornada_mode || "granted" : "granted";
   const start = parseHHMM(s.start_hhmm);
   const end = parseHHMM(s.end_hhmm);
   const brk = Number(s.break_minutes) || 0;
   if (start === null || end === null || end <= start || brk < 0 || brk >= end - start) {
-    return { valid: false, label: "Horário ou intervalo inválido" };
+    return { valid: false, regime, label: "Horário ou intervalo inválido" };
   }
+  const spanMin = end - start;
+  const effectiveBrk = regime === "12x36" && intraMode === "indemnified" ? 0 : brk;
+  const indemnifiedMin = regime === "12x36" && intraMode === "indemnified" ? (brk > 0 ? brk : 60) : 0;
   const mid = Math.floor((start + end) / 2);
-  const bStart = mid - Math.floor(brk / 2);
-  const bEnd = bStart + brk;
+  const bStart = mid - Math.floor(effectiveBrk / 2);
+  const bEnd = bStart + effectiveBrk;
   let rawMin = 0;
   let nightMin = 0;
+  let nightProrogMin = 0;
   let units = 0;
+  let hasNightCore = false;
+  for (let m = start; m < end; m++) {
+    if (m >= bStart && m < bEnd) continue;
+    const md = m % 1440;
+    if (md >= 1320 || md < 300) hasNightCore = true;
+  }
+  const applyProrog = hasNightCore && start < 1740 && end > 1740;
   for (let m = start; m < end; m++) {
     if (m >= bStart && m < bEnd) continue;
     rawMin += 1;
@@ -202,21 +215,63 @@ function computeShiftPreview(s) {
     if (md >= 1320 || md < 300) {
       nightMin += 1;
       units += 8;
+    } else if (applyProrog && m >= 1740) {
+      nightProrogMin += 1;
+      units += 8;
     } else {
       units += 7;
     }
   }
   const compMin = units / 7.0;
   const fmtH = (mins) => `${Math.floor(mins / 60)}h${String(Math.round(mins % 60)).padStart(2, "0")}`;
-  const warnBreak = rawMin > 360 && brk < 60;
+  const warnBreak = regime === "5x2" && rawMin > 360 && brk < 60;
+  const exceeds12h = regime === "12x36" && spanMin > 720;
+  if (regime === "12x36") {
+    const parts = [`12x36 • ${fmtH(spanMin)} relógio`];
+    if (intraMode === "indemnified") parts.push(`+${fmtH(indemnifiedMin)} indeniz. 50%`);
+    else parts.push(`${fmtH(rawMin)} trab.`);
+    if (nightMin > 0) parts.push(`${fmtH(nightMin)} not.`);
+    if (nightProrogMin > 0) parts.push(`+${fmtH(nightProrogMin)} pós-05h`);
+    return {
+      valid: !exceeds12h,
+      regime,
+      spanMin,
+      rawMin,
+      nightMin,
+      nightProrogMin,
+      indemnifiedMin,
+      compMin,
+      warnBreak: false,
+      exceeds12h,
+      label: exceeds12h ? `${fmtH(spanMin)} excede teto 12h (Art. 59-A CLT)` : parts.join(" • "),
+    };
+  }
   return {
     valid: true,
+    regime,
+    spanMin,
     rawMin,
     nightMin,
+    nightProrogMin: 0,
+    indemnifiedMin: 0,
     compMin,
     warnBreak,
+    exceeds12h: false,
     label: `${fmtH(rawMin)} trab.${nightMin > 0 ? ` • ${fmtH(nightMin)} noturna -> ${fmtH(compMin)} comp.` : ""}`,
   };
+}
+
+function has12x36InConfig() {
+  return (
+    shifts.some((s) => (s.regime || "5x2") === "12x36") ||
+    employees.some((e) => (e.work_regime || "5x2") === "12x36")
+  );
+}
+
+function syncWizard12x36Section() {
+  const sec = document.getElementById("wizard12x36Section");
+  if (!sec) return;
+  sec.classList.toggle("hidden", !has12x36InConfig());
 }
 
 /* ===================== FERIADOS NACIONAIS ===================== */
@@ -854,8 +909,17 @@ async function trocarPosto() {
   }
   const data = await res.json();
 
-  shifts = data.shifts || [];
-  employees = (data.employees || []).map((e) => ({ ...e, absences: e.absences || [] }));
+  shifts = (data.shifts || []).map((s) => ({
+    ...s,
+    regime: s.regime || "5x2",
+    intrajornada_mode: s.intrajornada_mode || "granted",
+  }));
+  employees = (data.employees || []).map((e) => ({
+    ...e,
+    work_regime: e.work_regime || "5x2",
+    prev_last_shift_end_offset_min: e.prev_last_shift_end_offset_min ?? null,
+    absences: e.absences || [],
+  }));
   stationHistory = data.history || [];
   latestScheduleRoster = data.latest_schedule_roster || null;
   teamDirty = false;
@@ -1280,20 +1344,28 @@ function goWizardStep(step) {
     renderCalendar();
     renderWizardAbsences();
   }
+  if (step === 4) {
+    syncWizard12x36Section();
+    syncRuleCardStyles();
+  }
   if (step === 5) {
+    syncWizard12x36Section();
     renderWizardReview();
   }
 }
 
 function computeTeamCapacityAnalysis() {
   const shiftStats = shifts.map((s) => {
+    const regime = s.regime || "5x2";
     const minStaff = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
-    const fixedEmps = employees.filter((e) => e.fixed_shift === s.name);
+    const fixedEmps = employees.filter((e) => e.fixed_shift === s.name && (e.work_regime || "5x2") === regime);
     const fixedCount = fixedEmps.length;
     const fixedWomen = fixedEmps.filter((e) => e.gender === "F").length;
-    const recommendedForShift = Math.ceil((minStaff * 7) / 5);
+    const recommendedForShift = regime === "12x36" ? minStaff * 2 : Math.ceil((minStaff * 7) / 5);
     return {
       name: s.name,
+      regime,
+      intrajornadaMode: s.intrajornada_mode || "granted",
       minStaff,
       fixedCount,
       fixedWomen,
@@ -1303,21 +1375,47 @@ function computeTeamCapacityAnalysis() {
     };
   });
 
-  const totalDailyStaff = shiftStats.reduce((acc, s) => acc + s.minStaff, 0);
-  const recommendedPooledTotal = shifts.length ? Math.max(1, Math.ceil((totalDailyStaff * 7) / 5)) : 0;
-  const recommendedFixedTotal = shifts.length
-    ? shiftStats.reduce((acc, s) => acc + s.recommendedForShift, 0)
-    : 0;
-  const variableCount = employees.filter((e) => !e.fixed_shift).length;
+  const stats5 = shiftStats.filter((s) => s.regime === "5x2");
+  const stats12 = shiftStats.filter((s) => s.regime === "12x36");
+  const emps5 = employees.filter((e) => (e.work_regime || "5x2") === "5x2");
+  const emps12 = employees.filter((e) => (e.work_regime || "5x2") === "12x36");
+  const var5 = emps5.filter((e) => !e.fixed_shift).length;
+  const var12 = emps12.filter((e) => !e.fixed_shift).length;
+
+  const daily5 = stats5.reduce((acc, s) => acc + s.minStaff, 0);
+  const daily12 = stats12.reduce((acc, s) => acc + s.minStaff, 0);
+  const totalDailyStaff = daily5 + daily12;
+
+  const rec5Pooled = stats5.length ? Math.max(1, Math.ceil((daily5 * 7) / 5)) : 0;
+  const rec5Fixed = stats5.reduce((acc, s) => acc + s.recommendedForShift, 0);
+  const rec5Total = var5 > 0 ? rec5Pooled : rec5Fixed;
+
+  const rec12Total = stats12.reduce((acc, s) => acc + s.recommendedForShift, 0);
+
+  const recommendedPooledTotal = rec5Pooled + rec12Total;
+  const recommendedFixedTotal = rec5Fixed + rec12Total;
+  const variableCount = var5 + var12;
   const fixedTotalCount = employees.length - variableCount;
-  const recommendedTotal = variableCount > 0 ? recommendedPooledTotal : recommendedFixedTotal;
-  const shortfallTotal = Math.max(0, recommendedTotal - employees.length);
+  const recommendedTotal = rec5Total + rec12Total;
+  const shortfall5 = Math.max(0, rec5Total - emps5.length);
+  const shortfall12 = Math.max(0, rec12Total - emps12.length);
+  const shortfallTotal = shortfall5 + shortfall12;
   const highMinStaffShifts = shiftStats.filter((s) => s.isHighMinStaff);
   const isHighDemandAnomaly =
     highMinStaffShifts.length > 0 || totalDailyStaff > 12 || shifts.length > 4;
 
   return {
     shiftStats,
+    stats5,
+    stats12,
+    emps5Count: emps5.length,
+    emps12Count: emps12.length,
+    var5,
+    var12,
+    rec5Total,
+    rec12Total,
+    shortfall5,
+    shortfall12,
     totalDailyStaff,
     recommendedPooledTotal,
     recommendedFixedTotal,
@@ -1336,18 +1434,30 @@ function validateTeamSetup(checkRules = false) {
   if (!shifts.length) {
     errors.push("Cadastre ao menos 1 turno de trabalho.");
   }
+  const max12Input = Number(document.getElementById("max12x36ShiftMinutes")?.value || 720);
+  const max12Min = Math.min(720, Math.max(600, Number.isFinite(max12Input) ? max12Input : 720));
   const seenShiftNames = new Set();
+  const shiftMap = new Map();
   for (const s of shifts) {
     const nm = String(s.name || "").trim();
+    const regime = s.regime || "5x2";
     if (!nm) {
       errors.push("Todos os turnos precisam ter um nome preenchido.");
     } else if (seenShiftNames.has(nm)) {
       errors.push(`Existem turnos duplicados com o nome "${nm}". Use nomes únicos.`);
     } else {
       seenShiftNames.add(nm);
+      shiftMap.set(nm, s);
     }
-    if (!computeShiftPreview(s).valid) {
-      errors.push(`Turno "${nm || "(sem nome)"}" está com horário ou intervalo inválido.`);
+    const prev = computeShiftPreview(s);
+    if (!prev.valid) {
+      if (prev.exceeds12h) {
+        errors.push(`Turno 12x36 "${nm || "(sem nome)"}" excede 12h00 de relógio (Art. 59-A CLT).`);
+      } else {
+        errors.push(`Turno "${nm || "(sem nome)"}" está com horário ou intervalo inválido.`);
+      }
+    } else if (regime === "12x36" && prev.spanMin > max12Min) {
+      errors.push(`Turno 12x36 "${nm || "(sem nome)"}" tem ${(prev.spanMin / 60).toFixed(2)}h, acima do limite configurado (${(max12Min / 60).toFixed(2)}h).`);
     }
     if ((+s.min_staff || 0) < 1) {
       errors.push(`Turno "${nm || "(sem nome)"}" deve exigir no mínimo 1 frentista por dia.`);
@@ -1366,54 +1476,85 @@ function validateTeamSetup(checkRules = false) {
 
   if (seenShiftNames.size > 0) {
     for (const emp of employees) {
-      if (emp.fixed_shift && !seenShiftNames.has(emp.fixed_shift)) {
-        errors.push(`Frentista "${emp.name}" está em turno fixo inexistente ("${emp.fixed_shift}").`);
+      const empReg = emp.work_regime || "5x2";
+      if (emp.fixed_shift) {
+        if (!seenShiftNames.has(emp.fixed_shift)) {
+          errors.push(`Frentista "${emp.name}" está em turno fixo inexistente ("${emp.fixed_shift}").`);
+        } else {
+          const sh = shiftMap.get(emp.fixed_shift);
+          if (sh && (sh.regime || "5x2") !== empReg) {
+            errors.push(`Frentista "${emp.name}" (${empReg}) não pode ter turno fixo "${emp.fixed_shift}" (${sh.regime || "5x2"}). Ajuste o regime ou o turno.`);
+          }
+        }
       }
     }
   }
 
   const cap = computeTeamCapacityAnalysis();
   if (shifts.length && employees.length) {
-    if (cap.shortfallTotal > 0) {
+    if (cap.shortfall5 > 0) {
       warnings.push(
-        `Equipe insuficiente para a escala 5x2: você tem ${employees.length} frentista(s) cadastrado(s), mas são necessários pelo menos ${cap.recommendedTotal} para cobrir ${cap.totalDailyStaff} frentistas trabalhando por dia (faltam ${cap.shortfallTotal}).`
+        `Pool 5x2 insuficiente: você tem ${cap.emps5Count} frentista(s) em 5x2, mas precisa de pelo menos ${cap.rec5Total} para cobrir os turnos 5x2 (faltam ${cap.shortfall5}).`
+      );
+    }
+    if (cap.shortfall12 > 0) {
+      warnings.push(
+        `Pool 12x36 insuficiente: você tem ${cap.emps12Count} frentista(s) em 12x36, mas precisa de pelo menos ${cap.rec12Total} (2× frentistas/dia por plantão 12x36 — faltam ${cap.shortfall12}).`
       );
     }
 
     for (const st of cap.shiftStats) {
-      const availableForShift = st.fixedCount + cap.variableCount;
-      if (availableForShift < st.minStaff) {
-        warnings.push(
-          `Turno "${st.name}": exige ${st.minStaff} frentista(s) por dia, mas só dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${cap.variableCount} em turno variável).`
-        );
-      } else if (availableForShift < st.recommendedForShift) {
-        warnings.push(
-          `Turno "${st.name}": precisa de ${st.minStaff} frentista(s)/dia (mínimo recomendado: ${st.recommendedForShift} cadastrados para cobrir folgas 5x2), mas hoje dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${cap.variableCount} variável(is)).`
-        );
-      } else if (st.minStaff >= 2 && cap.variableCount === 0 && st.fixedCount === st.recommendedForShift && st.fixedWomen > 0) {
-        const sunCapacity = (st.fixedCount - st.fixedWomen) * (2 / 3) + st.fixedWomen * 0.5;
-        if (sunCapacity < st.minStaff - 0.01) {
+      const poolVar = st.regime === "12x36" ? cap.var12 : cap.var5;
+      const availableForShift = st.fixedCount + poolVar;
+      if (st.regime === "12x36") {
+        if (availableForShift < st.recommendedForShift) {
           warnings.push(
-            `Turno "${st.name}" (rodízio de domingos): com ${st.fixedCount} fixos incluindo ${st.fixedWomen} mulher(es) (regra 1x1 nos domingos), pode faltar cobertura em algum domingo. Considere +1 frentista ou colocar alguém em turno variável.`
+            `Turno 12x36 "${st.name}": exige ${st.minStaff} frentista(s)/dia (mínimo absoluto: ${st.recommendedForShift} frentistas em 12x36 para alternar 12h/36h), mas dispõe de ${availableForShift}.`
           );
+        } else if (availableForShift === st.recommendedForShift) {
+          warnings.push(
+            `Turno 12x36 "${st.name}": sem folguista reserva (${availableForShift} para ${st.minStaff}/dia). Qualquer falta, atestado ou férias exigirá cobertura externa.`
+          );
+        }
+        if (st.intrajornadaMode === "granted" && (+(shiftMap.get(st.name)?.break_minutes) || 0) > 0 && st.minStaff === 1) {
+          warnings.push(
+            `Turno 12x36 "${st.name}" tem 1 frentista/dia com intervalo concedido — garanta rendição externa ou altere o intervalo para "Indenizado (+50%)".`
+          );
+        }
+      } else {
+        if (availableForShift < st.minStaff) {
+          warnings.push(
+            `Turno "${st.name}": exige ${st.minStaff} frentista(s) por dia, mas só dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} em turno variável 5x2).`
+          );
+        } else if (availableForShift < st.recommendedForShift) {
+          warnings.push(
+            `Turno "${st.name}": precisa de ${st.minStaff} frentista(s)/dia (mínimo recomendado: ${st.recommendedForShift} cadastrados para cobrir folgas 5x2), mas hoje dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} variável(is)).`
+          );
+        } else if (st.minStaff >= 2 && poolVar === 0 && st.fixedCount === st.recommendedForShift && st.fixedWomen > 0) {
+          const sunCapacity = (st.fixedCount - st.fixedWomen) * (2 / 3) + st.fixedWomen * 0.5;
+          if (sunCapacity < st.minStaff - 0.01) {
+            warnings.push(
+              `Turno "${st.name}" (rodízio de domingos): com ${st.fixedCount} fixos incluindo ${st.fixedWomen} mulher(es) (regra 1x1 nos domingos), pode faltar cobertura em algum domingo. Considere +1 frentista ou colocar alguém em turno variável.`
+            );
+          }
         }
       }
     }
 
-    const hasNightLongShift = cap.shiftStats.some((st) => st.preview.valid && st.preview.nightMin > 0 && st.preview.compMin > 360.01);
+    const hasNightLongShift5 = cap.stats5.some((st) => st.preview.valid && st.preview.nightMin > 0 && st.preview.compMin > 360.01);
     const allow8hRev = checkRules ? document.getElementById("allow8hRevezamento")?.checked : false;
-    if (cap.variableCount > 0 && shifts.length >= 2 && hasNightLongShift && !allow8hRev) {
+    if (cap.var5 > 0 && cap.stats5.length >= 2 && hasNightLongShift5 && !allow8hRev) {
       warnings.push(
-        `Turno variável com horário noturno: sem autorização em CCT (OJ 360 TST na Etapa 4), os ${cap.variableCount} frentista(s) em turno variável não poderão ser alocados em turnos noturnos acima de 6h.`
+        `Turno variável 5x2 com horário noturno: sem autorização em CCT (OJ 360 TST na Etapa 4), os ${cap.var5} frentista(s) variáveis 5x2 não poderão ser alocados em turnos noturnos acima de 6h.`
       );
     }
 
     if (checkRules) {
       const allow30 = document.getElementById("allow30Break")?.checked;
-      for (const st of cap.shiftStats) {
+      for (const st of cap.stats5) {
         if (st.preview.valid && st.preview.warnBreak && !allow30) {
           warnings.push(
-            `Turno "${st.name}" tem mais de 6h com intervalo menor que 60 min — ative "Permitir intervalo de 30 min (CCT / ACT)" na Etapa 4 ou aumente o intervalo.`
+            `Turno 5x2 "${st.name}" tem mais de 6h com intervalo menor que 60 min — ative "Permitir intervalo de 30 min (CCT / ACT)" na Etapa 4 ou aumente o intervalo.`
           );
         }
       }
@@ -1434,8 +1575,14 @@ function buildTeamStatusBannerHtml() {
   const demandLine = cap.shiftStats.length
     ? `Demanda diária configurada nos turnos: ${shiftSummaryParts.join(" + ")} = <strong>${cap.totalDailyStaff} frentista${cap.totalDailyStaff === 1 ? "" : "s"} trabalhando por dia</strong>.`
     : "Nenhum turno cadastrado.";
+  const regimeSummaryLabel =
+    cap.stats12.length && cap.stats5.length
+      ? "Nos regimes configurados (5x2 + 12x36)"
+      : cap.stats12.length
+        ? "Na escala 12x36 (2× frentistas/dia por plantão)"
+        : "Na escala 5x2 (2 folgas/semana por pessoa)";
   const targetLine = cap.recommendedTotal
-    ? `Na escala 5x2 (2 folgas/semana por pessoa), o mínimo para cobrir estes turnos${cap.variableCount === 0 ? " fixos" : ""} é <strong>${cap.recommendedTotal} frentistas cadastrados</strong>${cap.variableCount === 0 && cap.shiftStats.length > 1 ? ` (${perShiftFixedParts.join(" + ")})` : ""}.`
+    ? `${regimeSummaryLabel}, o mínimo para cobrir estes turnos${cap.variableCount === 0 ? " fixos" : ""} é <strong>${cap.recommendedTotal} frentistas cadastrados</strong>${cap.variableCount === 0 && cap.shiftStats.length > 1 ? ` (${perShiftFixedParts.join(" + ")})` : ""}.`
     : "";
 
   if (cap.isHighDemandAnomaly) {
@@ -1586,6 +1733,8 @@ function syncRuleCardStyles() {
     ["compensateHolidays", "card-compensateHolidays"],
     ["allow30Break", "card-allow30Break"],
     ["allow8hRevezamento", "card-allow8hRevezamento"],
+    ["payHolidays100In12x36Cct", "card-payHolidays100In12x36Cct"],
+    ["applyReducedHourOnProrogation", "card-applyReducedHourOnProrogation"],
   ];
   for (const [inputId, cardId] of map) {
     const inp = document.getElementById(inputId);
@@ -1662,8 +1811,13 @@ async function aplicarViradaAutomatica(showFeedback = false) {
     if (c) {
       emp.prev_sundays_streak = c.prev_sundays_streak;
       emp.prev_consecutive_days = c.prev_consecutive_days;
+      emp.prev_last_shift_end_offset_min = c.prev_last_shift_end_offset_min ?? null;
       updated++;
-      if (c.prev_sundays_streak > 0 || c.prev_consecutive_days >= 4) {
+      if (
+        c.prev_sundays_streak > 0 ||
+        c.prev_consecutive_days >= 4 ||
+        ((emp.work_regime || "5x2") === "12x36" && c.prev_worked_last_day)
+      ) {
         highlighted.push({ emp, ...c });
       }
     }
@@ -1680,13 +1834,13 @@ async function aplicarViradaAutomatica(showFeedback = false) {
     ? `<div class="col-span-full text-[11px] text-slate-500 pt-1">Nenhum frentista em alerta de domingo consecutivo ou sequência longa na virada.</div>`
     : highlighted
         .map(
-          ({ emp, prev_sundays_streak, prev_consecutive_days }) => `
+          ({ emp, prev_sundays_streak, prev_consecutive_days, prev_worked_last_day, prev_last_shift_name }) => `
           <div class="bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-[11px]">
-            <div class="font-bold text-slate-800">${esc(emp.name)} <span class="font-normal text-slate-400">(${emp.gender})</span></div>
+            <div class="font-bold text-slate-800">${esc(emp.name)} <span class="font-normal text-slate-400">(${emp.gender}${emp.work_regime === "12x36" ? " • 12x36" : ""})</span></div>
             <div class="text-slate-600 mt-0.5">
-              ${prev_sundays_streak > 0 ? `<span class="text-amber-700 font-semibold">${prev_sundays_streak} dom. seg.</span>` : ""}
-              ${prev_sundays_streak > 0 && prev_consecutive_days > 0 ? " • " : ""}
-              ${prev_consecutive_days > 0 ? `<span>${prev_consecutive_days} dias seguidos</span>` : ""}
+              ${emp.work_regime === "12x36" && prev_worked_last_day ? `<span class="text-indigo-700 font-semibold">Trabalhou último dia (${esc(prev_last_shift_name || "12x36")}) → folga dia 1</span>` : ""}
+              ${prev_sundays_streak > 0 ? `${emp.work_regime === "12x36" && prev_worked_last_day ? " • " : ""}<span class="text-amber-700 font-semibold">${prev_sundays_streak} dom. seg.</span>` : ""}
+              ${emp.work_regime !== "12x36" && prev_consecutive_days > 0 ? `${prev_sundays_streak > 0 ? " • " : ""}<span>${prev_consecutive_days} dias seguidos</span>` : ""}
             </div>
           </div>
         `
@@ -1952,6 +2106,16 @@ function renderWizardReview() {
   const women = employees.filter((e) => e.gender === "F").length;
   const fixedCnt = employees.filter((e) => !!e.fixed_shift).length;
   const varCnt = employees.length - fixedCnt;
+  const cnt12 = employees.filter((e) => (e.work_regime || "5x2") === "12x36").length;
+  const cnt5 = employees.length - cnt12;
+  const has12 = has12x36InConfig();
+  const basisMap = {
+    acordo_individual: "Acordo Individual Escrito",
+    cct: "CCT (Sindicato)",
+    act: "ACT",
+  };
+  const basisSel = document.getElementById("regime12x36LegalBasis")?.value || "acordo_individual";
+  const payHol12 = document.getElementById("payHolidays100In12x36Cct")?.checked;
 
   document.getElementById("wizReviewSummary").innerHTML = `
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
@@ -1960,7 +2124,7 @@ function renderWizardReview() {
         <button type="button" onclick="goWizardStep(1)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
       </div>
       <div class="font-display text-base font-bold text-slate-900">${formatBR(startIso)} a ${formatBR(endIso)}</div>
-      <div class="text-xs text-slate-600">${numDays} dias • Teto EC 141: <strong>${cap}h/sem</strong></div>
+      <div class="text-xs text-slate-600">${numDays} dias • Teto 5x2 EC 141: <strong>${cap}h/sem</strong>${has12 ? ` • <strong>12x36 Art. 59-A</strong>` : ""}</div>
       <div class="text-xs ${lastCarryoverData?.found ? "text-emerald-700 font-semibold" : "text-slate-500"}">
         ${lastCarryoverData?.found ? `Virada automática aplicada (${formatBR(lastCarryoverData.source_end_date)})` : "Sem virada automática anterior"}
       </div>
@@ -1971,7 +2135,7 @@ function renderWizardReview() {
         <button type="button" onclick="goWizardStep(2)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
       </div>
       <div class="font-display text-base font-bold text-slate-900">${shifts.length} turno(s) • ${employees.length} frentistas</div>
-      <div class="text-xs text-slate-600">${men}H (2x1) • ${women}M (1x1)</div>
+      <div class="text-xs text-slate-600">${men}H • ${women}M (1x1) • Regimes: <strong>${cnt5} em 5x2</strong>${cnt12 > 0 ? ` • <strong class="text-indigo-700">${cnt12} em 12x36</strong>` : ""}</div>
       <div class="text-xs text-slate-600">Turnos: <strong>${fixedCnt} fixo(s)</strong> • <strong>${varCnt} variável(is)</strong></div>
     </div>
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
@@ -1980,8 +2144,12 @@ function renderWizardReview() {
         <button type="button" onclick="goWizardStep(3)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
       </div>
       <div class="font-display text-base font-bold text-slate-900">${holInPeriod} feriado(s) • ${absItems.length} ausência(s)</div>
-      <div class="text-xs text-slate-600">Almoço &ge; 3: <strong>${document.getElementById("preferLunchBackup").checked ? "Priorizado" : "Desligado"}</strong></div>
-      <div class="text-xs text-slate-600">Feriado: <strong>${document.getElementById("compensateHolidays").checked ? "Folga compensatória" : "Apurar p/ dobro"}</strong></div>
+      ${
+        has12
+          ? `<div class="text-xs text-indigo-900">12x36: <strong>${esc(basisMap[basisSel] || basisSel)}</strong> • Feriados: <strong>${payHol12 ? "Dobra 100% (CCT)" : "Compensados (Art. 59-A)"}</strong></div>`
+          : `<div class="text-xs text-slate-600">Almoço &ge; 3: <strong>${document.getElementById("preferLunchBackup").checked ? "Priorizado" : "Desligado"}</strong></div>`
+      }
+      <div class="text-xs text-slate-600">Feriado 5x2: <strong>${document.getElementById("compensateHolidays").checked ? "Folga compensatória" : "Apurar p/ dobro"}</strong></div>
     </div>
   `;
 
@@ -2034,6 +2202,10 @@ async function gerarEscala() {
         allow_8h_revezamento_cct: document.getElementById("allow8hRevezamento").checked,
         compensate_holidays_in_scale: document.getElementById("compensateHolidays").checked,
         prefer_lunch_backup: document.getElementById("preferLunchBackup").checked,
+        regime_12x36_legal_basis: document.getElementById("regime12x36LegalBasis")?.value || "acordo_individual",
+        max_12x36_shift_minutes: Math.min(720, Math.max(600, Number(document.getElementById("max12x36ShiftMinutes")?.value || 720))),
+        pay_holidays_100_in_12x36_cct: !!document.getElementById("payHolidays100In12x36Cct")?.checked,
+        apply_reduced_hour_on_prorogation: document.getElementById("applyReducedHourOnProrogation")?.checked !== false,
         save_to_history: true,
       }),
     });
@@ -2138,13 +2310,24 @@ function getActiveDisplayResult() {
   return manualEditMode && manualPreviewResult ? manualPreviewResult : lastResult;
 }
 
-function getShiftOptionsForManualEdit(data) {
+function getShiftOptionsForManualEdit(data, empRegime = null) {
   const names = [];
+  const snapRegime = new Map();
+  for (const s of data?.shifts_snapshot || []) {
+    if (s.name) snapRegime.set(s.name, s.regime || "5x2");
+  }
   for (const s of shifts) {
-    if (s.name && !names.includes(s.name)) names.push(s.name);
+    if (s.name) snapRegime.set(s.name, s.regime || "5x2");
+  }
+  for (const s of shifts) {
+    if (!s.name || names.includes(s.name)) continue;
+    if (empRegime && (s.regime || "5x2") !== empRegime) continue;
+    names.push(s.name);
   }
   for (const k of Object.keys(data?.days?.[0]?.shift_counts || {})) {
-    if (k && !names.includes(k)) names.push(k);
+    if (!k || names.includes(k)) continue;
+    if (empRegime && (snapRegime.get(k) || "5x2") !== empRegime) continue;
+    names.push(k);
   }
   return [...names, "FOLGA", "FÉRIAS", "ATESTADO", "FOLGA SOLIC."];
 }
@@ -2375,7 +2558,8 @@ function openCellEditPopover(ev, dayIdx, empId) {
       ? manualDraftDays[dayIdx].assignments[empId] || "FOLGA"
       : day.assignments[empId] || "FOLGA";
   const shiftCols = Object.keys(data.days[0]?.shift_counts || {});
-  const allOptions = getShiftOptionsForManualEdit(data);
+  const empRegime = emp.work_regime || "5x2";
+  const allOptions = getShiftOptionsForManualEdit(data, empRegime);
   const options = allOptions.includes(currentVal) ? allOptions : [currentVal, ...allOptions];
 
   const pop = document.getElementById("cellEditPopover");
@@ -2828,7 +3012,7 @@ function renderScheduleMatrix() {
     ${empCols
       .map(
         (e) =>
-          `<th class="p-2.5 whitespace-nowrap font-bold ${e.active === false ? "text-red-700 bg-red-50" : ""}">${esc(e.name)}${e.active === false ? ` <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-200 text-red-900">Excluído</span>` : ""}</th>`
+          `<th class="p-2.5 whitespace-nowrap font-bold ${e.active === false ? "text-red-700 bg-red-50" : ""}">${esc(e.name)}${(e.work_regime || "5x2") === "12x36" ? ` <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">12x36</span>` : ""}${e.active === false ? ` <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-200 text-red-900">Excluído</span>` : ""}</th>`
       )
       .join("")}
     ${shiftCols.map((s) => `<th class="p-2.5 whitespace-nowrap text-center no-print font-bold">Qtd ${esc(s)}</th>`).join("")}
@@ -2989,7 +3173,7 @@ function renderAuditTable(data) {
   renderIntegrationReadinessBanner(data);
 
   let sumHtml = `<thead><tr class="bg-slate-100 text-left border-b border-slate-200 text-slate-700">
-    <th class="p-2.5 font-bold">Frentista / ID (LGPD)</th><th class="p-2.5 font-bold">Gên.</th><th class="p-2.5 font-bold">Modo</th>
+    <th class="p-2.5 font-bold">Frentista / ID (LGPD)</th><th class="p-2.5 font-bold">Gên.</th><th class="p-2.5 font-bold">Regime / Modo</th>
     <th class="p-2.5 font-bold">Trab.</th><th class="p-2.5 font-bold">Folgas</th><th class="p-2.5 font-bold" title="Férias / Atestado / Folga Solicitada">Ausências</th><th class="p-2.5 font-bold">Dom.</th>
     <th class="p-2.5 font-bold">Máx Seg.</th><th class="p-2.5 font-bold">Máx h/sem</th><th class="p-2.5 font-bold">Noturnas</th>
     <th class="p-2.5 font-bold">Trocas</th><th class="p-2.5 font-bold">Feriados</th>
@@ -3006,20 +3190,37 @@ function renderAuditTable(data) {
     if ((s.medical_leave_days || 0) > 0) absParts.push(`${s.medical_leave_days} At.`);
     if ((s.requested_off_days || 0) > 0) absParts.push(`${s.requested_off_days} Solic.`);
     const absText = absParts.length ? absParts.join(" • ") : String(s.absence_days ?? 0);
+    const is12 = (s.work_regime || "5x2") === "12x36";
+    const regBadge = is12
+      ? `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 mr-1">12x36</span>`
+      : `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-700 mr-1">5x2</span>`;
+    const nightExtras = [];
+    if ((s.night_prorogation_hours || 0) > 0) nightExtras.push(`+${s.night_prorogation_hours}h pós-05h`);
+    if ((s.night_ficta_extra_hours || 0) > 0) nightExtras.push(`+${s.night_ficta_extra_hours}h ficta`);
+    if ((s.indemnified_break_hours || 0) > 0) nightExtras.push(`${s.indemnified_break_hours}h ind.50%`);
+    const nightSub = nightExtras.length
+      ? `<div class="text-[10px] text-indigo-700 font-normal">${esc(nightExtras.join(" • "))}</div>`
+      : "";
+    const holComp = s.holidays_worked_compensated || 0;
+    const hol100 = s.holidays_worked_100 ?? s.holidays_worked ?? 0;
+    const holText =
+      holComp > 0 && hol100 === 0
+        ? `<span title="Compensado Art. 59-A § único CLT">${holComp} <span class="text-[10px] font-normal text-slate-500">(comp.)</span></span>`
+        : `${s.holidays_worked}`;
 
     sumHtml += `<tr class="border-b border-slate-100 hover:bg-slate-50">
       <td class="p-2.5 font-semibold text-slate-900">${esc(s.name)}${idSub}</td>
       <td class="p-2.5">${s.gender}</td>
-      <td class="p-2.5 text-slate-600">${esc(s.fixed_shift)}</td>
+      <td class="p-2.5 text-slate-600">${regBadge}${esc(s.fixed_shift)}</td>
       <td class="p-2.5 font-medium">${s.days_worked}</td>
       <td class="p-2.5 text-emerald-700 font-medium">${s.days_off}</td>
       <td class="p-2.5 text-slate-700">${esc(absText)}</td>
       <td class="p-2.5 font-medium">${s.sundays_worked}</td>
       <td class="p-2.5">${s.max_consecutive_days ?? "-"}</td>
       <td class="p-2.5 font-semibold text-teal-800">${s.max_weekly_hours ?? "-"}h</td>
-      <td class="p-2.5">${s.night_hours}h</td>
+      <td class="p-2.5">${s.night_hours}h${nightSub}</td>
       <td class="p-2.5">${s.shift_switches}</td>
-      <td class="p-2.5 font-bold ${s.holidays_worked > 0 ? "text-violet-700" : "text-slate-500"}">${s.holidays_worked}</td>
+      <td class="p-2.5 font-bold ${s.holidays_worked > 0 ? "text-violet-700" : "text-slate-500"}">${holText}</td>
     </tr>`;
   }
   document.getElementById("summaryTable").innerHTML = sumHtml + `</tbody>`;
@@ -3061,13 +3262,17 @@ function renderLegalReport(data) {
           ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-red-600 text-white shrink-0">Violação</span>`
           : r.status === "warning"
             ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-500 text-white shrink-0">Atenção</span>`
-            : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-600 text-white shrink-0">Conforme</span>`;
+            : r.status === "na"
+              ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-400 text-white shrink-0">N/A</span>`
+              : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-600 text-white shrink-0">Conforme</span>`;
       const cardCls =
         r.status === "error"
           ? "border-red-300 bg-red-50/50"
           : r.status === "warning"
             ? "border-amber-200 bg-amber-50/40"
-            : "border-slate-200 bg-slate-50/60";
+            : r.status === "na"
+              ? "border-slate-200 bg-slate-50/40 opacity-80"
+              : "border-slate-200 bg-slate-50/60";
       const detailsHtml = (r.details || []).length
         ? `<ul class="mt-2 pt-2 border-t border-slate-200/80 space-y-1 text-[11px] ${r.status === "error" ? "text-red-900" : "text-amber-950"}">
             ${r.details.map((d) => `<li>&bull; ${esc(d)}</li>`).join("")}
@@ -3132,7 +3337,7 @@ function renderLegalReport(data) {
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px] text-slate-500">
         <span>Escala #${activeScheduleId || "prévia"} • Emitido em ${esc(nowStr)} por ${esc(currentUser?.username || "sistema")}</span>
-        <span>Feriados no período: ${lr.holidays_count} (${lr.holiday_shifts_worked} plantão/ões) • Horas noturnas: ${lr.total_night_hours}h • Ausências: ${lr.total_absence_days} dia(s)</span>
+        <span>Feriados no período: ${lr.holidays_count} (${lr.holiday_shifts_worked} plantão/ões${lr.holiday_shifts_compensated_12x36 ? ` • ${lr.holiday_shifts_compensated_12x36} comp. 12x36` : ""}) • Horas noturnas: ${lr.total_night_hours}h${lr.total_night_prorogation_hours ? ` (+${lr.total_night_prorogation_hours}h pós-05h)` : ""}${lr.total_indemnified_break_hours ? ` • Inden. intrajornada: ${lr.total_indemnified_break_hours}h` : ""} • Ausências: ${lr.total_absence_days} dia(s)</span>
       </div>
     </div>
   `;
@@ -3332,58 +3537,134 @@ function removeShift(idx) {
   }
 }
 
+function setShiftRegime(idx, newRegime) {
+  const s = shifts[idx];
+  if (!s) return;
+  const reg = newRegime === "12x36" ? "12x36" : "5x2";
+  s.regime = reg;
+  if (reg === "12x36") {
+    s.intrajornada_mode = s.intrajornada_mode || "granted";
+    const st = parseHHMM(s.start_hhmm);
+    const en = parseHHMM(s.end_hhmm);
+    if (st === null || en === null || en - st > 720 || en - st < 600) {
+      s.start_hhmm = "07:00";
+      s.end_hhmm = "19:00";
+      s.break_minutes = 60;
+    }
+  } else {
+    s.intrajornada_mode = "granted";
+  }
+  for (const emp of employees) {
+    if (emp.fixed_shift === s.name && (emp.work_regime || "5x2") !== reg) {
+      emp.work_regime = reg;
+      emp.prev_last_shift_end_offset_min = null;
+    }
+  }
+  markTeamDirty();
+  syncWizard12x36Section();
+  renderShifts();
+  renderEmployees();
+}
+
+function setEmployeeRegime(idx, newRegime) {
+  const emp = employees[idx];
+  if (!emp) return;
+  const reg = newRegime === "12x36" ? "12x36" : "5x2";
+  emp.work_regime = reg;
+  emp.prev_last_shift_end_offset_min = null;
+  if (reg === "12x36") {
+    emp.prev_consecutive_days = emp.prev_consecutive_days > 0 ? 1 : 0;
+  }
+  const compat = shifts.filter((s) => (s.regime || "5x2") === reg);
+  if (emp.fixed_shift && !compat.some((s) => s.name === emp.fixed_shift)) {
+    emp.fixed_shift = compat[0]?.name || null;
+  }
+  markTeamDirty();
+  syncWizard12x36Section();
+  renderEmployees();
+}
+
 function setEmployeeShiftMode(idx, mode) {
   const emp = employees[idx];
   if (!emp) return;
+  const reg = emp.work_regime || "5x2";
+  const compat = shifts.filter((s) => (s.regime || "5x2") === reg);
   if (mode === "variable") {
     emp.fixed_shift = null;
   } else {
-    emp.fixed_shift = emp.fixed_shift && shifts.some((s) => s.name === emp.fixed_shift) ? emp.fixed_shift : shifts[0]?.name || null;
+    emp.fixed_shift = emp.fixed_shift && compat.some((s) => s.name === emp.fixed_shift) ? emp.fixed_shift : compat[0]?.name || null;
   }
   markTeamDirty();
   renderEmployees();
 }
 
 function updateEmpConsecutive(idx, rawVal) {
-  employees[idx].prev_consecutive_days = Math.min(6, Math.max(0, Math.floor(Number(rawVal) || 0)));
+  const emp = employees[idx];
+  if (!emp) return;
+  const is12 = (emp.work_regime || "5x2") === "12x36";
+  emp.prev_consecutive_days = is12 ? (Number(rawVal) > 0 ? 1 : 0) : Math.min(6, Math.max(0, Math.floor(Number(rawVal) || 0)));
+  emp.prev_last_shift_end_offset_min = null;
   markTeamDirty();
 }
 
 function buildShiftCardsHtml() {
   if (!shifts.length) {
-    return `<div class="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">Nenhum turno cadastrado. Clique em "+ Turno" ou "Padrão".</div>`;
+    return `<div class="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">Nenhum turno cadastrado. Clique em "+ Turno", "+ 12x36" ou "Padrão".</div>`;
   }
   return shifts
     .map((s, idx) => {
+      const reg = s.regime || "5x2";
+      const is12 = reg === "12x36";
+      const intraMode = is12 ? s.intrajornada_mode || "granted" : "granted";
       const prev = computeShiftPreview(s);
       const minStaff = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
-      const recForShift = Math.ceil((minStaff * 7) / 5);
+      const recForShift = is12 ? minStaff * 2 : Math.ceil((minStaff * 7) / 5);
       const isHigh = minStaff > 6;
       return `
-        <div class="bg-slate-50 p-3 rounded-xl border ${isHigh ? "border-red-300 bg-red-50/40" : "border-slate-200"} space-y-2.5 text-xs">
+        <div class="p-3 rounded-xl border ${isHigh ? "border-red-300 bg-red-50/40" : is12 ? "border-indigo-200 bg-indigo-50/35" : "border-slate-200 bg-slate-50"} space-y-2.5 text-xs">
           <div class="flex flex-wrap sm:flex-nowrap items-end gap-2">
-            <div class="flex-1 min-w-[110px]">
+            <div class="flex-1 min-w-[100px]">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Nome do Turno</label>
               <input class="w-full border border-slate-300 rounded-lg px-2 py-1.5 bg-white font-semibold" value="${esc(s.name)}" onchange="renameShift(${idx}, this.value)" />
             </div>
-            <div class="w-[70px] shrink-0">
+            <div class="w-[76px] shrink-0">
+              <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Regime</label>
+              <select class="w-full border rounded-lg px-1.5 py-1.5 text-[11px] font-bold ${is12 ? "border-indigo-300 bg-indigo-100 text-indigo-900" : "border-slate-300 bg-white text-slate-800"}"
+                onchange="setShiftRegime(${idx}, this.value)" title="Regime de jornada do turno: 5x2 ou 12x36 (Art. 59-A CLT)">
+                <option value="5x2" ${!is12 ? "selected" : ""}>5x2</option>
+                <option value="12x36" ${is12 ? "selected" : ""}>12x36</option>
+              </select>
+            </div>
+            <div class="w-[66px] shrink-0">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Início</label>
               <input class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${esc(s.start_hhmm)}" onchange="shifts[${idx}].start_hhmm=this.value.trim(); markTeamDirty(); renderShifts();" />
             </div>
-            <div class="w-[70px] shrink-0">
+            <div class="w-[66px] shrink-0">
               <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Fim</label>
               <input class="w-full border border-slate-300 rounded-lg px-1.5 py-1.5 bg-white text-center" value="${esc(s.end_hhmm)}" onchange="shifts[${idx}].end_hhmm=this.value.trim(); markTeamDirty(); renderShifts();" />
             </div>
           </div>
 
           <div class="flex flex-wrap items-end justify-between gap-2 pt-1.5 border-t border-slate-200/70">
-            <div class="flex flex-wrap items-end gap-3">
+            <div class="flex flex-wrap items-end gap-2.5">
               <div>
                 <label class="block text-[10px] font-semibold text-slate-500 uppercase mb-0.5">Intervalo (min)</label>
                 <input type="number" min="0" max="240" onwheel="this.blur()" onfocus="this.select()"
                   class="w-16 border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-center"
                   value="${s.break_minutes}" onchange="updateShiftNumber(${idx}, 'break_minutes', this.value, 0, 240)" />
               </div>
+              ${
+                is12
+                  ? `<div>
+                      <label class="block text-[10px] font-semibold text-indigo-800 uppercase mb-0.5" title="Art. 59-A / Art. 71 §4º CLT: intervalo concedido (descansado) ou indenizado (+50% na folha)">Intrajornada</label>
+                      <select class="border border-indigo-200 rounded-lg px-1.5 py-1 bg-white text-[11px] font-semibold text-slate-800"
+                        onchange="shifts[${idx}].intrajornada_mode=this.value; markTeamDirty(); renderShifts();">
+                        <option value="granted" ${intraMode === "granted" ? "selected" : ""}>Concedido</option>
+                        <option value="indemnified" ${intraMode === "indemnified" ? "selected" : ""}>Indenizado (+50%)</option>
+                      </select>
+                    </div>`
+                  : ""
+              }
               <div>
                 <label class="block text-[10px] font-semibold ${isHigh ? "text-red-700" : "text-slate-600"} uppercase mb-0.5"
                   title="Quantidade mínima de frentistas trabalhando ao mesmo tempo neste turno por dia">
@@ -3409,8 +3690,8 @@ function buildShiftCardsHtml() {
             <span class="${!prev.valid ? "text-red-600 font-semibold" : prev.warnBreak ? "text-amber-700 font-medium" : "text-slate-600"}">
               ${esc(prev.label)}${prev.warnBreak ? " (int. < 60m requer CCT)" : ""}
             </span>
-            <span class="${isHigh ? "text-red-700 font-semibold" : "text-slate-500"}">
-              Mín. ${recForShift} fixo(s) p/ cobrir folgas 5x2
+            <span class="${isHigh ? "text-red-700 font-semibold" : is12 ? "text-indigo-700 font-medium" : "text-slate-500"}">
+              Mín. ${recForShift} fixo(s) p/ ${is12 ? "alternância 12x36" : "cobrir folgas 5x2"}
             </span>
           </div>
         </div>
@@ -3467,10 +3748,13 @@ function updateEmpCpf(idx, inputEl) {
 
 function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
   if (!rows.length) {
-    return `<tr><td colspan="${includeAbsencesCol ? 9 : 6}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
+    return `<tr><td colspan="${includeAbsencesCol ? 10 : 7}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
   }
   return rows
     .map(({ e, idx }) => {
+      const reg = e.work_regime || "5x2";
+      const is12 = reg === "12x36";
+      const compatShifts = shifts.filter((s) => (s.regime || "5x2") === reg);
       const absCount = (e.absences || []).length;
       const absCell = includeAbsencesCol
         ? `<td class="py-1.5 pr-2">
@@ -3492,6 +3776,12 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
               onchange="employees[${idx}].registration_code=this.value.trim(); markTeamDirty();" />
           </td>`
         : "";
+      const viradaInput = is12
+        ? `<select class="border border-indigo-200 rounded-lg px-1.5 py-1 bg-indigo-50/40 text-[11px]" onchange="updateEmpConsecutive(${idx}, this.value)" title="12x36: indique se trabalhou no último dia do período anterior (se Sim, folga no 1º dia)">
+            <option value="0" ${!e.prev_consecutive_days ? "selected" : ""}>Folgou</option>
+            <option value="1" ${e.prev_consecutive_days > 0 ? "selected" : ""}>Trabalhou</option>
+          </select>`
+        : `<input type="number" min="0" max="6" class="w-12 border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-center" value="${e.prev_consecutive_days}" onchange="updateEmpConsecutive(${idx}, this.value)" />`;
       return `<tr class="border-b border-slate-100 hover:bg-slate-50/70">
         <td class="py-1.5 pr-2"><input class="w-full min-w-[110px] border border-slate-300 rounded-lg px-2 py-1 bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value.trim(); markTeamDirty();" /></td>
         ${idCols}
@@ -3502,18 +3792,25 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
           </select>
         </td>
         <td class="py-1.5 pr-2">
+          <select class="border rounded-lg px-1.5 py-1 text-[11px] font-bold ${is12 ? "border-indigo-300 bg-indigo-100 text-indigo-900" : "border-slate-300 bg-white text-slate-700"}"
+            onchange="setEmployeeRegime(${idx}, this.value)" title="Art. 59-A CLT: mantenha acordo individual escrito ou CCT arquivado no RH para frentistas 12x36.">
+            <option value="5x2" ${!is12 ? "selected" : ""}>5x2</option>
+            <option value="12x36" ${is12 ? "selected" : ""}>12x36</option>
+          </select>
+        </td>
+        <td class="py-1.5 pr-2">
           <div class="flex items-center gap-1">
             <select class="border border-slate-300 rounded-lg px-1.5 py-1 text-[11px] font-semibold ${e.fixed_shift ? "bg-teal-50 text-teal-900 border-teal-300" : "bg-amber-50 text-amber-900 border-amber-300"}"
-              onchange="setEmployeeShiftMode(${idx}, this.value)" title="Fixo: trabalha sempre no turno escolhido. Variável: pode alternar turnos respeitando CLT.">
+              onchange="setEmployeeShiftMode(${idx}, this.value)" title="Fixo: trabalha sempre no turno escolhido. Variável: pode alternar turnos do mesmo regime respeitando CLT.">
               <option value="fixed" ${e.fixed_shift ? "selected" : ""}>Fixo</option>
               <option value="variable" ${!e.fixed_shift ? "selected" : ""}>Variável</option>
             </select>
             ${
               e.fixed_shift
                 ? `<select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-[11px]" onchange="employees[${idx}].fixed_shift = this.value; markTeamDirty();">
-                    ${shifts.map((s) => `<option value="${esc(s.name)}" ${e.fixed_shift === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
+                    ${compatShifts.map((s) => `<option value="${esc(s.name)}" ${e.fixed_shift === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
                   </select>`
-                : `<span class="text-[11px] text-slate-500 italic px-1">Qualquer</span>`
+                : `<span class="text-[11px] text-slate-500 italic px-1">Qualquer ${esc(reg)}</span>`
             }
           </div>
         </td>
@@ -3524,7 +3821,7 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
             <option value="2" ${e.prev_sundays_streak === 2 ? "selected" : ""}>2</option>
           </select>
         </td>
-        <td class="py-1.5 pr-2"><input type="number" min="0" max="6" class="w-12 border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-center" value="${e.prev_consecutive_days}" onchange="updateEmpConsecutive(${idx}, this.value)" /></td>
+        <td class="py-1.5 pr-2">${viradaInput}</td>
         ${absCell}
         <td class="py-1.5 text-right"><button type="button" onclick="confirmarRemoverFrentista(${idx})" title="Remover frentista" class="text-red-500 hover:text-red-700 font-bold text-base leading-none cursor-pointer">&times;</button></td>
       </tr>`;
@@ -3582,51 +3879,90 @@ function confirmarRemoverFrentista(idx) {
 function addShift() {
   let n = shifts.length + 1;
   while (shifts.some((s) => s.name.trim().toLowerCase() === `turno ${n}`)) n++;
-  shifts.push({ name: `Turno ${n}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2 });
+  shifts.push({ name: `Turno ${n}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" });
   markTeamDirty();
+  syncWizard12x36Section();
   renderShifts();
   renderEmployees();
 }
 
-function pickLeastCoveredShiftName() {
+function addShift12x36Preset() {
+  const hasDay12 = shifts.some((s) => (s.regime || "5x2") === "12x36" && parseHHMM(s.start_hhmm) < 900);
+  const baseName = hasDay12 ? "Noite 12x36" : "Dia 12x36";
+  let name = baseName;
+  let k = 2;
+  while (shifts.some((s) => s.name.trim().toLowerCase() === name.toLowerCase())) {
+    name = `${baseName} ${k++}`;
+  }
+  shifts.push({
+    name,
+    start_hhmm: hasDay12 ? "19:00" : "07:00",
+    end_hhmm: hasDay12 ? "31:00" : "19:00",
+    break_minutes: 60,
+    min_staff: 1,
+    regime: "12x36",
+    intrajornada_mode: "granted",
+  });
+  markTeamDirty();
+  syncWizard12x36Section();
+  renderShifts();
+  renderEmployees();
+  showToast(`Turno 12x36 "${name}" adicionado. Cadastre ou ajuste frentistas para o regime 12x36.`, "info");
+}
+
+function pickLeastCoveredShift() {
   if (!shifts.length) return null;
-  let bestShift = shifts[0].name;
+  let bestShift = shifts[0];
   let bestScore = Infinity;
   for (const s of shifts) {
-    const fixedCnt = employees.filter((e) => e.fixed_shift === s.name).length;
-    const target = Math.ceil((Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1)) * 7) / 5);
+    const reg = s.regime || "5x2";
+    const fixedCnt = employees.filter((e) => e.fixed_shift === s.name && (e.work_regime || "5x2") === reg).length;
+    const minSt = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+    const target = reg === "12x36" ? minSt * 2 : Math.ceil((minSt * 7) / 5);
     const ratio = fixedCnt / target;
     if (ratio < bestScore) {
       bestScore = ratio;
-      bestShift = s.name;
+      bestShift = s;
     }
   }
   return bestShift;
 }
 
+function pickLeastCoveredShiftName() {
+  return pickLeastCoveredShift()?.name || null;
+}
+
 function addEmployee(preferredShift = undefined) {
   const n = employees.length + 1;
-  const shiftChoice = preferredShift !== undefined ? preferredShift : pickLeastCoveredShiftName();
+  const chosenObj =
+    preferredShift !== undefined
+      ? shifts.find((s) => s.name === preferredShift) || null
+      : pickLeastCoveredShift();
+  const shiftChoice = preferredShift !== undefined ? preferredShift : chosenObj?.name || null;
+  const regChoice = chosenObj?.regime || "5x2";
   employees.push({
     id: `E${Date.now()}_${n}_${Math.floor(Math.random() * 1000)}`,
     name: `Frentista ${n}`,
     gender: "M",
     fixed_shift: shiftChoice,
+    work_regime: regChoice,
     prev_sundays_streak: 0,
     prev_consecutive_days: 0,
+    prev_last_shift_end_offset_min: null,
     absences: [],
     registration_code: "",
     cpf: "",
   });
   markTeamDirty();
+  syncWizard12x36Section();
   renderEmployees();
 }
 
 function criarEquipeInicialRecomendada(confirmed = false) {
   if (!shifts.length) {
     shifts.push(
-      { name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2 },
-      { name: "Tarde", start_hhmm: "13:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2 }
+      { name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" },
+      { name: "Tarde", start_hhmm: "13:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" }
     );
   }
   const cap = computeTeamCapacityAnalysis();
@@ -3635,7 +3971,7 @@ function criarEquipeInicialRecomendada(confirmed = false) {
   if (toAdd > 12 && !confirmed) {
     openConfirmModal({
       title: `Confirmar criação de ${toAdd} frentistas?`,
-      message: `Os turnos atuais exigem ${cap.totalDailyStaff} frentistas trabalhando por dia (mínimo de ${target} cadastrados na escala 5x2). Se esse valor for alto por engano, cancele e ajuste o campo "Frentistas/dia" em cada turno ou clique em "Padrão". Deseja realmente criar ${toAdd} frentistas?`,
+      message: `Os turnos atuais exigem ${cap.totalDailyStaff} frentistas trabalhando por dia (mínimo de ${target} cadastrados). Se esse valor for alto por engano, cancele e ajuste o campo "Frentistas/dia" em cada turno ou clique em "Padrão". Deseja realmente criar ${toAdd} frentistas?`,
       confirmLabel: `Sim, criar ${toAdd} frentistas`,
       onConfirm: () => criarEquipeInicialRecomendada(true),
     });
@@ -3643,17 +3979,21 @@ function criarEquipeInicialRecomendada(confirmed = false) {
   }
   for (let i = 0; i < toAdd; i++) {
     const n = employees.length + 1;
+    const picked = pickLeastCoveredShift();
     employees.push({
       id: `E${Date.now()}_${n}_${i}`,
       name: `Frentista ${n}`,
       gender: "M",
-      fixed_shift: pickLeastCoveredShiftName(),
+      fixed_shift: picked?.name || null,
+      work_regime: picked?.regime || "5x2",
       prev_sundays_streak: 0,
       prev_consecutive_days: 0,
+      prev_last_shift_end_offset_min: null,
       absences: [],
     });
   }
   markTeamDirty();
+  syncWizard12x36Section();
   renderShifts();
   renderEmployees();
   showToast(`Equipe inicial criada com ${employees.length} frentistas distribuídos nos ${shifts.length} turno(s).`, "success");
@@ -3674,19 +4014,23 @@ function completarEquipeRecomendada(confirmed = false) {
   }
   for (let i = 0; i < toAdd; i++) {
     const n = employees.length + 1;
+    const picked = pickLeastCoveredShift();
     employees.push({
       id: `E${Date.now()}_${n}_${i}`,
       name: `Frentista ${n}`,
       gender: "M",
-      fixed_shift: pickLeastCoveredShiftName(),
+      fixed_shift: picked?.name || null,
+      work_regime: picked?.regime || "5x2",
       prev_sundays_streak: 0,
       prev_consecutive_days: 0,
+      prev_last_shift_end_offset_min: null,
       absences: [],
     });
   }
   markTeamDirty();
+  syncWizard12x36Section();
   renderEmployees();
-  showToast(`${toAdd} frentista(s) adicionado(s) para atingir o mínimo recomendado da escala 5x2.`, "success");
+  showToast(`${toAdd} frentista(s) adicionado(s) para atingir o mínimo recomendado da escala.`, "success");
 }
 
 async function salvarCadastroPosto(silentSuccessToast = false) {
@@ -3835,8 +4179,17 @@ async function refreshStationConfigKeepView() {
   const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
   if (!res.ok) return;
   const data = await res.json();
-  shifts = data.shifts || [];
-  employees = (data.employees || []).map((e) => ({ ...e, absences: e.absences || [] }));
+  shifts = (data.shifts || []).map((s) => ({
+    ...s,
+    regime: s.regime || "5x2",
+    intrajornada_mode: s.intrajornada_mode || "granted",
+  }));
+  employees = (data.employees || []).map((e) => ({
+    ...e,
+    work_regime: e.work_regime || "5x2",
+    prev_last_shift_end_offset_min: e.prev_last_shift_end_offset_min ?? null,
+    absences: e.absences || [],
+  }));
   stationHistory = data.history || [];
   latestScheduleRoster = data.latest_schedule_roster || null;
   teamDirty = false;

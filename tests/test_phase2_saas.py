@@ -294,6 +294,8 @@ def test_aceite_obrigatorio_marco_legal_e_mudanca_de_versao(tmp_path):
     assert "CLT" in full
     assert "141/2026" in full
     assert "MTE" in full
+    assert "59-A" in full
+    assert "12x36" in full
     assert "apoio" in full.lower()
     assert "empregador" in full.lower()
     assert "contador" in full.lower()
@@ -330,10 +332,10 @@ def test_aceite_obrigatorio_marco_legal_e_mudanca_de_versao(tmp_path):
     assert client.get("/api/me").json()["legal_acceptance_required"] is False
     assert client.get("/api/stations").status_code == 200
 
-    # Superadmin atualiza a versão vigente dos termos para 2026.2
+    # Superadmin atualiza a versão vigente dos termos para 2026.3
     client.post("/api/logout")
     assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
-    assert client.put("/api/superadmin/settings", json={"active_terms_version": "2026.2"}).status_code == 200
+    assert client.put("/api/superadmin/settings", json={"active_terms_version": "2026.3"}).status_code == 200
     # Superadmin continua operando normalmente sem se auto-bloquear
     assert client.get("/api/stations").status_code == 200
 
@@ -344,12 +346,12 @@ def test_aceite_obrigatorio_marco_legal_e_mudanca_de_versao(tmp_path):
     assert ger_log["user_agent"] == "TestBrowser/2.0"
     assert ger_log["ip_address"] != ""
 
-    # Gerente agora é novamente bloqueado (428) até aceitar a nova versão 2026.2
+    # Gerente agora é novamente bloqueado (428) até aceitar a nova versão 2026.3
     client.post("/api/logout")
     assert client.post("/api/login", json={"username": "gerente_legal", "password": "Password123"}).status_code == 200
     assert client.get("/api/me").json()["legal_acceptance_required"] is True
     assert client.get("/api/stations").status_code == 428
-    assert client.post("/api/legal/accept", json={"accepted": True, "terms_version": "2026.2"}).status_code == 200
+    assert client.post("/api/legal/accept", json={"accepted": True, "terms_version": "2026.3"}).status_code == 200
     assert client.get("/api/stations").status_code == 200
 
 
