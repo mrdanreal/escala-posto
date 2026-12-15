@@ -42,6 +42,11 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 ### Alterado
 - Calibração dos documentos de gestão com as decisões do PO: proteção da `main` ativada (exigindo PR + check `testes`), RPO/RTO definidos em 6h/6h, SLA aprovado, ausência de backups nativos no Railway registrada, e-mail provisório de suporte documentado e marcos de revisão agendados (antes de produção plena e ~1 mês após produção) ([#14](https://github.com/mrdanreal/escala-posto/pull/14)).
 - Atualização dos documentos de gestão (`docs/gestao/`) com status de produção no domínio `https://escalaposto.com.br/` (HTTPS Railway + DNS Cloudflare), progresso da ativação de PostgreSQL + Backup R2 (R-05), plano aprovado da frente Escala 12x36 (R-17) e próxima onda planejada (Fase 3: Landing Page `/` separada de `/app` + cobrança recorrente Asaas/Stripe).
+- **Tela inicial do posto (`Início & Fluxo`) para perfis `admin` e `gerente`**:
+  - Quadro *Configuração Inicial do Posto* agora permanece disponível sob demanda em todos os estados, iniciando expandido durante o setup inicial e **colapsado por padrão** assim que o posto entra em operação (turnos, equipe e primeira escala salvos), com botão claro de expandir/ocultar passos (`aria-expanded`).
+
+### Removido
+- Quadro redundante *Primeiro Ciclo do Posto* no painel lateral da tela inicial do posto (`#ovNextCycleCard` antes da primeira escala salva), cuja ação já existia no banner superior, no checklist de configuração inicial e nos atalhos de *Nova Escala*; o card passa a ser exibido apenas após a primeira escala salva para *Virada de Mês* e alertas de consistência.
 
 ---
 

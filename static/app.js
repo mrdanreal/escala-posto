@@ -20,6 +20,8 @@ let manualDraftDays = null;
 let manualPreviewResult = null;
 let consistencyPanelOpen = false;
 let manualValidateTimer = null;
+let ovSetupExpandedOverride = null;
+let ovSetupLastCompleteState = null;
 
 let selectedHolidays = new Map();
 let calYear = 2026;
@@ -984,6 +986,8 @@ async function trocarPosto() {
   manualDraftDays = null;
   manualPreviewResult = null;
   consistencyPanelOpen = false;
+  ovSetupExpandedOverride = null;
+  ovSetupLastCompleteState = null;
   closeCellEditPopover();
   clearWizardError();
   ["vacFilterEmp", "vacStart", "vacEnd", "medStart", "medEnd"].forEach((id) => {
@@ -1064,6 +1068,43 @@ function getLatestScheduleMeta() {
 
 /* ===================== VIEW: INÍCIO & FLUXO (OVERVIEW) ===================== */
 
+function isStationSetupComplete() {
+  return shifts.length > 0 && employees.length > 0 && stationHistory.length > 0;
+}
+
+function syncOverviewSetupCardUI(isExpanded, isSetupComplete) {
+  const card = document.getElementById("ovSetupCard");
+  const body = document.getElementById("ovSetupBody");
+  const btn = document.getElementById("ovSetupToggleBtn");
+  const lbl = document.getElementById("ovSetupToggleLabel");
+  const chev = document.getElementById("ovSetupChevron");
+  const sub = document.getElementById("ovSetupSubtitle");
+
+  if (body) body.classList.toggle("hidden", !isExpanded);
+  if (btn) btn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+  if (lbl) lbl.textContent = isExpanded ? "Ocultar passos" : "Mostrar passos";
+  if (chev) chev.classList.toggle("rotate-180", isExpanded);
+  if (card) {
+    card.classList.toggle("p-4", !isExpanded);
+    card.classList.toggle("sm:px-5", !isExpanded);
+    card.classList.toggle("sm:py-4", !isExpanded);
+    card.classList.toggle("p-5", isExpanded);
+    card.classList.toggle("sm:p-6", isExpanded);
+  }
+  if (sub) {
+    sub.textContent = isSetupComplete
+      ? "Posto configurado e em operação. Expanda sob demanda para revisar os passos."
+      : "Complete estas etapas uma única vez para começar a operar a escala CLT 5x2.";
+  }
+}
+
+function toggleOverviewSetupCard() {
+  const body = document.getElementById("ovSetupBody");
+  const currentlyExpanded = body ? !body.classList.contains("hidden") : false;
+  ovSetupExpandedOverride = !currentlyExpanded;
+  syncOverviewSetupCardUI(ovSetupExpandedOverride, isStationSetupComplete());
+}
+
 function renderOverview() {
   const stObj = stations.find((s) => s.id === currentStationId);
   if (!stObj) return;
@@ -1129,12 +1170,15 @@ function renderOverview() {
     </div>
   `;
 
-  const isSetupComplete = shifts.length > 0 && employees.length > 0 && stationHistory.length > 0;
-  const setupCard = document.getElementById("ovSetupCard");
+  const isSetupComplete = isStationSetupComplete();
+  if (ovSetupLastCompleteState !== null && ovSetupLastCompleteState !== isSetupComplete) {
+    ovSetupExpandedOverride = null;
+  }
+  ovSetupLastCompleteState = isSetupComplete;
+
   const opCard = document.getElementById("ovOperationalCard");
   const latestCons = latestScheduleRoster?.consistency;
 
-  if (setupCard) setupCard.classList.toggle("hidden", isSetupComplete);
   if (opCard) opCard.classList.toggle("hidden", !isSetupComplete);
 
   if (isSetupComplete && opCard && latest) {
@@ -1222,57 +1266,69 @@ function renderOverview() {
         <div class="space-y-1.5">${recentRows.join("")}</div>
       </div>
     `;
-  } else {
-    // Checklist guiado apenas durante a configuração inicial do posto
-    const hasManager = adminUsers.some(
-      (u) => u.role === "gerente" && (!(u.station_ids || []).length || (u.station_ids || []).includes(currentStationId))
-    );
-    const steps = [
-      {
-        done: true,
-        title: "1. Posto cadastrado",
-        desc: `${stObj.name}${stObj.code ? ` (${stObj.code})` : ""} configurado no sistema.`,
-        actionLabel: isAdminUser() ? "Gerenciar postos" : null,
-        action: () => navigateTo("admin"),
-      },
-      {
-        done: shifts.length > 0 && shifts.every((s) => computeShiftPreview(s).valid),
-        title: "2. Turnos de trabalho definidos",
-        desc: shifts.length ? `${shifts.length} turno(s) ativo(s): ${shifts.map((s) => `${s.name} (${s.start_hhmm}-${s.end_hhmm})`).join(", ")}.` : "Cadastre ao menos 1 turno com horários e mínimo de frentistas.",
-        actionLabel: canEditCurrent() ? "Ajustar turnos" : null,
-        action: () => navigateTo("team"),
-      },
-      {
-        done: employees.length >= Math.max(2, computeTeamCapacityAnalysis().totalDailyStaff),
-        title: "3. Equipe de frentistas pronta",
-        desc: `${employees.length} frentista(s) cadastrado(s) (${menCount}H / ${womenCount}M).`,
-        actionLabel: canEditCurrent() ? "Gerenciar equipe" : null,
-        action: () => navigateTo("team"),
-      },
-    ];
+  } else if (opCard) {
+    opCard.innerHTML = "";
+  }
 
-    if (isAdminUser()) {
-      steps.push({
-        done: hasManager,
-        title: "4. Acesso de gerente / equipe (opcional)",
-        desc: hasManager ? "Já existe gerente vinculado para operar este posto." : "Crie um usuário Gerente para delegar a geração mensal de escalas deste posto.",
-        actionLabel: "Postos & Usuários",
-        action: () => navigateTo("admin"),
-      });
-    }
+  // Checklist de configuração: expandido no setup inicial; colapsado por padrão (expansível sob demanda) após setup concluído
+  const hasManager = adminUsers.some(
+    (u) => u.role === "gerente" && (!(u.station_ids || []).length || (u.station_ids || []).includes(currentStationId))
+  );
+  const steps = [
+    {
+      done: true,
+      title: "1. Posto cadastrado",
+      desc: `${stObj.name}${stObj.code ? ` (${stObj.code})` : ""} configurado no sistema.`,
+      actionLabel: isAdminUser() ? "Gerenciar postos" : null,
+      action: () => navigateTo("admin"),
+    },
+    {
+      done: shifts.length > 0 && shifts.every((s) => computeShiftPreview(s).valid),
+      title: "2. Turnos de trabalho definidos",
+      desc: shifts.length ? `${shifts.length} turno(s) ativo(s): ${shifts.map((s) => `${s.name} (${s.start_hhmm}-${s.end_hhmm})`).join(", ")}.` : "Cadastre ao menos 1 turno com horários e mínimo de frentistas.",
+      actionLabel: canEditCurrent() ? "Ajustar turnos" : null,
+      action: () => navigateTo("team"),
+    },
+    {
+      done: employees.length >= Math.max(2, computeTeamCapacityAnalysis().totalDailyStaff),
+      title: "3. Equipe de frentistas pronta",
+      desc: `${employees.length} frentista(s) cadastrado(s) (${menCount}H / ${womenCount}M).`,
+      actionLabel: canEditCurrent() ? "Gerenciar equipe" : null,
+      action: () => navigateTo("team"),
+    },
+  ];
 
+  if (isAdminUser()) {
     steps.push({
-      done: stationHistory.length > 0,
-      title: `${steps.length + 1}. Gerar e publicar a escala no mural`,
-      desc: latest ? `Escala vigente salva até ${formatBR(latest.end_date)}. Pronta para impressão e CSV.` : "Use o assistente de 5 etapas (incluindo turnos e equipe) para gerar sua primeira escala legal 5x2.",
-      actionLabel: canEditCurrent() ? (latest ? "Gerar próximo mês" : "Iniciar assistente") : "Ver mural",
-      action: () => (canEditCurrent() ? abrirWizardNovaEscala(latest ? "continue" : "fresh") : navigateTo("schedule")),
+      done: hasManager,
+      title: "4. Acesso de gerente / equipe (opcional)",
+      desc: hasManager ? "Já existe gerente vinculado para operar este posto." : "Crie um usuário Gerente para delegar a geração mensal de escalas deste posto.",
+      actionLabel: "Postos & Usuários",
+      action: () => navigateTo("admin"),
     });
+  }
 
-    const doneCount = steps.filter((s) => s.done).length;
-    document.getElementById("ovProgressBadge").textContent = `${doneCount}/${steps.length} concluídas`;
+  steps.push({
+    done: stationHistory.length > 0,
+    title: `${steps.length + 1}. Gerar e publicar a escala no mural`,
+    desc: latest ? `Escala vigente salva até ${formatBR(latest.end_date)}. Pronta para impressão e CSV.` : "Use o assistente de 5 etapas (incluindo turnos e equipe) para gerar sua primeira escala legal 5x2.",
+    actionLabel: canEditCurrent() ? (latest ? "Gerar próximo mês" : "Iniciar assistente") : "Ver mural",
+    action: () => (canEditCurrent() ? abrirWizardNovaEscala(latest ? "continue" : "fresh") : navigateTo("schedule")),
+  });
 
-    const checklistEl = document.getElementById("ovChecklist");
+  const doneCount = steps.filter((s) => s.done).length;
+  const badgeEl = document.getElementById("ovProgressBadge");
+  if (badgeEl) {
+    badgeEl.textContent = isSetupComplete
+      ? `Setup concluído (${doneCount}/${steps.length})`
+      : `${doneCount}/${steps.length} concluídas`;
+    badgeEl.className = isSetupComplete
+      ? "text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200"
+      : "text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200";
+  }
+
+  const checklistEl = document.getElementById("ovChecklist");
+  if (checklistEl) {
     checklistEl.innerHTML = steps
       .map(
         (st, idx) => `
@@ -1297,45 +1353,42 @@ function renderOverview() {
     });
   }
 
-  // Card de Virada Consecutiva / Alerta de Consistência
+  const setupExpanded = ovSetupExpandedOverride !== null ? ovSetupExpandedOverride : !isSetupComplete;
+  syncOverviewSetupCardUI(setupExpanded, isSetupComplete);
+
+  // Card de Virada Consecutiva / Alerta de Consistência (apenas após a 1ª escala salva)
   const nextCard = document.getElementById("ovNextCycleCard");
-  const consistencyWarnHtml =
-    latest && latestCons && latestCons.error_count > 0
-      ? `
-      <div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs space-y-2">
-        <div class="font-bold">Atenção: ${latestCons.error_count} inconsistência(s) na escala em curso</div>
-        <p class="text-red-800">Alterações recentes na equipe ou edições manuais afetaram a escala vigente.</p>
-        <button type="button" onclick="abrirEscalaComRevisao(${latest.id})" class="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
-          Revisar / Corrigir no Mural &rarr;
-        </button>
-      </div>
-    `
-      : "";
-  if (latest) {
-    nextCard.innerHTML = `
-      ${consistencyWarnHtml}
-      <div class="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700">
-        <span class="w-2 h-2 rounded-full bg-amber-500"></span>
-        Criação Consecutiva (Virada de Mês)
-      </div>
-      <h3 class="font-display text-base font-bold text-slate-900">Próximo período começa em ${formatBR(latest.next_start_date)}</h3>
-      <p class="text-xs text-slate-600 leading-relaxed">
-        Ao iniciar o próximo período, o sistema puxa automaticamente os dias seguidos e a sequência de domingos da escala encerrada em <strong>${formatBR(latest.end_date)}</strong>.
-      </p>
-      ${canEditCurrent() ? `<button onclick="abrirWizardNovaEscala('continue')" class="w-full bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold py-2.5 rounded-xl transition cursor-pointer">Iniciar Virada para ${formatBR(latest.next_start_date)} &rarr;</button>` : ""}
-    `;
-  } else {
-    nextCard.innerHTML = `
-      <div class="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-teal-700">
-        <span class="w-2 h-2 rounded-full bg-teal-500"></span>
-        Primeiro Ciclo do Posto
-      </div>
-      <h3 class="font-display text-base font-bold text-slate-900">Configure e gere sua 1ª escala</h3>
-      <p class="text-xs text-slate-600 leading-relaxed">
-        Após salvar a primeira escala, todas as escalas seguintes terão virada automática de domingos e dias consecutivos em 1 clique.
-      </p>
-      ${canEditCurrent() ? `<button onclick="abrirWizardNovaEscala('fresh')" class="w-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold py-2.5 rounded-xl transition cursor-pointer">Abrir Assistente de Nova Escala &rarr;</button>` : ""}
-    `;
+  if (nextCard) {
+    if (latest) {
+      const consistencyWarnHtml =
+        latestCons && latestCons.error_count > 0
+          ? `
+          <div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs space-y-2">
+            <div class="font-bold">Atenção: ${latestCons.error_count} inconsistência(s) na escala em curso</div>
+            <p class="text-red-800">Alterações recentes na equipe ou edições manuais afetaram a escala vigente.</p>
+            <button type="button" onclick="abrirEscalaComRevisao(${latest.id})" class="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+              Revisar / Corrigir no Mural &rarr;
+            </button>
+          </div>
+        `
+          : "";
+      nextCard.classList.remove("hidden");
+      nextCard.innerHTML = `
+        ${consistencyWarnHtml}
+        <div class="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700">
+          <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+          Criação Consecutiva (Virada de Mês)
+        </div>
+        <h3 class="font-display text-base font-bold text-slate-900">Próximo período começa em ${formatBR(latest.next_start_date)}</h3>
+        <p class="text-xs text-slate-600 leading-relaxed">
+          Ao iniciar o próximo período, o sistema puxa automaticamente os dias seguidos e a sequência de domingos da escala encerrada em <strong>${formatBR(latest.end_date)}</strong>.
+        </p>
+        ${canEditCurrent() ? `<button onclick="abrirWizardNovaEscala('continue')" class="w-full bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold py-2.5 rounded-xl transition cursor-pointer">Iniciar Virada para ${formatBR(latest.next_start_date)} &rarr;</button>` : ""}
+      `;
+    } else {
+      nextCard.classList.add("hidden");
+      nextCard.innerHTML = "";
+    }
   }
 
   // Resumo de Turnos
