@@ -26,10 +26,12 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 
 ## 2. Catálogo Completo das 69 Rotas
 
-### 2.1 Páginas Web, Sessão, Signup Público, Marco Legal e Recuperação de Senha (14 rotas)
+### 2.1 Páginas Web, Sessão, Signup Público, Marco Legal e Recuperação de Senha (16 rotas)
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| `GET` | `/` | Público | Serve a SPA de gestão (`static/index.html`). |
+| `GET` | `/` | Público | Serve a Landing Page pública (`static/landing.html`) com proposta de valor, EC 141/2026, tabela de planos e FAQ. |
+| `GET` | `/app` | Público | Serve a SPA de gestão (`static/index.html`) com suporte a `#signup`, `#login`, `#forgot` e `#reset-token=...`. |
+| `GET` | `/reset-password` | Público | Redireciona (`302`) para `/app#reset` (ou `/app#reset-token=<token>` se `?token=` for informado). |
 | `GET` | `/equipe` | Público | Serve o App mobile da equipe (`static/crew.html`). |
 | `POST` | `/api/login` | Público (rate limit) | Autentica `{username, password}` e define cookie `escala_session` (7 dias). |
 | `POST` | `/api/logout` | Público | Remove cookie `escala_session`. |

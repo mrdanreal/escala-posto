@@ -198,11 +198,18 @@ def test_admin_initial_password_promove_senha_padrao_e_nao_sobrescreve_troca(tmp
 
 def test_ativos_frontend_servidos(tmp_path):
     _, _, client = _load_app_with_tmp_db(tmp_path)
-    r_index = client.get("/")
-    assert r_index.status_code == 200
-    assert "/static/app.js" in r_index.text
-    assert "/static/styles.css" in r_index.text
+    r_landing = client.get("/")
+    assert r_landing.status_code == 200
+    assert "/static/landing.js" in r_landing.text
+    assert "/static/styles.css" in r_landing.text
+
+    r_app = client.get("/app")
+    assert r_app.status_code == 200
+    assert "/static/app.js" in r_app.text
+    assert "/static/styles.css" in r_app.text
+
     assert client.get("/static/styles.css").status_code == 200
+    assert client.get("/static/landing.js").status_code == 200
     assert client.get("/static/app.js").status_code == 200
 
 
@@ -304,6 +311,14 @@ def test_shift_payload_bounds_and_static_cache_headers(tmp_path):
     r_root = client.get("/")
     assert r_root.status_code == 200
     assert r_root.headers.get("cache-control") == "no-cache"
+
+    r_app = client.get("/app")
+    assert r_app.status_code == 200
+    assert r_app.headers.get("cache-control") == "no-cache"
+
+    r_equipe = client.get("/equipe")
+    assert r_equipe.status_code == 200
+    assert r_equipe.headers.get("cache-control") == "no-cache"
 
     r_js = client.get("/static/app.js")
     assert r_js.status_code == 200

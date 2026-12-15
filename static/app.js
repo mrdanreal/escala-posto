@@ -698,8 +698,12 @@ async function confirmarRedefinicaoSenha() {
     }
     fb.classList.add("bg-emerald-50", "text-emerald-800", "border", "border-emerald-200");
     fb.textContent = body.message || "Senha redefinida com sucesso!";
-    if (location.hash.includes("reset-token=")) {
-      history.replaceState(null, "", location.pathname);
+    if (
+      typeof history !== "undefined" &&
+      typeof history.replaceState === "function" &&
+      ((location.hash || "").includes("reset-token=") || (location.search || "").includes("token="))
+    ) {
+      history.replaceState(null, "", location.pathname || "/app");
     }
     setTimeout(() => switchAuthMode("login"), 1600);
   } catch {
@@ -815,6 +819,42 @@ function renderSidebarOrgCard() {
   card.classList.remove("hidden");
 }
 
+function resolveInitialAuthRoute() {
+  const rawHash = (location.hash || "").replace(/^#/, "");
+  const rawSearch = (location.search || "").replace(/^\?/, "");
+  const hashResetMatch = rawHash.match(/(?:^|&)reset-token=([^&]+)/);
+  if (hashResetMatch && hashResetMatch[1]) {
+    return { mode: "reset", token: decodeURIComponent(hashResetMatch[1]), promo: "" };
+  }
+
+  let searchMode = "";
+  let searchToken = "";
+  let searchPromo = "";
+  if (rawSearch && typeof URLSearchParams === "function") {
+    const params = new URLSearchParams(rawSearch);
+    searchMode = (params.get("mode") || "").trim().toLowerCase();
+    searchToken = (params.get("reset-token") || params.get("token") || "").trim();
+    searchPromo = (params.get("promo") || "").trim().toUpperCase();
+  }
+
+  if (searchToken) {
+    return { mode: "reset", token: searchToken, promo: "" };
+  }
+
+  const normalizedHash = rawHash.split("&")[0].trim().toLowerCase();
+  const target = normalizedHash || searchMode;
+  if (target === "signup" || target === "cadastro") {
+    return { mode: "signup", token: "", promo: searchPromo };
+  }
+  if (target === "forgot" || target === "recuperar") {
+    return { mode: "forgot", token: "", promo: "" };
+  }
+  if (target === "reset") {
+    return { mode: "reset", token: "", promo: "" };
+  }
+  return { mode: "login", token: "", promo: "" };
+}
+
 async function init() {
   document.getElementById("legalAcceptModal")?.classList.add("hidden");
   document.getElementById("suspendedView")?.classList.add("hidden");
@@ -825,11 +865,17 @@ async function init() {
     document.getElementById("loginView").classList.remove("hidden");
     document.getElementById("appShell").classList.add("hidden");
     await carregarConfigSignupPublico();
-    const hashMatch = (location.hash || "").match(/reset-token=([^&]+)/);
-    if (hashMatch && hashMatch[1]) {
+    const route = resolveInitialAuthRoute();
+    if (route.mode === "reset") {
       switchAuthMode("reset");
       const tkEl = document.getElementById("resetToken");
-      if (tkEl) tkEl.value = decodeURIComponent(hashMatch[1]);
+      if (tkEl && route.token) tkEl.value = route.token;
+    } else if (route.mode === "signup" && publicSignupConfig?.public_signup_enabled !== false) {
+      switchAuthMode("signup");
+      const promoEl = document.getElementById("signupPromoCode");
+      if (promoEl && route.promo) promoEl.value = route.promo;
+    } else if (route.mode === "forgot") {
+      switchAuthMode("forgot");
     } else {
       switchAuthMode("login");
     }
@@ -837,6 +883,13 @@ async function init() {
   }
 
   currentUser = await res.json();
+  if (
+    typeof history !== "undefined" &&
+    typeof history.replaceState === "function" &&
+    ((location.hash || "").match(/^#(signup|cadastro|login|forgot|reset|reset-token=)/i) || (location.search || "").includes("mode="))
+  ) {
+    history.replaceState(null, "", location.pathname || "/app");
+  }
   document.getElementById("loginView").classList.add("hidden");
   document.getElementById("appShell").classList.remove("hidden");
 
@@ -916,7 +969,11 @@ async function fazerLogin() {
 
 async function fazerLogout() {
   await fetch("/api/logout", { method: "POST" });
-  location.reload();
+  if (location.hash || location.search || (location.pathname && location.pathname !== "/app")) {
+    location.href = "/app";
+  } else {
+    location.reload();
+  }
 }
 
 function abrirModalTrocarSenha() {

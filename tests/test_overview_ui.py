@@ -188,7 +188,7 @@ def test_html_e_js_sem_quadro_primeiro_ciclo_e_com_toggle_setup(tmp_path, monkey
     importlib.reload(main)
     client = TestClient(main.app)
 
-    r_index = client.get("/")
+    r_index = client.get("/app")
     assert r_index.status_code == 200
     html = r_index.text
     assert 'id="ovSetupCard"' in html
