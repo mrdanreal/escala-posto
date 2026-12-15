@@ -9,8 +9,8 @@
 | Papel LGPD | Quem | Justificativa |
 | --- | --- | --- |
 | **Controlador** dos dados dos frentistas | O **empregador** (organização cliente) | Decide cadastrar a equipe e para quê (escala, folha, ponto). |
-| **Operador** dos dados dos frentistas | Escala Legal 5x2 (plataforma) | Trata os dados por conta e conforme instruções do cliente. |
-| **Controlador** dos dados de conta | Escala Legal 5x2 | Usuários do painel (`admin`, `gerente`, `usuario`), aceites legais, logs de acesso. |
+| **Operador** dos dados dos frentistas | Escala Legal (plataforma) | Trata os dados por conta e conforme instruções do cliente. |
+| **Controlador** dos dados de conta | Escala Legal | Usuários do painel (`admin`, `gerente`, `usuario`), aceites legais, logs de acesso. |
 
 ## 2. Inventário de Dados Pessoais
 
@@ -27,12 +27,12 @@
 ## 3. Controles Já Implementados
 
 - CPF validado (mod11), **mascarado** no mural e no App da Equipe (`•••.XXX.XXX-••`).
-- Senhas com PBKDF2-HMAC-SHA256; tokens de `/equipe` e de reset de senha guardados apenas como hash SHA-256.
+- Senhas com PBKDF2-HMAC-SHA256; resposta JSON de `POST /api/login` sanitizada por allowlist estrita sem expor `password_hash` (PR [#18](https://github.com/mrdanreal/escala-posto/pull/18)); tokens de `/equipe` e de reset de senha guardados apenas como hash SHA-256.
 - Isolamento multi-tenant por `organization_id` em todas as rotas operacionais.
 - Segredos de integração exibidos mascarados; valores em claro só no momento da geração.
 - Resposta genérica no "esqueci minha senha" (evita enumeração de contas).
-- Aceite versionado e auditável dos Termos/Marco Legal com data, IP e navegador (`2026.1` vigente; evolução para `2026.2` na frente 12x36 com re-aceite obrigatório `HTTP 428`).
-- Backups do PostgreSQL fora do Railway criptografados na origem (AES-256-CBC + HMAC-SHA256) antes do envio ao bucket privado Cloudflare R2, sem uso de artifacts públicos no GitHub Actions (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15); ativação final em andamento).
+- Aceite versionado e auditável dos Termos/Marco Legal com data, IP e navegador (`2026.2` vigente desde o PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), com re-aceite obrigatório `HTTP 428`).
+- Backups do PostgreSQL fora do Railway criptografados na origem (AES-256-CBC + HMAC-SHA256) antes do envio ao bucket privado Cloudflare R2, sem uso de artifacts públicos no GitHub Actions — ativos e validados ponta a ponta em produção desde 15/12/2026 com PostgreSQL no Railway (`airy-hope`) e bucket `escalaposto` em jurisdição EU (`<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`) (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15), PR [#20](https://github.com/mrdanreal/escala-posto/pull/20)).
 
 ## 4. Lacunas e Ações
 

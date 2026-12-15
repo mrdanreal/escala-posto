@@ -24,7 +24,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
 | **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
 | **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 6h (alinhado ao RTO) | Revisões pós-incidente |
-| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras 5x2 atuais + 3 regras 12x36 previstas em [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md)) | 100% | `tests/test_solver.py` |
+| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de 71 testes) | 100% | `tests/test_solver.py` |
 
 ## 3. Operação
 
@@ -33,7 +33,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Disponibilidade** | % do tempo com `GET https://escalaposto.com.br/` respondendo `200` | ≥ 99,5% mensal | Monitor externo (a implantar) |
 | **Tempo de geração de escala (p95)** | Duração de `POST /generate` | ≤ 10s | Logs/métricas (a implantar) |
 | **Entregas de webhook bem-sucedidas** | % de `webhook_result.sent = true` | ≥ 98% | Registro de entregas (a implantar, ADR-0007) |
-| **Backups testados** | Testes de restauração com sucesso no trimestre via `.github/workflows/backup-verify-restore.yml` (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15); 1º ensaio na ativação final) | 1 por trimestre | GitHub Actions / evidência na tarefa |
+| **Backups testados** | Testes de restauração com sucesso no trimestre via `.github/workflows/backup-verify-restore.yml` (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15), PR [#20](https://github.com/mrdanreal/escala-posto/pull/20); rotina 6h ativa e 1º ensaio ponta a ponta validado **verde** em 15/12/2026 no bucket `escalaposto` / R2 EU) | 1 por trimestre | GitHub Actions / evidência na tarefa |
 | **Atendimento no prazo** | % de chamados com primeira resposta dentro do SLA | ≥ 90% | Tracker / suporte |
 
 ## 4. Consultas de Apoio (executar no banco de produção, somente leitura)

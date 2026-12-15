@@ -1,6 +1,6 @@
 # Governança do Projeto: Papéis, Atores, RACI e Cadência
 
-Este documento define **quem decide, quem executa e quem é consultado** no Escala Legal 5x2, e com que frequência o projeto é revisado. Papéis marcados como **"A designar"** são lacunas conhecidas: hoje essas responsabilidades se acumulam no Patrocinador.
+Este documento define **quem decide, quem executa e quem é consultado** no Escala Legal, e com que frequência o projeto é revisado. Papéis marcados como **"A designar"** são lacunas conhecidas: hoje essas responsabilidades se acumulam no Patrocinador.
 
 ---
 
@@ -33,11 +33,11 @@ Este documento define **quem decide, quem executa e quem é consultado** no Esca
 
 | Fornecedor | Uso | Risco associado (ver [Riscos](RISCOS.md)) |
 | --- | --- | --- |
-| **Railway** | Hospedagem, serviço PostgreSQL (provisionado; ativação via `DATABASE_URL` em andamento) / Volume `/data`, HTTPS no domínio `https://escalaposto.com.br/`, deploy automático. | Indisponibilidade, ausência de backups nativos (R-05), perda de volume, limites de plano (R-13). |
-| **Cloudflare (DNS + R2)** | DNS do domínio `escalaposto.com.br` e bucket privado **R2** (criado) para armazenar backups criptografados do PostgreSQL a cada 6h (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15), ADR-0008). | Indisponibilidade de DNS/R2 (R-13), ativação pendente dos secrets ou perda da chave `BACKUP_ENCRYPTION_KEY` (R-05, R-11). |
+| **Railway** | Hospedagem, serviço **PostgreSQL** ativo (projeto `airy-hope`), HTTPS no domínio `https://escalaposto.com.br/`, deploy automático. | Indisponibilidade, ausência de backups nativos (R-05, mitigado com R2), limites de plano (R-13). |
+| **Cloudflare (DNS + R2)** | DNS do domínio `escalaposto.com.br` e bucket privado **R2** `escalaposto` (jurisdição EU — `<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`) ativo para backups criptografados do PostgreSQL a cada 6h (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15), PR [#20](https://github.com/mrdanreal/escala-posto/pull/20), [ADR-0008](../adr/0008-backup-criptografado-postgres-cloudflare-r2.md)). | Indisponibilidade de DNS/R2 (R-13) ou perda da chave `BACKUP_ENCRYPTION_KEY` (R-11). |
 | **Resend / provedor SMTP** | E-mail transacional (boas-vindas, reset de senha, escala publicada); pendente conta dedicada `@escalaposto.com.br`. | Entregabilidade, credenciais. |
 | **GitHub** | Código-fonte, PRs, CI e workflows de backup/ensaio de restauração (GitHub Actions). | Acesso indevido, vazamento de secrets (R-11), indisponibilidade do CI. |
-| **Google OR-Tools** | Motor CP-SAT (escala 5x2 e frente 12x36 em implementação). | Mudanças de API entre versões (`ortools>=9.11`). |
+| **Google OR-Tools** | Motor CP-SAT (escalas `5x2`, `12x36`, convivência mista e reforço desejado por turno/dia da semana). | Mudanças de API entre versões (`ortools>=9.11`). |
 | **CDNs (Tailwind CSS, Google Fonts)** | Estilo do frontend no navegador. | Bloqueio em redes restritas (R-15). |
 | **Gateway de Pagamento (Fase 3: Asaas ou Stripe)** | Cobrança recorrente integrada ao `billing_status` + separação Landing Page `/` e `/app` (próxima onda planejada). | Decisão pendente — registrar em ADR (R-12). |
 
@@ -90,13 +90,13 @@ Este documento define **quem decide, quem executa e quem é consultado** no Esca
 | **Revisão pós-incidente** | Até 5 dias úteis após P1/P2 | Mantenedor, Suporte | Linha do tempo do incidente | Causa raiz, ações corretivas no tracker |
 | **Planejamento de fase** | Ao fim de cada fase do roadmap | PO, Mantenedor | KPIs, riscos, backlog | Escopo e critérios de saída da próxima fase |
 
-### 4.1 Marcos de Revisão Agendados (Lembretes)
+### 4.1 Marcos de Revisão Agendados e Entregas Recentes (atualizado em 15/12/2026)
 
-| Marco | O que revisar / executar | Dono |
+| Marco / Frente | Status / O que revisar ou executar | Dono |
 | --- | --- | --- |
-| **Ativação final de PostgreSQL + Backup R2 (em andamento)** | PR [#15](https://github.com/mrdanreal/escala-posto/pull/15) entregue, PostgreSQL provisionado no Railway e bucket privado R2 criados. Falta ligar `DATABASE_URL` no serviço web, cadastrar os 6 secrets no GitHub Actions, rodar o 1º backup (`.github/workflows/backup.yml`) e validar o 1º ensaio de restauração (`backup-verify-restore.yml`) — fechando o risco R-05. | Mantenedor |
+| **PostgreSQL + Backup R2 (6h)** | **Ativo e validado ponta a ponta em produção (15/12/2026):** workflows `Backup PostgreSQL -> Cloudflare R2 (6h)` (`.github/workflows/backup.yml`) e `Ensaio de Restauração (Backup R2)` (`.github/workflows/backup-verify-restore.yml`) executados com sucesso (verdes), validando backup + descriptografia + restauração ponta a ponta com PostgreSQL no Railway (`airy-hope`) e bucket privado `escalaposto` no Cloudflare R2 com jurisdição EU (`<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`), com diagnóstico S3/R2 e `User-Agent` explícito (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15), PR [#20](https://github.com/mrdanreal/escala-posto/pull/20)). Risco **R-05** mitigado; manter o ensaio trimestral via `backup-verify-restore.yml`. | Mantenedor |
+| **Escala 12x36, Reforço Desejado, Segurança e UX (`PRs #17–#21`)** | **Entregues na `main` (71/71 testes passando):** PR [#17](https://github.com/mrdanreal/escala-posto/pull/17) (escala `12x36` Art. 59-A CLT + convivência mista `5x2+12x36`, `CLT-EC141-2026.2`, Marco Legal `2026.2`, hash dual `v1`/`v2`), PR [#18](https://github.com/mrdanreal/escala-posto/pull/18) (segurança: remoção de `password_hash` do JSON de `POST /api/login`), PR [#19](https://github.com/mrdanreal/escala-posto/pull/19) (reforço desejado soft por turno e dia da semana `seg`–`dom` compatível com `5x2`, `12x36` e `repair.py`), PR [#20](https://github.com/mrdanreal/escala-posto/pull/20) (diagnóstico seguro S3/R2 + `User-Agent` em `scripts/backup_r2.py`) e PR [#21](https://github.com/mrdanreal/escala-posto/pull/21) (limpeza da tela `Início & Fluxo` para `admin`/`gerente`, removendo *Primeiro Ciclo do Posto* e colapsando *Configuração Inicial do Posto* sob demanda após setup). Submeter regras `12x36` / Marco Legal `2026.2` a parecer jurídico quando a consultoria for contratada. | PO / Mantenedor |
 | **E-mail dedicado e aquisição (`escalaposto.com.br`)** | Domínio `https://escalaposto.com.br/` ativo com HTTPS no Railway e DNS na Cloudflare. Pendentes: criar e-mail dedicado `@escalaposto.com.br` (substituindo o provisório `criaescalafacil@gmail.com` em `app_settings.support_email` e `MAIL_FROM`), garantir `APP_BASE_URL=https://escalaposto.com.br` e estruturar campanha Google Ads isolada. | PO / Mantenedor |
-| **Frente Escala 12x36 (em implementação)** | Plano aprovado em 14/12/2026 nos 5 pontos de decisão ([ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md)): convivência mista `5x2` + `12x36`, Art. 59-A CLT no nível da escala, teto parametrizável default `720 min`, Súmula 60 II + redução `52m30s`, feriados compensados + flag CCT, trava `1x1` mulheres (Art. 386 CLT), Marco Legal `2026.2` (re-aceite `428`) e hash dual `v1`/`v2`. Submeter a parecer jurídico quando a consultoria for contratada. | PO / Mantenedor |
 | **Próxima onda — Fase 3 (Landing Page + Cobrança)** | Separar Landing Page (`/`) da aplicação (`/app`), decidir gateway recorrente (Asaas vs. Stripe via ADR) e integrar webhooks diretamente ao `billing_status` (automatizando o gate `HTTP 402`). | PO / Mantenedor |
 | **~1 mês após entrada em produção** | Revisar todos os papéis em aberto (2º revisor, suporte N1–N2, consultoria jurídica, encarregado LGPD). Ao designar 2º revisor, habilitar exigência de 1 aprovação + Code Owner na proteção da `main`. | PO |
 
