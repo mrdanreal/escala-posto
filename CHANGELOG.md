@@ -12,6 +12,11 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 ## [Não lançado]
 
 ### Adicionado
+- **Separação da Landing Page pública (`/`) e SPA autenticada (`/app`):**
+  - Nova Landing Page responsiva sem build step (`static/landing.html`, `static/landing.js`) na raiz `/` com Hero focado em escalas 5x2 e 12x36, transição EC 141/2026 (`44h → 42h → 40h`), Laudo Técnico-Trabalhista assinado SHA-256, diferenciais (zero burocracia, auditoria CLT 10 regras, App da Equipe `/equipe`, ponte Folha/REP-P Portaria 671), tabela transparente de planos com toggle Mensal/Anual (-20%), FAQ jurídico/operacional e CTAs diretos para `/app#signup` e `/app`.
+  - Rota `/app` (e `/app/`) servindo a SPA de gestão (`static/index.html`) com deep-linking de autenticação (`#signup`, `?mode=signup`, `#forgot`, `#reset-token=...`, `?token=...`) e link de retorno para `/`.
+  - Compatibilidade preservada para links de recuperação de senha: e-mails de `POST /api/auth/forgot-password` agora apontam para `{APP_BASE_URL}/app#reset-token=...` (sem duplicar `/app`), nova rota de redirecionamento `GET /reset-password` → `/app#reset` / `/app#reset-token=...` e redirecionamento automático em `/` para links legados `/#reset-token=...`.
+  - `Cache-Control: no-cache` estendido no middleware de segurança para `/`, `/app`, `/app/` e `/equipe`.
 - **Reforço desejado e capacidade individualizada por turno e dia da semana (`seg`–`dom`)** ([#19](https://github.com/mrdanreal/escala-posto/pull/19)):
   - Banco (`database.py`) e API (`main.py`): novas colunas aditivas e idempotentes em `shifts` (`desired_staff`, `min_staff_by_weekday_json`, `desired_staff_by_weekday_json`) para SQLite e PostgreSQL, com 100% de retrocompatibilidade e validação `desejado >= mínimo` (HTTP 422).
   - Motor CP-SAT (`solver.py`) e reparo mid-month (`repair.py`): mínimo por dia da semana como restrição rígida e desejado como meta `soft` calibrada (`WEIGHT_DESIRED_DEFICIT = 10` + desempate côncavo `WEIGHT_DESIRED_ZERO_REINF = 2`), compatível com `5x2`, `12x36` e modo misto, sem nunca gerar `INFEASIBLE` nem violar CLT/equidade de domingos.
