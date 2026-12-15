@@ -1,6 +1,6 @@
 # Gestão do Projeto
 
-Documentos de gestão, governança e operação do Escala Legal 5x2. A documentação técnica fica em [`docs/`](../) e as decisões de arquitetura em [`docs/adr/`](../adr/README.md).
+Documentos de gestão, governança e operação do Escala Legal (`https://escalaposto.com.br/` — escalas 5x2 e frente 12x36 em implementação). A documentação técnica fica em [`docs/`](../) e as decisões de arquitetura em [`docs/adr/`](../adr/README.md).
 
 | Documento | Conteúdo |
 | --- | --- |
