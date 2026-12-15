@@ -1,6 +1,6 @@
 # Gestão do Projeto
 
-Documentos de gestão, governança e operação do Escala Legal (`https://escalaposto.com.br/` — escalas `5x2`, `12x36`, convivência mista e reforço desejado por turno/dia da semana). A documentação técnica fica em [`docs/`](../) e as decisões de arquitetura em [`docs/adr/`](../adr/README.md).
+Documentos de gestão, governança e operação do Escala Legal (`https://escalaposto.com.br/` — Landing Page pública em `/`, SPA autenticada em `/app`, App da Equipe em `/equipe`, escalas `5x2`, `12x36`, convivência mista, reforço desejado por turno/dia da semana e cobrança recorrente via Asaas v3 + Cortesia/Convites Beta). A documentação técnica fica em [`docs/`](../) e as decisões de arquitetura em [`docs/adr/`](../adr/README.md).
 
 | Documento | Conteúdo |
 | --- | --- |
