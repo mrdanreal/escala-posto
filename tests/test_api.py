@@ -1020,3 +1020,195 @@ def test_login_nao_expoe_password_hash(tmp_path):
         ctx = main_mod._build_user_context(conn, full_row)
         assert "password_hash" not in ctx
         assert "created_at" not in ctx
+
+
+def test_api_desired_staff_por_dia_semana_validacao_geracao_publicacao_e_export(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    st_id = client.get("/api/stations").json()[0]["id"]
+
+    # Validação HTTP 422: desejado < mínimo (global)
+    r_bad_global = client.put(
+        f"/api/stations/{st_id}/config",
+        json={
+            "shifts": [
+                {"name": "Manhã", "start_hhmm": "05:00", "end_hhmm": "13:00", "break_minutes": 60, "min_staff": 3, "desired_staff": 2}
+            ],
+            "employees": [{"id": "E1", "name": "Carlos", "gender": "M", "fixed_shift": "Manhã"}],
+        },
+    )
+    assert r_bad_global.status_code == 422
+
+    # Validação HTTP 422: desejado por dia < mínimo daquele dia
+    r_bad_wd = client.put(
+        f"/api/stations/{st_id}/config",
+        json={
+            "shifts": [
+                {
+                    "name": "Manhã",
+                    "start_hhmm": "05:00",
+                    "end_hhmm": "13:00",
+                    "break_minutes": 60,
+                    "min_staff": 2,
+                    "min_staff_by_weekday": {"sex": 3},
+                    "desired_staff_by_weekday": {"sex": 2},
+                }
+            ],
+            "employees": [{"id": "E1", "name": "Carlos", "gender": "M", "fixed_shift": "Manhã"}],
+        },
+    )
+    assert r_bad_wd.status_code == 422
+
+    # Configuração válida com reforço desejado em sexta/sábado e mínimo reduzido no domingo
+    shifts_payload = [
+        {
+            "name": "Manhã",
+            "start_hhmm": "05:00",
+            "end_hhmm": "13:00",
+            "break_minutes": 60,
+            "min_staff": 2,
+            "desired_staff": None,
+            "min_staff_by_weekday": {"dom": 1},
+            "desired_staff_by_weekday": {"sex": 3, "sab": 3},
+            "regime": "5x2",
+            "intrajornada_mode": "granted",
+        }
+    ]
+    emps_payload = [
+        {"id": "E1", "name": "Carlos", "gender": "M", "fixed_shift": "Manhã"},
+        {"id": "E2", "name": "João", "gender": "M", "fixed_shift": "Manhã"},
+        {"id": "E3", "name": "Ana", "gender": "F", "fixed_shift": "Manhã"},
+        {"id": "E4", "name": "Mariana", "gender": "F", "fixed_shift": "Manhã"},
+    ]
+    r_put = client.put(f"/api/stations/{st_id}/config", json={"shifts": shifts_payload, "employees": emps_payload})
+    assert r_put.status_code == 200
+
+    # Round-trip via GET /config preserva min_staff_by_weekday e desired_staff_by_weekday
+    cfg = client.get(f"/api/stations/{st_id}/config").json()
+    sh_cfg = cfg["shifts"][0]
+    assert sh_cfg["min_staff"] == 2
+    assert sh_cfg["desired_staff"] is None
+    assert sh_cfg["min_staff_by_weekday"] == {"dom": 1}
+    assert sh_cfg["desired_staff_by_weekday"] == {"sex": 3, "sab": 3}
+
+    # Geração via API inclui coverage_summary e shift_coverage por dia
+    r_gen = client.post(
+        f"/api/stations/{st_id}/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 35,
+            "holidays": [],
+            "shifts": shifts_payload,
+            "employees": emps_payload,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    gen = r_gen.json()
+    assert gen["consistency"]["error_count"] == 0
+    cs = gen["coverage_summary"]
+    assert cs["has_desired_targets"] is True
+    assert cs["desired_target_periods"] == 10
+    assert cs["desired_met_periods"] == 10
+    assert gen["days"][4]["shift_coverage"]["Manhã"]["status"] == "desired_met"
+
+    # Publicação funciona normalmente e export.json carrega coverage_summary e campos nos shifts
+    sched_id = gen["schedule_id"]
+    r_pub = client.post(f"/api/schedules/{sched_id}/publish")
+    assert r_pub.status_code == 200
+    ej = client.get(f"/api/schedules/{sched_id}/export.json").json()
+    assert ej["coverage_summary"]["desired_met_periods"] == 10
+    assert ej["shifts"][0]["desired_staff_by_weekday"] == {"sex": 3, "sab": 3}
+    assert ej["shifts"][0]["min_staff_by_weekday"] == {"dom": 1}
+
+    # Publicação também é permitida quando desejado não é 100% atingido (equipe enxuta no mínimo obrigatório)
+    shifts_tight = [
+        {
+            "name": "Manhã",
+            "start_hhmm": "05:00",
+            "end_hhmm": "13:00",
+            "break_minutes": 60,
+            "min_staff": 2,
+            "desired_staff": 4,
+            "regime": "5x2",
+            "intrajornada_mode": "granted",
+        }
+    ]
+    emps_tight = [
+        {"id": "E1", "name": "Carlos", "gender": "M", "fixed_shift": "Manhã"},
+        {"id": "E2", "name": "João", "gender": "M", "fixed_shift": "Manhã"},
+        {"id": "E3", "name": "Pedro", "gender": "M", "fixed_shift": "Manhã"},
+    ]
+    r_gen_tight = client.post(
+        f"/api/stations/{st_id}/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 35,
+            "holidays": [],
+            "shifts": shifts_tight,
+            "employees": emps_tight,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen_tight.status_code == 200
+    gen_tight = r_gen_tight.json()
+    assert gen_tight["consistency"]["error_count"] == 0
+    assert gen_tight["coverage_summary"]["desired_at_min_periods"] > 0
+    assert client.post(f"/api/schedules/{gen_tight['schedule_id']}/publish").status_code == 200
+
+
+def test_migracao_idempotente_colunas_desired_staff(tmp_path, monkeypatch):
+    import importlib
+    import sqlite3
+
+    db_file = tmp_path / "legacy_pre_desired.db"
+    conn = sqlite3.connect(db_file)
+    conn.executescript(
+        """
+        CREATE TABLE stations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, code TEXT DEFAULT '');
+        CREATE TABLE shifts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            station_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            start_hhmm TEXT NOT NULL,
+            end_hhmm TEXT NOT NULL,
+            break_minutes INTEGER NOT NULL DEFAULT 60,
+            min_staff INTEGER NOT NULL DEFAULT 2,
+            regime TEXT NOT NULL DEFAULT '5x2',
+            intrajornada_mode TEXT NOT NULL DEFAULT 'granted'
+        );
+        INSERT INTO stations (id, name, code) VALUES (1, 'Posto Legado', 'L01');
+        INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff)
+            VALUES (1, 'Manhã', '06:00', '14:00', 60, 2);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    import database as db_mod
+    monkeypatch.setattr(db_mod, "DB_PATH", str(db_file))
+    monkeypatch.setattr(db_mod, "DATABASE_URL", "")
+    # Executa init_db() duas vezes para confirmar idempotência
+    db_mod.init_db()
+    db_mod.init_db()
+
+    with db_mod.get_conn() as c:
+        cols = db_mod.get_table_columns(c, "shifts")
+        assert {"desired_staff", "min_staff_by_weekday_json", "desired_staff_by_weekday_json"}.issubset(cols)
+        sh = c.execute(
+            "SELECT desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json FROM shifts WHERE station_id = 1"
+        ).fetchone()
+        assert sh["desired_staff"] is None
+        assert sh["min_staff_by_weekday_json"] == "{}"
+        assert sh["desired_staff_by_weekday_json"] == "{}"
+
+    # Verifica também que a tradução de SQL para PostgreSQL aceita as colunas novas sem erro
+    for ddl in (
+        "ALTER TABLE shifts ADD COLUMN desired_staff INTEGER",
+        "ALTER TABLE shifts ADD COLUMN min_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE shifts ADD COLUMN desired_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}'",
+    ):
+        translated, ret_id = db_mod._translate_sql_for_postgres(ddl)
+        assert translated == ddl
+        assert ret_id is False

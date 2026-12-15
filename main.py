@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from database import (
     DB_INTEGRITY_ERRORS,
@@ -44,11 +44,13 @@ from solver import (
     DEFAULT_MAX_12X36_SHIFT_MIN,
     LEGAL_RULESET_VERSION,
     MIN_MAX_12X36_SHIFT_MIN,
+    WEEKDAY_LABELS_PT,
     EmployeeConfig,
     ShiftConfig,
     audit_schedule_consistency,
     compute_schedule_legal_hash,
     generate_schedule,
+    normalize_weekday_staff_map,
     verify_schedule_legal_hash,
 )
 from repair import (
@@ -482,6 +484,25 @@ def _normalize_holidays_from_db(raw_json: Optional[str]) -> list[dict]:
     return [{"date": d, "name": by_date[d]} for d in sorted(by_date.keys())]
 
 
+def _parse_shift_row(row) -> dict:
+    sd = dict(row)
+    sd["regime"] = sd.get("regime") or "5x2"
+    sd["intrajornada_mode"] = sd.get("intrajornada_mode") or "granted"
+    raw_des = sd.get("desired_staff")
+    sd["desired_staff"] = int(raw_des) if raw_des is not None else None
+    raw_min_wd = sd.pop("min_staff_by_weekday_json", "{}") or "{}"
+    raw_des_wd = sd.pop("desired_staff_by_weekday_json", "{}") or "{}"
+    try:
+        sd["min_staff_by_weekday"] = normalize_weekday_staff_map(json.loads(raw_min_wd))
+    except Exception:
+        sd["min_staff_by_weekday"] = {}
+    try:
+        sd["desired_staff_by_weekday"] = normalize_weekday_staff_map(json.loads(raw_des_wd))
+    except Exception:
+        sd["desired_staff_by_weekday"] = {}
+    return sd
+
+
 def compute_carryover_for_station(station_id: int, target_start_date: date) -> dict:
     with get_conn() as conn:
         emps = conn.execute(
@@ -489,7 +510,7 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
             (station_id,),
         ).fetchall()
         cur_shifts_rows = conn.execute(
-            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode FROM shifts WHERE station_id = ?",
+            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode FROM shifts WHERE station_id = ?",
             (station_id,),
         ).fetchall()
         scheds = conn.execute(
@@ -517,7 +538,7 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
     shift_defs: dict[str, ShiftConfig] = {}
     for sr in cur_shifts_rows:
         try:
-            sc_obj = ShiftConfig(**dict(sr))
+            sc_obj = ShiftConfig(**_parse_shift_row(sr))
             shift_defs[sc_obj.name] = sc_obj
         except Exception:
             pass
@@ -529,6 +550,9 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
                 end_hhmm=snap["end_hhmm"],
                 break_minutes=int(snap.get("break_minutes", 60)),
                 min_staff=int(snap.get("min_staff", 2)),
+                desired_staff=int(snap["desired_staff"]) if snap.get("desired_staff") is not None else None,
+                min_staff_by_weekday=snap.get("min_staff_by_weekday") or {},
+                desired_staff_by_weekday=snap.get("desired_staff_by_weekday") or {},
                 regime=str(snap.get("regime") or "5x2"),
                 intrajornada_mode=str(snap.get("intrajornada_mode") or "granted"),
             )
@@ -729,8 +753,31 @@ class ShiftPayload(BaseModel):
     end_hhmm: str
     break_minutes: int = Field(60, ge=0, le=240)
     min_staff: int = Field(2, ge=1, le=50)
+    desired_staff: Optional[int] = Field(None, ge=1, le=50)
+    min_staff_by_weekday: dict[str, int] = Field(default_factory=dict)
+    desired_staff_by_weekday: dict[str, int] = Field(default_factory=dict)
     regime: str = Field("5x2", pattern="^(5x2|12x36)$")
     intrajornada_mode: str = Field("granted", pattern="^(granted|indemnified)$")
+
+    @model_validator(mode="after")
+    def _validate_staffing_bounds(self):
+        self.min_staff_by_weekday = normalize_weekday_staff_map(
+            self.min_staff_by_weekday, f"mínimo por dia do turno '{self.name}'"
+        )
+        self.desired_staff_by_weekday = normalize_weekday_staff_map(
+            self.desired_staff_by_weekday, f"desejado por dia do turno '{self.name}'"
+        )
+        if self.desired_staff is not None and self.desired_staff < self.min_staff:
+            raise ValueError(
+                f"Turno '{self.name}': desejado ({self.desired_staff}) não pode ser menor que o mínimo ({self.min_staff})."
+            )
+        for wd_key, des_val in self.desired_staff_by_weekday.items():
+            eff_min = self.min_staff_by_weekday.get(wd_key, self.min_staff)
+            if des_val < eff_min:
+                raise ValueError(
+                    f"Turno '{self.name}' ({WEEKDAY_LABELS_PT[wd_key]}): desejado ({des_val}) não pode ser menor que o mínimo ({eff_min})."
+                )
+        return self
 
 
 class EmployeePayload(BaseModel):
@@ -1577,7 +1624,7 @@ def delete_station(station_id: int, user: dict = Depends(require_admin)):
 
 def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig], list[EmployeeConfig]]:
     shift_rows = conn.execute(
-        "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
+        "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
         (station_id,),
     ).fetchall()
     emp_rows = conn.execute(
@@ -1587,11 +1634,8 @@ def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig
 
     domain_shifts: list[ShiftConfig] = []
     for s in shift_rows:
-        sd = dict(s)
-        sd["regime"] = sd.get("regime") or "5x2"
-        sd["intrajornada_mode"] = sd.get("intrajornada_mode") or "granted"
         try:
-            domain_shifts.append(ShiftConfig(**sd))
+            domain_shifts.append(ShiftConfig(**_parse_shift_row(s)))
         except Exception:
             pass
 
@@ -1622,7 +1666,7 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
         holidays = _normalize_holidays_from_db(st_row["holidays_json"])
 
         shifts = conn.execute(
-            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
+            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
             (station_id,),
         ).fetchall()
         emps = conn.execute(
@@ -1680,7 +1724,7 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
         "default_num_days": st_row["default_num_days"],
         "billing_status": st_row["billing_status"] or "trial",
         "integration_auto_send": bool(st_row["integration_auto_send"]),
-        "shifts": [dict(s) for s in shifts],
+        "shifts": [_parse_shift_row(s) for s in shifts],
         "employees": employees_out,
         "history": [dict(h) for h in history],
         "latest_schedule_roster": latest_schedule_roster,
@@ -1758,8 +1802,23 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
         conn.execute("DELETE FROM shifts WHERE station_id = ?", (station_id,))
         conn.execute("DELETE FROM employees WHERE station_id = ?", (station_id,))
         conn.executemany(
-            "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff, regime, intrajornada_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            [(station_id, s.name, s.start_hhmm, s.end_hhmm, s.break_minutes, s.min_staff, s.regime, s.intrajornada_mode) for s in payload.shifts],
+            "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    station_id,
+                    s.name,
+                    s.start_hhmm,
+                    s.end_hhmm,
+                    s.break_minutes,
+                    s.min_staff,
+                    s.desired_staff,
+                    json.dumps(s.min_staff_by_weekday),
+                    json.dumps(s.desired_staff_by_weekday),
+                    s.regime,
+                    s.intrajornada_mode,
+                )
+                for s in payload.shifts
+            ],
         )
         conn.executemany(
             "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2218,11 +2277,15 @@ def _build_export_json_payload(
                 "end_hhmm": s.end_hhmm,
                 "break_minutes": s.break_minutes,
                 "min_staff": s.min_staff,
+                "desired_staff": s.desired_staff,
+                "min_staff_by_weekday": dict(s.min_staff_by_weekday),
+                "desired_staff_by_weekday": dict(s.desired_staff_by_weekday),
                 "regime": s.regime,
                 "intrajornada_mode": s.intrajornada_mode,
             }
             for s in domain_shifts
         ],
+        "coverage_summary": audited.get("coverage_summary"),
         "payroll_audit_summary": payroll_summary,
         "payroll_by_competence": audited.get("payroll_by_competence", []),
         "legal_report": audited.get("legal_report"),
@@ -2236,6 +2299,7 @@ def _build_export_json_payload(
                 "holiday_name": d.get("holiday_name", ""),
                 "assignments": d.get("assignments", {}),
                 "shift_counts": d.get("shift_counts", {}),
+                "shift_coverage": d.get("shift_coverage", {}),
             }
             for d in daily_days
         ],

@@ -8,7 +8,7 @@ Define como pedidos de clientes e incidentes são recebidos, classificados, aten
 
 | Canal | Quem usa | Observação |
 | --- | --- | --- |
-| E-mail de suporte (`app_settings.support_email`) | Clientes (`admin`, `gerente`) | Exibido na UI e nas mensagens de conta suspensa. **Canal provisório atual:** `criaescalafacil@gmail.com` (acesso de MrDan — atualizar `app_settings.support_email` no painel superadmin, pois o padrão do banco é `suporte@escalalegal.com.br`). **Lembrete antes de produção plena:** criar conta de e-mail dedicada de suporte e atualizar `app_settings.support_email` e `MAIL_FROM`. |
+| E-mail de suporte (`app_settings.support_email`) | Clientes (`admin`, `gerente`) | Exibido na UI e nas mensagens de conta suspensa. Domínio próprio `https://escalaposto.com.br/` já ativo com HTTPS (Railway) e DNS (Cloudflare). **Canal provisório atual:** `criaescalafacil@gmail.com` (acesso de MrDan — atualizar `app_settings.support_email` no painel superadmin, pois o padrão do banco é `suporte@escalalegal.com.br`). **Pendência:** criar conta de e-mail dedicada `@escalaposto.com.br` e atualizar `app_settings.support_email`, `MAIL_FROM` e `APP_BASE_URL=https://escalaposto.com.br`. |
 | WhatsApp prioritário | Clientes do plano Rede/Corporativo | Previsto nos planos comerciais; **a implantar**. |
 | Issues do GitHub (templates em `.github/ISSUE_TEMPLATE/`) | Equipe interna | Registro técnico de bugs e melhorias; **nunca** colar dados pessoais de clientes. |
 | Monitoramento / logs do Railway | Mantenedor | Fonte de detecção de incidentes (ver §5). |
@@ -48,7 +48,7 @@ Horário de suporte padrão aprovado: dias úteis, 08h–18h (horário de Brasí
 
 | Item | Situação | Proposta |
 | --- | --- | --- |
-| Monitor de disponibilidade externo | Não existe | Monitor HTTP a cada 1–5 min em `GET /` com alerta por e-mail/WhatsApp. |
+| Monitor de disponibilidade externo | Não existe | Monitor HTTP a cada 1–5 min em `GET https://escalaposto.com.br/` (ou `/health`) com alerta por e-mail/WhatsApp. |
 | Endpoint de saúde que valide o banco | Não existe (`/` só serve HTML) | Criar `GET /health` executando `SELECT 1` e retornando `200`/`503`. |
 | Alerta de erros 5xx | Não existe | Rastreamento de exceções (ex.: Sentry) ou alerta sobre logs do Railway. |
 | Registro de entregas de webhook/e-mail | Não persistido | Tabela de entregas com status e reenvio (ver ADR-0007). |

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from scripts.backup_r2 import (
+    BACKUP_USER_AGENT,
     BackupError,
     R2Client,
     R2Config,
@@ -17,6 +18,7 @@ from scripts.backup_r2 import (
     decrypt_file,
     download_and_decrypt_backup,
     encrypt_file,
+    extract_s3_error_detail,
     hmac_sha256_file,
     meta_key_for_backup,
     parse_backup_timestamp,
@@ -108,6 +110,8 @@ def test_sigv4_headers_deterministico_e_ordena_query():
     assert url1 == url2 == "https://acc123.r2.cloudflarestorage.com/meu-bucket?list-type=2&prefix=backups%2Fpostgres%2F"
     assert h1["Authorization"] == h2["Authorization"]
     assert "Credential=AKIA_TEST/20261213/auto/s3/aws4_request" in h1["Authorization"]
+    assert "SignedHeaders=host;x-amz-content-sha256;x-amz-date," in h1["Authorization"]
+    assert h1["User-Agent"] == BACKUP_USER_AGENT == "escala-posto-backup/1.0"
 
 
 def test_retencao_respeita_janela_e_piso_min_keep():
@@ -142,6 +146,7 @@ def test_parse_backup_timestamp_e_meta_key():
 def test_r2_client_end_to_end_upload_list_download_e_hmac_tamper(tmp_path: Path):
     storage: dict[str, bytes] = {}
     auth_headers_seen: list[str] = []
+    user_agents_seen: list[str] = []
 
     class MockS3Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002
@@ -149,6 +154,7 @@ def test_r2_client_end_to_end_upload_list_download_e_hmac_tamper(tmp_path: Path)
 
         def do_PUT(self):
             auth_headers_seen.append(self.headers.get("Authorization", ""))
+            user_agents_seen.append(self.headers.get("User-Agent", ""))
             length = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(length)
             key = urllib.parse.unquote(self.path.lstrip("/"))
@@ -158,6 +164,7 @@ def test_r2_client_end_to_end_upload_list_download_e_hmac_tamper(tmp_path: Path)
 
         def do_GET(self):
             auth_headers_seen.append(self.headers.get("Authorization", ""))
+            user_agents_seen.append(self.headers.get("User-Agent", ""))
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
             if qs.get("list-type") == ["2"]:
@@ -233,6 +240,7 @@ def test_r2_client_end_to_end_upload_list_download_e_hmac_tamper(tmp_path: Path)
         listed = client.list_objects()
         assert {o["key"] for o in listed} == {dump_key, meta_key}
         assert all(h.startswith("AWS4-HMAC-SHA256 ") for h in auth_headers_seen)
+        assert user_agents_seen and all(ua == BACKUP_USER_AGENT for ua in user_agents_seen)
 
         # Download + verificação HMAC + descriptografia + SHA-256
         out_dump = tmp_path / "downloaded.dump"
@@ -252,6 +260,144 @@ def test_r2_client_end_to_end_upload_list_download_e_hmac_tamper(tmp_path: Path)
 
         client.delete_object(dump_key)
         assert len(client.list_objects()) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_extract_s3_error_detail_xml_waf_e_sem_vazamento():
+    xml_access_denied = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b"<Error>"
+        b"<Code>AccessDenied</Code>"
+        b"<Message>Access Denied for key AKIA_SENSITIVE_123</Message>"
+        b"<RequestId>REQ-999</RequestId>"
+        b"</Error>"
+    )
+    assert extract_s3_error_detail(xml_access_denied) == "Code=AccessDenied"
+
+    xml_with_ns = (
+        b'<Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+        b"<Code>SignatureDoesNotMatch</Code>"
+        b"<AWSAccessKeyId>AKIA_SECRET</AWSAccessKeyId>"
+        b"<StringToSign>SENSITIVE_STS</StringToSign>"
+        b"</Error>"
+    )
+    assert extract_s3_error_detail(xml_with_ns) == "Code=SignatureDoesNotMatch"
+
+    xml_invalid_code = b"<Error><Code>invalid code with secret=123</Code></Error>"
+    assert extract_s3_error_detail(xml_invalid_code) is None
+
+    cf_html = b"<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>Ray ID: abc</body></html>"
+    assert extract_s3_error_detail(cf_html, {"Server": "cloudflare", "Content-Type": "text/html"}) == "Cloudflare/WAF"
+    assert extract_s3_error_detail(b"error code: 1010") == "Cloudflare/WAF"
+    assert extract_s3_error_detail(b"", {"cf-mitigated": "challenge"}) == "Cloudflare/WAF"
+
+    # Resposta vazia com Server: cloudflare sem HTML/mitigation não é rotulada como WAF
+    assert extract_s3_error_detail(b"", {"Server": "cloudflare"}) is None
+
+    # Corpo não-XML arbitrário nunca é ecoado
+    assert extract_s3_error_detail(b"Authorization: AWS4 secret=SUPERSECRET") is None
+
+
+def test_r2_client_http_error_inclui_codigo_xml_ou_waf_sem_vazar_segredos():
+    responses: list[tuple[int, dict[str, str], bytes]] = [
+        (
+            403,
+            {"Content-Type": "application/xml"},
+            (
+                b'<?xml version="1.0" encoding="UTF-8"?>'
+                b"<Error><Code>AccessDenied</Code>"
+                b"<Message>SecretToken=NAO_VAZAR</Message></Error>"
+            ),
+        ),
+        (
+            403,
+            {"Content-Type": "application/xml"},
+            (
+                b'<Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                b"<Code>InvalidAccessKeyId</Code>"
+                b"<AWSAccessKeyId>TEST_AK_NAO_VAZAR</AWSAccessKeyId></Error>"
+            ),
+        ),
+        (
+            404,
+            {"Content-Type": "application/xml"},
+            b"<Error><Code>NoSuchBucket</Code><BucketName>segredo-bucket</BucketName></Error>",
+        ),
+        (
+            403,
+            {"Content-Type": "text/html", "Server": "cloudflare", "CF-RAY": "8f1234567890-GRU"},
+            b"<!DOCTYPE html><html><title>Attention Required! | Cloudflare</title><body>Blocked</body></html>",
+        ),
+        (
+            403,
+            {"Content-Type": "text/plain"},
+            b"Authorization: AWS4-HMAC-SHA256 Signature=SEGREDOS_AQUI",
+        ),
+    ]
+    call_idx = 0
+    user_agents_seen: list[str] = []
+
+    class ErrorS3Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_PUT(self):
+            nonlocal call_idx
+            user_agents_seen.append(self.headers.get("User-Agent", ""))
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            status, hdrs, body = responses[call_idx]
+            call_idx += 1
+            self.send_response(status)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ErrorS3Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cfg = R2Config(
+            endpoint=f"http://127.0.0.1:{port}",
+            bucket="escala-backups",
+            access_key_id="TEST_AK",
+            secret_access_key="TEST_SK",
+        )
+        client = R2Client(cfg)
+
+        with pytest.raises(BackupError) as exc1:
+            client.put_bytes("backups/postgres/a.dump.enc", b"payload")
+        assert str(exc1.value) == "Erro HTTP 403 (Code=AccessDenied) ao executar PUT no storage R2/S3."
+        assert "NAO_VAZAR" not in str(exc1.value)
+
+        with pytest.raises(BackupError) as exc2:
+            client.put_bytes("backups/postgres/a.dump.enc", b"payload")
+        assert str(exc2.value) == "Erro HTTP 403 (Code=InvalidAccessKeyId) ao executar PUT no storage R2/S3."
+        assert "TEST_AK_NAO_VAZAR" not in str(exc2.value)
+
+        with pytest.raises(BackupError) as exc3:
+            client.put_bytes("backups/postgres/a.dump.enc", b"payload")
+        assert str(exc3.value) == "Erro HTTP 404 (Code=NoSuchBucket) ao executar PUT no storage R2/S3."
+        assert "segredo-bucket" not in str(exc3.value)
+
+        with pytest.raises(BackupError) as exc4:
+            client.put_bytes("backups/postgres/a.dump.enc", b"payload")
+        assert str(exc4.value) == "Erro HTTP 403 (Cloudflare/WAF) ao executar PUT no storage R2/S3."
+        assert "8f1234567890" not in str(exc4.value)
+
+        with pytest.raises(BackupError) as exc5:
+            client.put_bytes("backups/postgres/a.dump.enc", b"payload")
+        assert str(exc5.value) == "Erro HTTP 403 ao executar PUT no storage R2/S3."
+        assert "SEGREDOS_AQUI" not in str(exc5.value)
+
+        assert len(user_agents_seen) == 5
+        assert all(ua == BACKUP_USER_AGENT for ua in user_agents_seen)
     finally:
         server.shutdown()
         server.server_close()
