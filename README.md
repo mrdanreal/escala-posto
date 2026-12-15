@@ -23,7 +23,7 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 - **Otimização:** Google OR-Tools (`cp_model` / CP-SAT)
 - **Persistência (dual backend):** **PostgreSQL** (`psycopg2-binary` via `DATABASE_URL`) ou **SQLite3** nativo (`<DATA_DIR>/escala.db`, padrão local/single-instance)
 - **E-mail Transacional:** Resend API (`RESEND_API_KEY`), SMTP (`SMTP_HOST`) ou `log_fallback` em desenvolvimento
-- **Frontend:** HTML + Tailwind CSS (CDN) + Vanilla JS (sem build step) — SPA de gestão (`/`) e App da Equipe (`/equipe`)
+- **Frontend:** HTML + Tailwind CSS (CDN) + Vanilla JS (sem build step) — Landing Page pública (`/`), SPA de gestão (`/app`) e App da Equipe (`/equipe`)
 - **Testes:** `pytest` + `httpx` (FastAPI `TestClient`) — **46 testes**
 - **Deploy:** Railway (`railway.json`, builder `RAILPACK`, PostgreSQL gerenciado ou Volume `/data`)
 
@@ -39,7 +39,8 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 | `repair.py` | Reparo mid-month em CP-SAT (`plan_schedule_repair`), assistente de cobertura pontual (`coverage_candidates`) e diff por funcionário (`diff_schedules`). |
 | `legal.py` | Texto estruturado e versionado do Marco Legal Trabalhista e Termos de Uso (`DEFAULT_TERMS_VERSION = "2026.1"`). |
 | `mailer.py` | Provedor transacional de e-mail (Resend, SMTP ou `log_fallback` com `_dev_outbox`): boas-vindas, reset de senha e notificação de escala publicada/retificada. |
-| `static/index.html`, `static/app.js`, `static/styles.css` | SPA de gestão (Login/Signup/Reset de senha, modal de Marco Legal, Início, Wizard Nova Escala, Escala & Mural, Reparo/Retificação, Férias & Atestados, Equipe & Turnos, Histórico, Administração e Painel Superadmin). |
+| `static/landing.html`, `static/landing.js` | Landing Page pública servida em `/` (proposta de valor 5x2/12x36, EC 141/2026, tabela de planos Mensal/Anual -20%, FAQ e CTAs para `/app`). |
+| `static/index.html`, `static/app.js`, `static/styles.css` | SPA de gestão servida em `/app` (Login/Signup/Reset de senha, modal de Marco Legal, Início, Wizard Nova Escala, Escala & Mural, Reparo/Retificação, Férias & Atestados, Equipe & Turnos, Histórico, Administração e Painel Superadmin). |
 | `static/crew.html`, `static/crew.js` | App mobile da equipe servido em `/equipe`. |
 | `tests/test_solver.py` | 14 testes unitários do motor CP-SAT, auditoria CLT, laudo de 10 regras, competências e SHA-256. |
 | `tests/test_api.py` | 13 testes de integração de API (migração, RBAC, proxy/rate limit, CPF mod11, férias CLT, congelamento, exportações, webhooks e gate `402`). |

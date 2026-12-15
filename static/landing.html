@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="pt-BR" class="comfortable-ui scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Escala Legal 5x2 &amp; 12x36 — Escalas CLT para Postos de Combustíveis</title>
+  <meta name="description" content="Gere escalas 5x2 e 12x36 legais para postos de combustíveis em segundos. Transição automática EC 141/2026 (44h → 42h → 40h), Laudo Técnico-Trabalhista assinado SHA-256, App da Equipe (/equipe) e exportação para Folha e Ponto REP-P (Portaria 671)." />
+  <meta name="theme-color" content="#0B192C" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen antialiased selection:bg-teal-200 selection:text-teal-950">
+
+  <!-- ================= NAVBAR ================= -->
+  <header class="sticky top-0 z-40 bg-[#071221]/95 backdrop-blur-md border-b border-white/10 text-white">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <a href="/" class="flex items-center gap-3 shrink-0">
+        <div class="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center">
+          <svg class="w-6 h-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
+            <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
+            <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
+          </svg>
+        </div>
+        <div class="leading-tight">
+          <div class="flex items-center gap-2">
+            <span class="font-display font-extrabold text-lg tracking-tight">Escala Legal</span>
+            <span class="hidden sm:inline-flex px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">5x2 &amp; 12x36</span>
+          </div>
+          <span class="block text-[11px] text-slate-400">Para Postos de Combustíveis</span>
+        </div>
+      </a>
+
+      <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300" aria-label="Navegação principal">
+        <a href="#ec141" class="hover:text-white transition">EC 141/2026</a>
+        <a href="#recursos" class="hover:text-white transition">Diferenciais</a>
+        <a href="#planos" class="hover:text-white transition">Planos</a>
+        <a href="#faq" class="hover:text-white transition">FAQ Jurídico</a>
+      </nav>
+
+      <div class="hidden md:flex items-center gap-3">
+        <a href="/app" class="text-sm font-semibold text-slate-200 hover:text-white px-3 py-2 rounded-lg hover:bg-white/5 transition">
+          Já tenho conta / Entrar
+        </a>
+        <a href="/app#signup" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm transition">
+          Testar grátis 14 dias
+        </a>
+      </div>
+
+      <button
+        id="mobileMenuBtn"
+        type="button"
+        aria-label="Abrir menu"
+        aria-expanded="false"
+        aria-controls="mobileMenu"
+        class="md:hidden p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+      >
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+    </div>
+
+    <div id="mobileMenu" class="hidden md:hidden border-t border-white/10 bg-[#0B192C] px-4 py-4 space-y-3">
+      <div class="flex flex-col gap-2 text-sm font-medium text-slate-200">
+        <a href="#ec141" class="py-1.5 hover:text-teal-300 mobile-nav-link">Transição EC 141/2026</a>
+        <a href="#recursos" class="py-1.5 hover:text-teal-300 mobile-nav-link">Diferenciais</a>
+        <a href="#planos" class="py-1.5 hover:text-teal-300 mobile-nav-link">Planos e Preços</a>
+        <a href="#faq" class="py-1.5 hover:text-teal-300 mobile-nav-link">FAQ Jurídico</a>
+      </div>
+      <div class="pt-3 border-t border-white/10 flex flex-col gap-2.5">
+        <a href="/app#signup" class="w-full text-center bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm px-4 py-2.5 rounded-xl transition">
+          Testar grátis por 14 dias (sem cartão)
+        </a>
+        <a href="/app" class="w-full text-center border border-white/20 text-white font-semibold text-sm px-4 py-2.5 rounded-xl hover:bg-white/10 transition">
+          Já tenho conta / Entrar
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- ================= HERO ================= -->
+    <section class="login-hero text-white relative overflow-hidden">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 lg:py-24">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+          <div class="lg:col-span-7 space-y-7">
+            <div class="inline-flex flex-wrap items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-xs font-semibold">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
+              <span>CLT • EC nº 141/2026 (44h &rarr; 42h &rarr; 40h) • Portaria MTE 2.041/2026 • REP-P 671</span>
+            </div>
+
+            <h1 class="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-[1.12] tracking-tight text-white">
+              Escala <span class="text-teal-300">5x2 e 12x36</span> legal para seu posto em segundos — com Laudo SHA-256 e pronta para Folha e Ponto.
+            </h1>
+
+            <p class="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
+              Monte, audite, congele e entregue para a contabilidade escalas mensais sem risco trabalhista. Respeito automático à transição <strong class="text-white">EC 141/2026</strong>, domingos <strong class="text-white">1x1 (mulheres) e 2x1 (homens)</strong>, interjornada de 11h, Súmula 110 TST e exportação direta para <strong class="text-white">Folha e REP-P (Portaria 671)</strong>.
+            </p>
+
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 pt-1">
+              <a
+                href="/app#signup"
+                id="heroSignupCta"
+                class="inline-flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm sm:text-base px-6 py-3.5 rounded-xl shadow-lg shadow-amber-500/20 transition"
+              >
+                <span>Testar grátis por 14 dias (sem cartão)</span>
+                <span aria-hidden="true">&rarr;</span>
+              </a>
+              <a
+                href="/app"
+                id="heroLoginCta"
+                class="inline-flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-sm sm:text-base px-6 py-3.5 rounded-xl transition"
+              >
+                <span>Já tenho conta / Entrar</span>
+              </a>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-white/10 text-xs text-slate-300">
+              <div class="flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-teal-400 shrink-0"></span>
+                <span>Setup em &lt; 3 min</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-teal-400 shrink-0"></span>
+                <span>5x2 + 12x36 no posto</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-teal-400 shrink-0"></span>
+                <span>Laudo SHA-256</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-teal-400 shrink-0"></span>
+                <span>Cobrança por CNPJ</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Product Preview Mockup -->
+          <div class="lg:col-span-5">
+            <div class="rounded-2xl bg-slate-900/80 border border-white/15 shadow-2xl overflow-hidden backdrop-blur-sm">
+              <div class="px-5 py-3.5 bg-white/5 border-b border-white/10 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                  <span class="text-xs font-bold text-white tracking-wide">Posto Matriz • Dez/2026</span>
+                </div>
+                <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 text-[10px] font-bold uppercase tracking-wider">
+                  Publicada &amp; Congelada
+                </span>
+              </div>
+
+              <div class="p-5 space-y-4">
+                <!-- Mini Matrix -->
+                <div class="rounded-xl bg-[#071221] border border-white/10 p-3.5 space-y-2.5">
+                  <div class="flex items-center justify-between text-[11px] text-slate-400 font-semibold">
+                    <span>Mural da Equipe (5x2 + 12x36)</span>
+                    <span class="text-teal-300">Virada automática ativa</span>
+                  </div>
+                  <div class="grid grid-cols-6 gap-1.5 text-[10px] font-semibold text-center">
+                    <div class="text-left text-slate-400 py-1">Frentista</div>
+                    <div class="text-slate-400 py-1">Sex</div>
+                    <div class="text-slate-400 py-1">Sáb</div>
+                    <div class="text-amber-300 py-1">Dom</div>
+                    <div class="text-slate-400 py-1">Seg</div>
+                    <div class="text-slate-400 py-1">Ter</div>
+
+                    <div class="text-left text-slate-200 truncate py-1">Ana (F)</div>
+                    <div class="rounded bg-teal-600/30 text-teal-200 py-1 border border-teal-500/30">Manhã</div>
+                    <div class="rounded bg-teal-600/30 text-teal-200 py-1 border border-teal-500/30">Manhã</div>
+                    <div class="rounded bg-slate-800 text-slate-400 py-1">FOLGA</div>
+                    <div class="rounded bg-teal-600/30 text-teal-200 py-1 border border-teal-500/30">Manhã</div>
+                    <div class="rounded bg-teal-600/30 text-teal-200 py-1 border border-teal-500/30">Manhã</div>
+
+                    <div class="text-left text-slate-200 truncate py-1">Carlos (M)</div>
+                    <div class="rounded bg-sky-600/30 text-sky-200 py-1 border border-sky-500/30">Tarde</div>
+                    <div class="rounded bg-slate-800 text-slate-400 py-1">FOLGA</div>
+                    <div class="rounded bg-sky-600/30 text-sky-200 py-1 border border-sky-500/30">Tarde</div>
+                    <div class="rounded bg-sky-600/30 text-sky-200 py-1 border border-sky-500/30">Tarde</div>
+                    <div class="rounded bg-slate-800 text-slate-400 py-1">FOLGA</div>
+
+                    <div class="text-left text-slate-200 truncate py-1">Marcos (12x36)</div>
+                    <div class="rounded bg-amber-500/25 text-amber-200 py-1 border border-amber-400/30">19h–07h</div>
+                    <div class="rounded bg-slate-800 text-slate-400 py-1">36h</div>
+                    <div class="rounded bg-amber-500/25 text-amber-200 py-1 border border-amber-400/30">19h–07h</div>
+                    <div class="rounded bg-slate-800 text-slate-400 py-1">36h</div>
+                    <div class="rounded bg-amber-500/25 text-amber-200 py-1 border border-amber-400/30">19h–07h</div>
+                  </div>
+                </div>
+
+                <!-- Laudo SHA-256 Card -->
+                <div class="rounded-xl bg-emerald-500/10 border border-emerald-400/25 p-3.5 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-emerald-200">Laudo Técnico-Trabalhista • 10/10 regras OK</span>
+                    <span class="text-[10px] font-mono text-emerald-300">0 erros CLT</span>
+                  </div>
+                  <div class="text-[11px] font-mono text-slate-300 bg-black/30 rounded-lg px-2.5 py-1.5 truncate">
+                    SHA-256: 9f4e2c8a1b7d...63e0a4c1 (tempus regit actum)
+                  </div>
+                </div>
+
+                <!-- Export Chips -->
+                <div class="flex flex-wrap gap-2 text-[11px] font-semibold">
+                  <span class="px-2.5 py-1 rounded-lg bg-white/10 text-slate-200 border border-white/10">CSV Folha (YYYY-MM)</span>
+                  <span class="px-2.5 py-1 rounded-lg bg-white/10 text-slate-200 border border-white/10">CSV REP-P 671</span>
+                  <span class="px-2.5 py-1 rounded-lg bg-teal-500/20 text-teal-200 border border-teal-400/30">Link /equipe</span>
+                  <span class="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/30">Webhook HMAC</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= TRANSIÇÃO EC 141/2026 ================= -->
+    <section id="ec141" class="bg-white border-b border-slate-200 py-14">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-9">
+          <div class="max-w-2xl space-y-2">
+            <span class="text-xs font-bold uppercase tracking-wider text-teal-700">Pronto para a transição legislativa</span>
+            <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900">
+              Redução escalonada da EC nº 141/2026 aplicada automaticamente por data
+            </h2>
+          </div>
+          <p class="text-sm text-slate-600 max-w-md">
+            Mesmo quando uma escala cruza uma data de virada legal (ex.: 15/12 &rarr; 16/12), o motor CP-SAT e o auditor aplicam o teto correto dia a dia e congelam a norma vigente da época (<em>tempus regit actum</em>).
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div class="rounded-2xl border border-slate-200 bg-slate-50 p-6 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Até 15/12/2026</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-xs font-bold">Etapa 1</span>
+            </div>
+            <div class="font-display text-3xl font-extrabold text-slate-900">44h <span class="text-base font-semibold text-slate-500">/semana</span></div>
+            <p class="text-sm text-slate-600">Teto CLT clássico com 5x2, domingos 1x1 (mulheres) / 2x1 (homens), interjornada de 11h e Súmula 110 TST.</p>
+          </div>
+
+          <div class="rounded-2xl border-2 border-teal-600 bg-teal-50/50 p-6 space-y-2 relative">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-teal-800">A partir de 16/12/2026</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-teal-700 text-white text-xs font-bold">EC 141 • 42h</span>
+            </div>
+            <div class="font-display text-3xl font-extrabold text-teal-950">42h <span class="text-base font-semibold text-teal-700">/semana</span></div>
+            <p class="text-sm text-slate-700">Transição automática com ajuste proporcional para férias/atestados e opção de jornada 8h24 conforme Portaria MTE 2.041/2026.</p>
+          </div>
+
+          <div class="rounded-2xl border border-amber-300 bg-amber-50/50 p-6 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-amber-900">A partir de 16/12/2027</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-xs font-bold">EC 141 • 40h</span>
+            </div>
+            <div class="font-display text-3xl font-extrabold text-slate-900">40h <span class="text-base font-semibold text-slate-500">/semana</span></div>
+            <p class="text-sm text-slate-700">Regime definitivo de 40h semanais convivendo em harmonia com turnos 12x36 (Art. 59-A CLT) e isolamento total entre regimes.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= BENEFÍCIOS & DIFERENCIAIS ================= -->
+    <section id="recursos" class="py-16 sm:py-20 bg-slate-50">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="max-w-3xl mx-auto text-center space-y-3 mb-12">
+          <span class="text-xs font-bold uppercase tracking-wider text-teal-700">Feito sob medida para a pista e o DP</span>
+          <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900">
+            Blindagem trabalhista, operação sem planilha e ponte direta com a contabilidade
+          </h2>
+          <p class="text-base text-slate-600">
+            Cada recurso foi construído para a rotina real de postos de combustíveis — da virada de mês à defesa trabalhista.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <!-- Card 1 -->
+          <article class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs hover:border-teal-300 transition space-y-3">
+            <div class="w-11 h-11 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center font-display font-extrabold text-lg border border-teal-100">
+              01
+            </div>
+            <h3 class="font-display text-lg font-bold text-slate-900">Zero burocracia no cadastro</h3>
+            <p class="text-sm text-slate-600 leading-relaxed">
+              Crie a equipe apenas com <strong>Nome e Gênero</strong> em segundos e gere sua primeira escala na hora. <strong>CPF</strong> (validado por Módulo 11 e mascarado por LGPD no mural) e <strong>Matrícula</strong> são opcionais e ativam chave universal para eSocial, folha e REP-P.
+            </p>
+          </article>
+
+          <!-- Card 2 -->
+          <article class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs hover:border-teal-300 transition space-y-3">
+            <div class="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-display font-extrabold text-lg border border-emerald-100">
+              02
+            </div>
+            <h3 class="font-display text-lg font-bold text-slate-900">Auditoria CLT (10 regras) &amp; Laudo SHA-256</h3>
+            <p class="text-sm text-slate-600 leading-relaxed">
+              Validação automática de teto EC 141, domingos 1x1/2x1, interjornada 11h, Súmula 110 TST, hora noturna reduzida (52m30s), prorrogação pós-05h e 12x36. Ao publicar, o sistema congela o dossiê com <strong>assinatura criptográfica SHA-256</strong>.
+            </p>
+          </article>
+
+          <!-- Card 3 -->
+          <article class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs hover:border-teal-300 transition space-y-3">
+            <div class="w-11 h-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-display font-extrabold text-lg border border-amber-100">
+              03
+            </div>
+            <h3 class="font-display text-lg font-bold text-slate-900">App da Equipe por link (<code class="text-xs font-mono bg-slate-100 px-1.5 py-0.5 rounded">/equipe</code>)</h3>
+            <p class="text-sm text-slate-600 leading-relaxed">
+              Sem senha e sem baixar aplicativo. Envie o link pessoal no WhatsApp para cada frentista consultar a escala oficial no celular, dar <strong>ciência em avisos</strong> e enviar pedidos de folga, férias ou troca direto para o gerente.
+            </p>
+          </article>
+
+          <!-- Card 4 -->
+          <article class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs hover:border-teal-300 transition space-y-3">
+            <div class="w-11 h-11 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center font-display font-extrabold text-lg border border-sky-100">
+              04
+            </div>
+            <h3 class="font-display text-lg font-bold text-slate-900">Ponte direta com Folha &amp; Ponto REP-P</h3>
+            <p class="text-sm text-slate-600 leading-relaxed">
+              Quebra automática por <strong>competência mensal (YYYY-MM)</strong>, <strong>CSV Folha/Contabilidade</strong>, <strong>CSV Ponto REP-P (Portaria 671 — Previsto &times; Realizado)</strong>, JSON estruturado e <strong>Webhooks HMAC-SHA256 / API Pull</strong> em planos ativos.
+            </p>
+          </article>
+
+          <!-- Card 5 -->
+          <article class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs hover:border-teal-300 transition space-y-3">
+            <div class="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center font-display font-extrabold text-lg border border-indigo-100">
+              05
+            </div>
+            <h3 class="font-display text-lg font-bold text-slate-900">Virada automática &amp; Reparo mid-month</h3>
+            <p class="text-sm text-slate-600 leading-relaxed">
+              Continuidade automática de domingos e dias consecutivos entre meses. Surgiu um atestado no dia 14? O assistente de <strong>reparo e retificação versionada</strong> recompõe a cobertura futura preservando o passado imutável.
+            </p>
+          </article>
+
+          <!-- Card 6 -->
+          <article class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs hover:border-teal-300 transition space-y-3">
+            <div class="w-11 h-11 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center font-display font-extrabold text-lg border border-rose-100">
+              06
+            </div>
+            <h3 class="font-display text-lg font-bold text-slate-900">Multi-Posto &amp; Reforço por dia da semana</h3>
+            <p class="text-sm text-slate-600 leading-relaxed">
+              Gerencie 1 ou dezenas de postos com gerentes multi-posto (N:N). Defina mínimo obrigatório e <strong>reforço desejado (seg a dom)</strong> por turno para dar fôlego extra nos picos de sexta, sábado e domingo.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= COMO FUNCIONA ================= -->
+    <section class="py-14 bg-white border-y border-slate-200">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="max-w-2xl mb-10 space-y-2">
+          <span class="text-xs font-bold uppercase tracking-wider text-teal-700">Do zero à primeira escala auditada</span>
+          <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900">
+            Comece em menos de 3 minutos — sem planilha e sem cartão
+          </h2>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div class="rounded-2xl bg-slate-50 border border-slate-200 p-6 space-y-2.5">
+            <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-teal-700 text-white font-bold text-sm">1</span>
+            <h3 class="font-display font-bold text-base text-slate-900">Configure turnos e equipe</h3>
+            <p class="text-sm text-slate-600">Use presets prontos de 5x2 e 12x36, informe nome e gênero da equipe e marque férias ou feriados municipais.</p>
+          </div>
+          <div class="rounded-2xl bg-slate-50 border border-slate-200 p-6 space-y-2.5">
+            <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-teal-700 text-white font-bold text-sm">2</span>
+            <h3 class="font-display font-bold text-base text-slate-900">Gere e audite em segundos</h3>
+            <p class="text-sm text-slate-600">O motor CP-SAT (Google OR-Tools) equilibra domingos, folgas e reforços e entrega o Laudo Técnico CLT de 10 regras.</p>
+          </div>
+          <div class="rounded-2xl bg-slate-50 border border-slate-200 p-6 space-y-2.5">
+            <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-teal-700 text-white font-bold text-sm">3</span>
+            <h3 class="font-display font-bold text-base text-slate-900">Publique, envie e exporte</h3>
+            <p class="text-sm text-slate-600">Congele com assinatura SHA-256, compartilhe o link <code class="text-xs font-mono">/equipe</code> no WhatsApp e baixe CSV Folha + REP-P.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= PLANOS E PREÇOS ================= -->
+    <section id="planos" class="py-16 sm:py-20 bg-slate-50">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="max-w-3xl mx-auto text-center space-y-4 mb-10">
+          <span class="text-xs font-bold uppercase tracking-wider text-teal-700">Preços transparentes por posto (CNPJ)</span>
+          <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900">
+            Planos simples — sem cobrança por frentista
+          </h2>
+          <p class="text-base text-slate-600">
+            Comece com 14 dias grátis sem cartão de crédito. Escale conforme sua rede de postos cresce.
+          </p>
+
+          <!-- Billing Toggle Mensal / Anual (-20%) -->
+          <div class="pt-2 flex items-center justify-center">
+            <div class="inline-flex items-center p-1 rounded-xl bg-white border border-slate-200 shadow-xs" role="group" aria-label="Ciclo de cobrança">
+              <button
+                id="btnBillingMonthly"
+                type="button"
+                data-billing="monthly"
+                aria-pressed="true"
+                class="billing-toggle-btn px-4 py-2 rounded-lg text-sm font-semibold transition cursor-pointer bg-slate-900 text-white"
+              >
+                Mensal
+              </button>
+              <button
+                id="btnBillingAnnual"
+                type="button"
+                data-billing="annual"
+                aria-pressed="false"
+                class="billing-toggle-btn px-4 py-2 rounded-lg text-sm font-semibold transition cursor-pointer text-slate-600 hover:text-slate-900 flex items-center gap-2"
+              >
+                <span>Anual</span>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">-20%</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6 items-stretch">
+          <!-- Plano 1: Trial -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between shadow-xs">
+            <div class="space-y-4">
+              <div>
+                <span class="inline-block px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">Avaliação</span>
+                <h3 class="font-display text-xl font-bold text-slate-900 mt-2">Trial Gratuito</h3>
+                <p class="text-xs text-slate-500 mt-1">1 posto por 14 dias • Sem cartão</p>
+              </div>
+
+              <div class="pt-1 pb-3 border-b border-slate-100">
+                <div class="flex items-baseline gap-1">
+                  <span class="font-display text-3xl font-extrabold text-slate-900">R$ 0</span>
+                  <span class="text-xs text-slate-500">/ 14 dias</span>
+                </div>
+                <p class="text-[11px] text-slate-500 mt-1">Experimente o motor e audite sua escala sem compromisso.</p>
+              </div>
+
+              <ul class="space-y-2.5 text-sm text-slate-700">
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Geração 5x2 e 12x36 completa (1 posto)</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Gestão de férias, feriados e atestados</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Mural imprimível + auditoria CLT na tela</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Laudo básico (rascunho) e CSV manual</span></li>
+                <li class="flex items-start gap-2 text-slate-400"><span>&mdash;</span><span>Sem webhooks, API Token ou envio automático</span></li>
+              </ul>
+            </div>
+
+            <a href="/app#signup" class="mt-6 w-full text-center py-2.5 px-4 rounded-xl border border-slate-300 hover:border-teal-700 hover:text-teal-800 text-slate-800 font-semibold text-sm transition">
+              Testar grátis por 14 dias
+            </a>
+          </div>
+
+          <!-- Plano 2: Posto Único -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between shadow-xs">
+            <div class="space-y-4">
+              <div>
+                <span class="inline-block px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 text-xs font-bold">Independente</span>
+                <h3 class="font-display text-xl font-bold text-slate-900 mt-2">Posto Único</h3>
+                <p class="text-xs text-slate-500 mt-1">1 posto (até 30 frentistas) • Até 2 gerentes</p>
+              </div>
+
+              <div class="pt-1 pb-3 border-b border-slate-100">
+                <div class="flex items-baseline gap-1">
+                  <span
+                    class="plan-price font-display text-3xl font-extrabold text-slate-900"
+                    data-monthly="R$ 149"
+                    data-annual="R$ 119"
+                  >R$ 149</span>
+                  <span class="text-xs text-slate-500">/mês</span>
+                </div>
+                <p
+                  class="plan-billing-note text-[11px] text-slate-500 mt-1"
+                  data-monthly="Ou R$ 119/mês no plano anual (-20%)"
+                  data-annual="Cobrança anual (R$ 1.428/ano) • Economia de R$ 360/ano"
+                >Ou R$ 119/mês no plano anual (-20%)</p>
+              </div>
+
+              <ul class="space-y-2.5 text-sm text-slate-700">
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Tudo do Trial + escalas ilimitadas</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Virada automática por CPF/Matrícula</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span><strong>Publicação/Congelamento</strong> com Laudo SHA-256</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Auditoria por competência (<code class="text-xs font-mono">YYYY-MM</code>)</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span><strong>CSV Folha</strong> + <strong>CSV Ponto REP-P (671)</strong> + <code class="text-xs font-mono">/equipe</code></span></li>
+                <li class="flex items-start gap-2 text-xs text-teal-800 bg-teal-50/70 rounded-lg p-2">
+                  <span>Add-on opcional: Automação/Webhook/API (+R$ 39/mês no mensal, ou <strong>incluso no anual</strong>).</span>
+                </li>
+              </ul>
+            </div>
+
+            <a href="/app#signup" class="mt-6 w-full text-center py-2.5 px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-semibold text-sm transition shadow-xs">
+              Testar grátis por 14 dias
+            </a>
+          </div>
+
+          <!-- Plano 3: Rede (Mais Popular) -->
+          <div class="bg-[#0B192C] text-white rounded-2xl border-2 border-amber-400 p-6 flex flex-col justify-between shadow-xl relative">
+            <div class="space-y-4">
+              <div class="flex items-center justify-between gap-2">
+                <span class="inline-block px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-xs font-extrabold uppercase tracking-wide">Mais Popular</span>
+                <span class="text-[11px] text-teal-300 font-semibold">Até 5 postos</span>
+              </div>
+              <div>
+                <h3 class="font-display text-xl font-bold text-white">Rede</h3>
+                <p class="text-xs text-slate-300 mt-1">Pequenas e médias redes regionais</p>
+              </div>
+
+              <div class="pt-1 pb-3 border-b border-white/10">
+                <div class="flex items-baseline gap-1">
+                  <span
+                    class="plan-price font-display text-3xl font-extrabold text-white"
+                    data-monthly="R$ 499"
+                    data-annual="R$ 399"
+                  >R$ 499</span>
+                  <span class="text-xs text-slate-300">/mês</span>
+                </div>
+                <p
+                  class="plan-billing-note text-[11px] text-amber-200 mt-1"
+                  data-monthly="Ou R$ 399/mês no plano anual (-20%)"
+                  data-annual="Cobrança anual (R$ 4.788/ano) • Economia de R$ 1.200/ano"
+                >Ou R$ 399/mês no plano anual (-20%)</p>
+              </div>
+
+              <ul class="space-y-2.5 text-sm text-slate-200">
+                <li class="flex items-start gap-2"><span class="text-amber-400 font-bold">&#10003;</span><span>Tudo do Posto Único para <strong>até 5 postos</strong></span></li>
+                <li class="flex items-start gap-2"><span class="text-amber-400 font-bold">&#10003;</span><span><strong>Gerente Multi-Posto (N:N)</strong> e painel consolidado</span></li>
+                <li class="flex items-start gap-2"><span class="text-amber-400 font-bold">&#10003;</span><span><strong>Webhooks assinados HMAC-SHA256</strong></span></li>
+                <li class="flex items-start gap-2"><span class="text-amber-400 font-bold">&#10003;</span><span><strong>API Pull Bearer Token</strong> por posto</span></li>
+                <li class="flex items-start gap-2"><span class="text-amber-400 font-bold">&#10003;</span><span>Envio automático de e-mail/interfaces ao publicar</span></li>
+                <li class="flex items-start gap-2"><span class="text-amber-400 font-bold">&#10003;</span><span>Perfis de CCT e suporte prioritário WhatsApp</span></li>
+              </ul>
+            </div>
+
+            <a href="/app#signup" class="mt-6 w-full text-center py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition shadow-sm">
+              Testar grátis por 14 dias (sem cartão)
+            </a>
+          </div>
+
+          <!-- Plano 4: Corporativo / Parceiro Contábil -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between shadow-xs">
+            <div class="space-y-4">
+              <div>
+                <span class="inline-block px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-xs font-bold">6+ Postos &amp; Contabilidades</span>
+                <h3 class="font-display text-xl font-bold text-slate-900 mt-2">Corporativo / Parceiro Contábil</h3>
+                <p class="text-xs text-slate-500 mt-1">Redes maiores e escritórios de DP/Contabilidade</p>
+              </div>
+
+              <div class="pt-1 pb-3 border-b border-slate-100">
+                <div class="font-display text-2xl font-extrabold text-slate-900">Sob medida</div>
+                <p class="text-[11px] text-slate-500 mt-1">~R$ 75–85 por posto adicional • Tabela parceiro para contabilidades</p>
+              </div>
+
+              <ul class="space-y-2.5 text-sm text-slate-700">
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Postos ilimitados e múltiplos administradores</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Auditoria e dossiê SHA-256 consolidados da rede</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Integração contínua ERP/Folha (Domínio, Alterdata, Fortes, Senior, TOTVS)</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>Integração REP-P (Tangerino, Pontomais, Ahgora, Secullum)</span></li>
+                <li class="flex items-start gap-2"><span class="text-emerald-600 font-bold">&#10003;</span><span>SLA dedicado e onboarding assistido</span></li>
+              </ul>
+            </div>
+
+            <div class="mt-6 space-y-2">
+              <a href="/app#signup" class="block w-full text-center py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition">
+                Criar conta grátis
+              </a>
+              <a id="corporateContactLink" href="mailto:suporte@escalalegal.com.br?subject=Plano%20Corporativo%20ou%20Parceiro%20Cont%C3%A1bil" class="block w-full text-center py-2 px-3 rounded-xl text-xs font-semibold text-teal-700 hover:text-teal-900 hover:underline">
+                Falar com comercial / contabilidade
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-8 rounded-2xl bg-teal-950 text-teal-50 p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div class="space-y-1">
+            <div class="font-display font-bold text-base text-white">Por que o retorno é imediato?</div>
+            <p class="text-xs sm:text-sm text-teal-100/90 max-w-3xl">
+              Um único passivo trabalhista por erro de domingo 1x1/2x1 ou interjornada de 11h — ou horas mensais redigitando escalas na contabilidade — custa dezenas de vezes o valor anual da assinatura.
+            </p>
+          </div>
+          <a href="/app#signup" class="shrink-0 bg-white hover:bg-teal-50 text-teal-950 font-bold text-xs sm:text-sm px-5 py-2.5 rounded-xl transition">
+            Começar agora &rarr;
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= FAQ JURÍDICO / OPERACIONAL ================= -->
+    <section id="faq" class="py-16 sm:py-20 bg-white border-t border-slate-200">
+      <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="text-center space-y-2 mb-10">
+          <span class="text-xs font-bold uppercase tracking-wider text-teal-700">Dúvidas frequentes</span>
+          <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900">
+            FAQ Jurídico e Operacional
+          </h2>
+          <p class="text-sm sm:text-base text-slate-600">
+            Respostas objetivas sobre conformidade CLT, EC 141/2026, 12x36, integrações e período de teste.
+          </p>
+        </div>
+
+        <div class="space-y-3" id="faqAccordion">
+          <div class="faq-item rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+            <button type="button" class="faq-trigger w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-display font-bold text-sm sm:text-base text-slate-900 hover:bg-slate-100/70 transition cursor-pointer" aria-expanded="true">
+              <span>1. O sistema já acompanha a transição da EC nº 141/2026 (44h &rarr; 42h &rarr; 40h)?</span>
+              <span class="faq-icon text-teal-700 font-bold text-lg shrink-0">&minus;</span>
+            </button>
+            <div class="faq-body px-5 pb-4 text-sm text-slate-600 leading-relaxed">
+              Sim. O motor seleciona automaticamente a carga semanal vigente para cada data da escala — <strong>44h até 15/12/2026</strong>, <strong>42h a partir de 16/12/2026</strong> e <strong>40h a partir de 16/12/2027</strong> — inclusive em escalas que atravessam a data da mudança, com suporte à Portaria MTE nº 2.041/2026 e abatimento proporcional em férias/atestados.
+            </div>
+          </div>
+
+          <div class="faq-item rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+            <button type="button" class="faq-trigger w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-display font-bold text-sm sm:text-base text-slate-900 hover:bg-slate-100/70 transition cursor-pointer" aria-expanded="false">
+              <span>2. Posso operar turnos 5x2 e 12x36 juntos no mesmo posto?</span>
+              <span class="faq-icon text-teal-700 font-bold text-lg shrink-0">+</span>
+            </button>
+            <div class="faq-body hidden px-5 pb-4 text-sm text-slate-600 leading-relaxed">
+              Sim. O Escala Legal suporta operação híbrida <strong>5x2 + 12x36 (Art. 59-A CLT / ADI 5994 STF)</strong> com isolamento estrito entre regimes: frentistas 5x2 nunca são alocados em 12x36 e vice-versa. No 12x36, o sistema valida descanso de 36h, domingos 1x1 para mulheres (Art. 386 CLT), hora noturna reduzida com prorrogação pós-05h (Súmula 60 II TST), intrajornada indenizada (+50%) e alertas de SST (NR-15/NR-16/benzeno).
+            </div>
+          </div>
+
+          <div class="faq-item rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+            <button type="button" class="faq-trigger w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-display font-bold text-sm sm:text-base text-slate-900 hover:bg-slate-100/70 transition cursor-pointer" aria-expanded="false">
+              <span>3. Para que serve o congelamento com assinatura SHA-256 (tempus regit actum)?</span>
+              <span class="faq-icon text-teal-700 font-bold text-lg shrink-0">+</span>
+            </button>
+            <div class="faq-body hidden px-5 pb-4 text-sm text-slate-600 leading-relaxed">
+              Ao publicar a escala, o sistema grava um snapshot imutável contendo a matriz, o resumo de folha, o Laudo Técnico-Trabalhista e a versão exata da norma vigente naquela data, selados por hash criptográfico <strong>SHA-256</strong>. Assim, mesmo anos depois ou após mudanças na lei, você comprova a integridade da escala julgada sob a regra da época. O sistema é uma ferramenta de apoio algorítmico; a validação final de CCT/ACT local e fechamento contábil permanece sob conferência do empregador e do contador.
+            </div>
+          </div>
+
+          <div class="faq-item rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+            <button type="button" class="faq-trigger w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-display font-bold text-sm sm:text-base text-slate-900 hover:bg-slate-100/70 transition cursor-pointer" aria-expanded="false">
+              <span>4. Preciso cadastrar CPF de toda a equipe para começar?</span>
+              <span class="faq-icon text-teal-700 font-bold text-lg shrink-0">+</span>
+            </button>
+            <div class="faq-body hidden px-5 pb-4 text-sm text-slate-600 leading-relaxed">
+              Não. Para montar e auditar sua escala em segundos, apenas <strong>Nome e Gênero</strong> são obrigatórios. Quando quiser integrar com eSocial, folha ou REP-P, basta preencher CPF (validado por Módulo 11 e mascarado por LGPD no mural) e/ou Matrícula.
+            </div>
+          </div>
+
+          <div class="faq-item rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+            <button type="button" class="faq-trigger w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-display font-bold text-sm sm:text-base text-slate-900 hover:bg-slate-100/70 transition cursor-pointer" aria-expanded="false">
+              <span>5. Como funciona a integração com a Contabilidade e sistemas de ponto REP-P (Portaria 671)?</span>
+              <span class="faq-icon text-teal-700 font-bold text-lg shrink-0">+</span>
+            </button>
+            <div class="faq-body hidden px-5 pb-4 text-sm text-slate-600 leading-relaxed">
+              Toda escala é separada automaticamente por <strong>competência mensal (YYYY-MM)</strong> e pode ser exportada em <strong>CSV Folha/Contabilidade</strong>, <strong>CSV Ponto REP-P (Previsto &times; Realizado)</strong> e <strong>JSON estruturado</strong>. Postos pagantes ativos também liberam Webhooks assinados HMAC-SHA256, API Pull com Bearer Token e envio automático de e-mail ao publicar.
+            </div>
+          </div>
+
+          <div class="faq-item rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+            <button type="button" class="faq-trigger w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-display font-bold text-sm sm:text-base text-slate-900 hover:bg-slate-100/70 transition cursor-pointer" aria-expanded="false">
+              <span>6. Como funciona o App da Equipe (/equipe) para os frentistas?</span>
+              <span class="faq-icon text-teal-700 font-bold text-lg shrink-0">+</span>
+            </button>
+            <div class="faq-body hidden px-5 pb-4 text-sm text-slate-600 leading-relaxed">
+              No painel do posto, o gerente gera um link individual e envia pelo WhatsApp. O frentista acessa direto no celular, sem senha e sem ocupar memória instalando app, vê sua escala oficial publicada, confirma ciência de avisos/retificações e solicita folgas, férias ou trocas para aprovação.
+            </div>
+          </div>
+
+          <div class="faq-item rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+            <button type="button" class="faq-trigger w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-display font-bold text-sm sm:text-base text-slate-900 hover:bg-slate-100/70 transition cursor-pointer" aria-expanded="false">
+              <span>7. O teste gratuito de 14 dias pede cartão de crédito?</span>
+              <span class="faq-icon text-teal-700 font-bold text-lg shrink-0">+</span>
+            </button>
+            <div class="faq-body hidden px-5 pb-4 text-sm text-slate-600 leading-relaxed">
+              Não. Você cria sua organização em menos de 1 minuto sem informar cartão, gera suas escalas 5x2/12x36 e avalia a auditoria CLT na prática. Ao escolher um plano pago, todos os dados e turnos cadastrados continuam prontos.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CTA FINAL ================= -->
+    <section class="login-hero text-white py-16">
+      <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
+        <h2 class="font-display text-2xl sm:text-4xl font-extrabold tracking-tight">
+          Pronto para tirar a escala do seu posto da planilha?
+        </h2>
+        <p class="text-slate-300 text-base sm:text-lg max-w-2xl mx-auto">
+          Crie sua conta gratuita agora, cadastre seus turnos em poucos minutos e gere sua primeira escala CLT auditada com Laudo Técnico.
+        </p>
+        <div class="flex flex-col sm:flex-row items-center justify-center gap-3.5 pt-2">
+          <a href="/app#signup" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm sm:text-base px-7 py-3.5 rounded-xl shadow-lg transition">
+            <span>Testar grátis por 14 dias (sem cartão)</span>
+            <span aria-hidden="true">&rarr;</span>
+          </a>
+          <a href="/app" class="w-full sm:w-auto inline-flex items-center justify-center bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-sm sm:text-base px-7 py-3.5 rounded-xl transition">
+            Já tenho conta / Entrar
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================= FOOTER ================= -->
+  <footer class="bg-[#071221] text-slate-400 border-t border-white/10 py-10">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+      <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center">
+            <svg class="w-5 h-5" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
+              <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
+              <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
+            </svg>
+          </div>
+          <div>
+            <div class="font-display font-bold text-white text-sm">Escala Legal 5x2 &amp; 12x36</div>
+            <div class="text-xs text-slate-400">Otimização e conformidade trabalhista para postos de combustíveis</div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-5 text-xs font-medium">
+          <a href="#ec141" class="hover:text-white transition">EC 141/2026</a>
+          <a href="#recursos" class="hover:text-white transition">Diferenciais</a>
+          <a href="#planos" class="hover:text-white transition">Planos</a>
+          <a href="#faq" class="hover:text-white transition">FAQ</a>
+          <a href="/app" class="text-teal-300 hover:text-teal-200 transition">Entrar no Painel</a>
+          <a href="/equipe" class="text-slate-300 hover:text-white transition">App da Equipe</a>
+        </div>
+      </div>
+
+      <div class="border-t border-white/10 pt-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[11px] text-slate-500">
+        <p>
+          Aviso legal: ferramenta de apoio algorítmico à legislação federal (CLT, EC 141/2026, Portarias MTE/MTP). A conferência de convenções coletivas (CCT/ACT) locais e o fechamento contábil permanecem sob validação do empregador e da contabilidade.
+        </p>
+        <a id="footerSupportEmail" href="mailto:suporte@escalalegal.com.br" class="text-slate-400 hover:text-white shrink-0">
+          suporte@escalalegal.com.br
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/landing.js?v=1"></script>
+</body>
+</html>

@@ -850,12 +850,15 @@ def test_rotas_app_e_raiz_e_migracao_idempotente_billing_beta(tmp_path):
     )
     assert pg_sql.endswith("RETURNING id") and ret is True
 
-    # Compatibilidade das rotas "/" e "/app" + presença da UI de convite/billing/superadmin
+    # Separação Landing Page ("/") e SPA ("/app", "/app/") + presença da UI de convite/billing/superadmin
     r_root = client.get("/")
     r_app = client.get("/app")
+    r_app_slash = client.get("/app/")
     assert r_root.status_code == 200
+    assert "/static/landing.js" in r_root.text
     assert r_app.status_code == 200
-    assert r_root.text == r_app.text
+    assert r_app_slash.status_code == 200
+    assert r_app.text == r_app_slash.text
     assert 'id="adminBillingCard"' in r_app.text
     assert 'id="saPanel-beta"' in r_app.text
     assert 'id="signupPromoCode"' in r_app.text
@@ -920,6 +923,7 @@ const ctx = vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
 
 const parsedInvite = vm.runInContext("_getInviteCodeFromUrl()", ctx);
+const resolvedRoute = vm.runInContext("resolveInitialAuthRoute()", ctx);
 
 // Renderiza painel em modo Cortesia Beta (expirando em 5 dias) -> sem pressão de cobrança, com data e botão de migração
 const compHtml = vm.runInContext(`
@@ -956,7 +960,7 @@ const trialHtml = vm.runInContext(`
   document.getElementById("adminBillingBody").innerHTML;
 `, ctx);
 
-process.stdout.write(JSON.stringify({ parsedInvite, compHtml, trialHtml }));
+process.stdout.write(JSON.stringify({ parsedInvite, resolvedRoute, compHtml, trialHtml }));
 """
     proc = subprocess.run(
         [node_bin, "-e", harness],
@@ -968,6 +972,8 @@ process.stdout.write(JSON.stringify({ parsedInvite, compHtml, trialHtml }));
     assert proc.returncode == 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     out = json.loads(proc.stdout)
     assert out["parsedInvite"] == "BETA-7K3M-9P2Q"
+    assert out["resolvedRoute"]["mode"] == "signup"
+    assert out["resolvedRoute"]["promo"] == "BETA-7K3M-9P2Q"
     assert "Cortesia / Beta Gratuito Ativo" in out["compHtml"]
     assert "20/12/2026" in out["compHtml"]
     assert "Migrar para plano pago (Asaas)" in out["compHtml"]

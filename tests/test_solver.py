@@ -778,3 +778,138 @@ def test_desired_staff_em_12x36_e_modo_misto_com_fallback():
     assert aud_min["coverage_summary"]["below_min_periods"] == 0
     sh12_stat = next(s for s in aud_min["coverage_summary"]["by_shift"] if s["shift"] == "Dia 12x36")
     assert sh12_stat["desired_at_min_days"] == sh12_stat["desired_target_days"]
+
+
+def test_penalidade_soft_6_dias_consecutivos_equipe_confortavel_e_virada():
+    shifts = _default_shifts()
+    team = _default_team()
+    # Simula carryover de fim de mês (4 e 5 dias seguidos) para validar também a fronteira inicial
+    team[0].prev_consecutive_days = 5
+    team[4].prev_consecutive_days = 4
+
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["status"] == "ok"
+    assert aud["consistency"]["error_count"] == 0
+
+    # Com folga na equipe, o solver evita qualquer bloco de 6 dias seguidos (inclusive na virada)
+    for emp_sum in res["employee_summary"]:
+        assert emp_sum["max_consecutive_days"] <= 5, (
+            f"{emp_sum['name']} ficou com {emp_sum['max_consecutive_days']} dias consecutivos"
+        )
+
+    # Equidade de domingos e cobertura mínima seguem preservadas
+    for gender in ("M", "F"):
+        suns = [e["sundays_worked"] for e in res["employee_summary"] if e["gender"] == gender]
+        assert max(suns) - min(suns) <= 1
+    for d in res["days"]:
+        assert d["shift_counts"]["Manhã"] >= 2
+        assert d["shift_counts"]["Tarde"] >= 2
+
+
+def test_penalidade_soft_6_dias_consecutivos_equipe_enxuta_mantem_viabilidade_e_clt():
+    shifts = [ShiftConfig("Manhã", "05:00", "13:00", break_minutes=60, min_staff=2)]
+
+    # Cenário A: 6 dias seguidos matematicamente inevitável no meio da escala (dias 3..8 para E1)
+    # Semana 1 = 2026-12-21..2026-12-27 (dias 0..6); Semana 2 começa em 2026-12-28 (dia 7)
+    team_mid = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã"),
+        EmployeeConfig(
+            "E2", "João", "M", "Manhã",
+            absences=[
+                {"start": "2026-12-24", "end": "2026-12-25", "type": "folga"},  # dias 3..4
+                {"start": "2026-12-28", "end": "2026-12-29", "type": "folga"},  # dias 7..8
+            ],
+        ),
+        EmployeeConfig(
+            "E3", "Pedro", "M", "Manhã",
+            absences=[{"start": "2026-12-26", "end": "2026-12-27", "type": "folga"}],  # dias 5..6
+        ),
+    ]
+    res_mid = generate_schedule(team_mid, shifts, date(2026, 12, 21), num_days=35)
+    aud_mid = audit_schedule_consistency(res_mid, shifts, team_mid)
+    assert aud_mid["consistency"]["status"] == "ok"
+    assert aud_mid["consistency"]["error_count"] == 0
+    e1_mid = next(e for e in res_mid["employee_summary"] if e["id"] == "E1")
+    assert e1_mid["max_consecutive_days"] == 6
+    assert all(e["max_consecutive_days"] <= 6 for e in res_mid["employee_summary"])
+
+    # Cenário B: 6 dias seguidos matematicamente inevitável na fronteira da virada (prev_consecutive_days=5)
+    team_boundary = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã", prev_consecutive_days=5),
+        EmployeeConfig(
+            "E2", "João", "M", "Manhã",
+            absences=[{"start": "2026-12-21", "end": "2026-12-21", "type": "atestado"}],
+        ),
+        EmployeeConfig("E3", "Pedro", "M", "Manhã"),
+    ]
+    res_bound = generate_schedule(team_boundary, shifts, date(2026, 12, 21), num_days=35)
+    aud_bound = audit_schedule_consistency(res_bound, shifts, team_boundary)
+    assert aud_bound["consistency"]["status"] == "ok"
+    assert aud_bound["consistency"]["error_count"] == 0
+    assert res_bound["days"][0]["assignments"]["E1"] == "Manhã"
+    assert res_bound["days"][1]["assignments"]["E1"] == "FOLGA"  # OJ 410 impede 7º dia consecutivo
+    e1_bound = next(e for e in res_bound["employee_summary"] if e["id"] == "E1")
+    assert e1_bound["max_consecutive_days"] == 6
+    assert all(e["max_consecutive_days"] <= 6 for e in res_bound["employee_summary"])
+
+
+def test_reparo_penalidade_soft_6_dias_consecutivos_evita_quando_ha_folga_e_aceita_quando_necessario():
+    from repair import plan_schedule_repair
+
+    # Cenário A: equipe confortável em modo regenerate evita bloco de 6 dias seguidos na fronteira do cutoff
+    shifts = [ShiftConfig("Manhã", "05:00", "13:00", break_minutes=60, min_staff=2)]
+    team = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã"),
+        EmployeeConfig("E2", "João", "M", "Manhã"),
+        EmployeeConfig("E3", "Ana", "F", "Manhã"),
+        EmployeeConfig("E4", "Mariana", "F", "Manhã"),
+    ]
+    res = generate_schedule(team, shifts, date(2026, 12, 21), num_days=35)
+
+    # Monta semana 1 determinística e 100% válida onde E1 trabalha dias 2..6 (5 seguidos antes do cutoff dia 7)
+    # e o rascunho mantém E1 escalado no dia 7 (6º dia consecutivo evitável)
+    draft_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    for d_idx in range(7):
+        draft_days[d_idx]["assignments"]["E1"] = "FOLGA" if d_idx in (0, 1) else "Manhã"
+        draft_days[d_idx]["assignments"]["E2"] = "FOLGA" if d_idx in (2, 3) else "Manhã"
+        draft_days[d_idx]["assignments"]["E3"] = "FOLGA" if d_idx in (4, 5) else "Manhã"
+        draft_days[d_idx]["assignments"]["E4"] = "FOLGA" if d_idx in (5, 6) else "Manhã"
+    draft_days[7]["assignments"]["E1"] = "Manhã"
+
+    plan = plan_schedule_repair(draft_days, shifts, team, cutoff=date(2026, 12, 28), mode="regenerate")
+    assert plan["feasible"] is True
+    aud = audit_schedule_consistency(res, shifts, team, override_days=plan["days"])
+    assert aud["consistency"]["error_count"] == 0
+    # Na fronteira do cutoff (dias 2..6 fixos como trabalho), E1 folga no dia 7 evitando 6 dias seguidos
+    assert plan["days"][7]["assignments"]["E1"] == "FOLGA"
+    for emp_sum in aud["employee_summary"]:
+        assert emp_sum["max_consecutive_days"] <= 5
+
+    # Cenário B: equipe enxuta com atestado mid-month onde 6 dias seguidos é inevitável continua viável
+    team_tight = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã"),
+        EmployeeConfig("E2", "João", "M", "Manhã"),
+        EmployeeConfig("E3", "Pedro", "M", "Manhã"),
+    ]
+    res_tight = generate_schedule(team_tight, shifts, date(2026, 12, 21), num_days=35)
+    # Monta semana 1 com E1 trabalhando dias 2..6 (5 dias seguidos antes do cutoff dia 7)
+    tight_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res_tight["days"]]
+    for d_idx in range(7):
+        tight_days[d_idx]["assignments"]["E1"] = "FOLGA" if d_idx in (0, 1) else "Manhã"
+        tight_days[d_idx]["assignments"]["E2"] = "FOLGA" if d_idx in (3, 4) else "Manhã"
+        tight_days[d_idx]["assignments"]["E3"] = "FOLGA" if d_idx in (5, 6) else "Manhã"
+    # E2 pega atestado no dia 7 (2026-12-28) -> E1 e E3 precisam trabalhar dia 7 (E1 faz 6 dias seguidos)
+    team_tight_sick = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã"),
+        EmployeeConfig("E2", "João", "M", "Manhã", absences=[{"start": "2026-12-28", "end": "2026-12-28", "type": "atestado"}]),
+        EmployeeConfig("E3", "Pedro", "M", "Manhã"),
+    ]
+    plan_tight = plan_schedule_repair(tight_days, shifts, team_tight_sick, cutoff=date(2026, 12, 28), mode="minimal")
+    assert plan_tight["feasible"] is True
+    assert plan_tight["days"][7]["assignments"]["E1"] == "Manhã"
+    assert plan_tight["days"][8]["assignments"]["E1"] == "FOLGA"  # OJ 410 rígida impede 7º dia
+    aud_tight = audit_schedule_consistency(res_tight, shifts, team_tight_sick, override_days=plan_tight["days"])
+    assert aud_tight["consistency"]["error_count"] == 0
+    e1_tight = next(e for e in aud_tight["employee_summary"] if e["id"] == "E1")
+    assert e1_tight["max_consecutive_days"] == 6

@@ -33,7 +33,7 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
 3. **E-mail transacional (opcional, mas obrigatório para reset de senha e e-mail automático de escala em produção):**
    - Definir `RESEND_API_KEY` + `MAIL_FROM` **ou** `SMTP_HOST` + `SMTP_PORT` + `SMTP_USER` + `SMTP_PASSWORD`. Sem nenhum dos dois, `mailer.py` opera em `log_fallback` (não entrega e-mails externos).
 4. **Validação pós-deploy:**
-   - `GET /` e `GET /equipe` retornam `200 OK`.
+   - `GET /`, `GET /app` e `GET /equipe` retornam `200 OK`.
    - `GET /api/public/signup-config` retorna JSON com `active_terms_version` e `public_signup_enabled`.
    - Login como `admin` (`superadmin`) via HTTPS gera cookie `escala_session` com `HttpOnly`, `SameSite=Lax` e `Secure`.
    - Confirmar persistência dos dados após restart do container.
@@ -156,8 +156,8 @@ python -c "import sqlite3; c=sqlite3.connect('/data/escala-backup-YYYYMMDD-HHMMS
 3. **Webhooks e e-mails síncronos, sem fila e sem retry:** `_dispatch_webhook()` (`timeout=5s`) e `mailer.send_email()` (`Resend 8s`, `SMTP 10s`) rodam sincronamente dentro de `/signup`, `/forgot-password`, `/publish` e `/retify`. Se o provedor externo falhar, o resultado volta no JSON (ou log warning em `escala.mailer`) e não há reenvio automático.
 4. **E-mail em `log_fallback` se sem credenciais:** sem `RESEND_API_KEY` nem `SMTP_HOST`, `mailer.py` retorna `{"sent": True, "provider": "log_fallback"}` e grava apenas no log e em `_dev_outbox` em memória — usuários não receberão o link de reset de senha na caixa de entrada.
 5. **Rate limiting em memória:** `_login_failures` e `_public_rate_limits` ficam na RAM do processo e zeram a cada restart/deploy.
-6. **Cache HTTP no `/equipe`:** `security_headers_middleware` aplica `Cache-Control: no-cache` em `/` e `/static/*`, mas não explicitamente no caminho `/equipe` (embora `/static/crew.js?v=1` e `/api/crew/*` tenham cache controlado).
-7. **Dependências externas no navegador:** `index.html` e `crew.html` carregam Tailwind CSS CDN (`https://cdn.tailwindcss.com`) e Google Fonts.
+6. **Cache HTTP:** `security_headers_middleware` aplica `Cache-Control: no-cache` em `/`, `/app`, `/app/`, `/equipe` e `/static/*`, e `no-store` em `/api/*`.
+7. **Dependências externas no navegador:** `landing.html`, `index.html` e `crew.html` carregam Tailwind CSS CDN (`https://cdn.tailwindcss.com`) e Google Fonts.
 8. **CPU do OR-Tools CP-SAT:** `generate_schedule` (`15s`) e `plan_schedule_repair` (`10s`, `8` workers) competem por CPU se várias organizações gerarem escalas simultaneamente na mesma instância.
 
 ---

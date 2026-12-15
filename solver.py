@@ -40,6 +40,7 @@ _WEEKDAY_KEY_ALIASES = {
 }
 WEIGHT_DESIRED_DEFICIT = 10
 WEIGHT_DESIRED_ZERO_REINF = 2
+WEIGHT_CONSECUTIVE_6_DAYS = 4
 
 
 def normalize_weekday_staff_map(
@@ -746,6 +747,22 @@ def generate_schedule(
                     no_reinf = model.NewBoolVar(f"des_noreinf_{d}_{s_idx}")
                     model.Add(shift_sum + no_reinf >= min_req + 1)
                     penalties.append(no_reinf * WEIGHT_DESIRED_ZERO_REINF)
+
+    # Penalidade leve para blocos de 6 dias consecutivos na 5x2 (mantém OJ 410 <= 6 rígida)
+    for e_idx in emps_5x2_indices:
+        k = employees[e_idx].prev_consecutive_days
+        if 1 <= k <= 5:
+            need = 6 - k
+            if num_days >= need and not any((e_idx, d) in absence_map for d in range(need)):
+                run6_prev = model.NewBoolVar(f"run6_prev_{e_idx}")
+                model.Add(run6_prev >= sum(worked_day[e_idx, d] for d in range(need)) - (need - 1))
+                penalties.append(run6_prev * WEIGHT_CONSECUTIVE_6_DAYS)
+        for d in range(num_days - 5):
+            if any((e_idx, d + o) in absence_map for o in range(6)):
+                continue
+            run6 = model.NewBoolVar(f"run6_{e_idx}_{d}")
+            model.Add(run6 >= sum(worked_day[e_idx, d + o] for o in range(6)) - 5)
+            penalties.append(run6 * WEIGHT_CONSECUTIVE_6_DAYS)
 
     if prefer_lunch_backup:
         for d in range(num_days):

@@ -18,7 +18,7 @@ from typing import Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
@@ -145,7 +145,7 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
-    elif request.url.path in ("/", "/app", "/app/") or request.url.path.startswith("/static/"):
+    elif request.url.path in ("/", "/app", "/app/", "/equipe") or request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -1123,11 +1123,31 @@ class GenerateRequest(BaseModel):
     save_to_history: bool = True
 
 
+def _build_app_url(request: Request) -> str:
+    base_url = (os.environ.get("APP_BASE_URL") or str(request.base_url)).rstrip("/")
+    if base_url.endswith("/app"):
+        return base_url
+    return f"{base_url}/app"
+
+
 @app.get("/")
+def landing_page():
+    return FileResponse("static/landing.html")
+
+
 @app.get("/app")
-@app.get("/app/")
-def index():
+@app.get("/app/", include_in_schema=False)
+def spa_app():
     return FileResponse("static/index.html")
+
+
+@app.get("/reset-password")
+def reset_password_redirect(token: Optional[str] = None):
+    raw_token = (token or "").strip()
+    if raw_token:
+        encoded = urllib.parse.quote(raw_token, safe="")
+        return RedirectResponse(url=f"/app#reset-token={encoded}", status_code=302)
+    return RedirectResponse(url="/app#reset", status_code=302)
 
 
 def _normalize_email(raw: str, required: bool = False) -> str:
@@ -1683,8 +1703,7 @@ def forgot_password(payload: ForgotPasswordPayload, request: Request):
             (user["id"], token_hash, expires_iso, now_iso, ip),
         )
 
-    base_url = (os.environ.get("APP_BASE_URL") or str(request.base_url)).rstrip("/")
-    reset_url = f"{base_url}/#reset-token={raw_token}"
+    reset_url = f"{_build_app_url(request)}#reset-token={raw_token}"
     send_password_reset_email(
         to_email=user["email"],
         username=user["username"],

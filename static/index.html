@@ -19,18 +19,21 @@
   <div id="loginView" class="hidden min-h-screen grid grid-cols-1 lg:grid-cols-12 no-print">
     <!-- Lado Institucional -->
     <div class="login-hero hidden lg:flex lg:col-span-7 flex-col justify-between p-12 text-white relative overflow-hidden">
-      <div class="flex items-center gap-3">
-        <div class="w-11 h-11 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center backdrop-blur-xs">
-          <svg class="w-7 h-7" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
-            <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
-            <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
-          </svg>
-        </div>
-        <div>
-          <span class="font-display font-bold text-xl tracking-tight">Escala Legal</span>
-          <span class="ml-2 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">5x2 Multi-Posto</span>
-        </div>
+      <div class="flex items-center justify-between gap-3">
+        <a href="/" class="flex items-center gap-3 group">
+          <div class="w-11 h-11 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center backdrop-blur-xs group-hover:border-teal-400/50 transition">
+            <svg class="w-7 h-7" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
+              <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
+              <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
+            </svg>
+          </div>
+          <div>
+            <span class="font-display font-bold text-xl tracking-tight">Escala Legal</span>
+            <span class="ml-2 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">5x2 Multi-Posto</span>
+          </div>
+        </a>
+        <a href="/" class="text-xs font-medium text-slate-300 hover:text-white transition">&larr; Voltar ao site</a>
       </div>
 
       <div class="max-w-xl space-y-6 my-auto">
@@ -70,18 +73,21 @@
     <!-- Lado Formulário -->
     <div class="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 bg-white overflow-y-auto">
       <div class="w-full max-w-md space-y-6">
-        <div class="flex items-center gap-3 lg:hidden">
-          <div class="w-10 h-10 rounded-xl bg-slate-900 flex items-center justify-center">
-            <svg class="w-6 h-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-              <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
-              <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
-              <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
-            </svg>
-          </div>
-          <div>
-            <div class="font-display font-bold text-lg text-slate-900">Escala Legal 5x2</div>
-            <div class="text-xs text-slate-500">Gestão de Postos de Combustíveis</div>
-          </div>
+        <div class="flex items-center justify-between gap-3 lg:hidden">
+          <a href="/" class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-slate-900 flex items-center justify-center">
+              <svg class="w-6 h-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <rect x="4" y="6" width="24" height="22" rx="5" fill="#0F766E" fill-opacity="0.3" stroke="#2DD4BF" stroke-width="2"/>
+                <path d="M10 4v4M22 4v4M4 13h24" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round"/>
+                <path d="M16 17c0 0-4 4.2-4 6.6a4 4 0 0 0 8 0C20 21.2 16 17 16 17Z" fill="#F59E0B"/>
+              </svg>
+            </div>
+            <div>
+              <div class="font-display font-bold text-lg text-slate-900">Escala Legal 5x2</div>
+              <div class="text-xs text-slate-500">Gestão de Postos de Combustíveis</div>
+            </div>
+          </a>
+          <a href="/" class="text-xs font-semibold text-teal-700 hover:underline shrink-0">&larr; Site</a>
         </div>
 
         <!-- PAINEL: LOGIN -->
