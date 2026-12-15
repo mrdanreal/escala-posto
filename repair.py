@@ -21,6 +21,7 @@ from solver import (
     ABSENCE_LABELS,
     DEFAULT_MAX_12X36_SHIFT_MIN,
     REST_12X36_MIN,
+    WEIGHT_CONSECUTIVE_6_DAYS,
     WEIGHT_DESIRED_DEFICIT,
     WEIGHT_DESIRED_ZERO_REINF,
     EmployeeConfig,
@@ -306,17 +307,35 @@ def plan_schedule_repair(
                 add_le(wd_terms(e, week_days), max_work)
                 add_ge(wd_terms(e, week_days), max(0, min(max_work, len(week_days) - 2 - u_total)), soft=True)
 
-    # 3. Máximo 6 dias seguidos (OJ 410 — exclusivo 5x2)
+    # 3. Máximo 6 dias seguidos (OJ 410 — exclusivo 5x2) + penalidade soft para blocos de 6 dias seguidos
+    run6_vars: list[cp_model.IntVar] = []
+
+    def _add_run6_penalty(e: int, window_days, var_name: str) -> None:
+        free_days = [d for d in window_days if not isinstance(wd[e, d], int)]
+        if not free_days:
+            return
+        if any(isinstance(wd[e, d], int) and wd[e, d] == 0 for d in window_days):
+            return
+        run6 = model.NewBoolVar(var_name)
+        model.Add(run6 >= sum(wd[e, d] for d in free_days) - (len(free_days) - 1))
+        run6_vars.append(run6)
+
     for e, emp in enumerate(employees):
         if emp.work_regime != "5x2":
             continue
         k = emp.prev_consecutive_days
         if 1 <= k <= 6:
             add_le(wd_terms(e, range(min(num_days, 6 - k + 1))), 6 - k)
+        if 1 <= k <= 5 and num_days >= 6 - k:
+            _add_run6_penalty(e, range(6 - k), f"run6_prev_{e}")
         for d in range(num_days - 6):
             if d + 6 < cut_idx:
                 continue
             add_le(wd_terms(e, range(d, d + 7)), 6)
+        for d in range(num_days - 5):
+            if d + 5 < cut_idx:
+                continue
+            _add_run6_penalty(e, range(d, d + 6), f"run6_{e}_{d}")
 
     # 4. Domingos (5x2: F 1x1, M 2x1; 12x36: F 1x1 rígido Art. 386 CLT)
     sundays = [d for d, dt in enumerate(dates) if dt.weekday() == 6]
@@ -436,6 +455,8 @@ def plan_schedule_repair(
         penalties.append(WEIGHT_DESIRED_DEFICIT * sum(desired_deficit_vars))
     if desired_zero_reinf_vars:
         penalties.append(WEIGHT_DESIRED_ZERO_REINF * sum(desired_zero_reinf_vars))
+    if run6_vars:
+        penalties.append(WEIGHT_CONSECUTIVE_6_DAYS * sum(run6_vars))
 
     if mode == "regenerate" and S > 1:
         for e, emp in enumerate(employees):
