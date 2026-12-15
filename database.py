@@ -38,6 +38,7 @@ _PG_ID_TABLES = frozenset({
     "crew_notifications",
     "crew_requests",
     "promo_campaigns",
+    "beta_coupons",
     "legal_acceptances",
     "password_reset_tokens",
 })
@@ -403,9 +404,38 @@ def init_db():
                 max_stations INTEGER NOT NULL DEFAULT 1,
                 promo_code TEXT NOT NULL DEFAULT '',
                 billing_customer_id TEXT NOT NULL DEFAULT '',
+                billing_subscription_id TEXT NOT NULL DEFAULT '',
+                billing_provider TEXT NOT NULL DEFAULT '',
+                billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+                billing_payment_method TEXT NOT NULL DEFAULT '',
+                billing_invoice_url TEXT NOT NULL DEFAULT '',
+                billing_pending_plan TEXT NOT NULL DEFAULT '',
+                billing_last_event TEXT NOT NULL DEFAULT '',
+                billing_last_event_at TEXT,
+                complimentary_active INTEGER NOT NULL DEFAULT 0,
+                complimentary_until TEXT,
+                complimentary_reason TEXT NOT NULL DEFAULT '',
+                complimentary_granted_by TEXT NOT NULL DEFAULT '',
+                complimentary_granted_at TEXT,
+                beta_coupon_code TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 suspended_reason TEXT NOT NULL DEFAULT '',
                 suspended_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS beta_coupons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                plan TEXT NOT NULL DEFAULT 'posto_unico',
+                max_stations INTEGER NOT NULL DEFAULT 1,
+                max_uses INTEGER NOT NULL DEFAULT 1,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                valid_until TEXT NOT NULL,
+                complimentary_days INTEGER NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -606,6 +636,40 @@ def init_db():
         )
 
         # Migrações seguras de colunas para bancos existentes (SQLite e PostgreSQL)
+        org_cols = get_table_columns(conn, "organizations")
+        if "billing_subscription_id" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_subscription_id TEXT NOT NULL DEFAULT ''")
+        if "billing_provider" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_provider TEXT NOT NULL DEFAULT ''")
+        if "billing_cycle" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_cycle TEXT NOT NULL DEFAULT 'monthly'")
+        if "billing_payment_method" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_payment_method TEXT NOT NULL DEFAULT ''")
+        if "billing_invoice_url" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_invoice_url TEXT NOT NULL DEFAULT ''")
+        if "billing_pending_plan" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_pending_plan TEXT NOT NULL DEFAULT ''")
+        if "billing_last_event" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_last_event TEXT NOT NULL DEFAULT ''")
+        if "billing_last_event_at" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN billing_last_event_at TEXT")
+        if "complimentary_active" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN complimentary_active INTEGER NOT NULL DEFAULT 0")
+        if "complimentary_until" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN complimentary_until TEXT")
+        if "complimentary_reason" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN complimentary_reason TEXT NOT NULL DEFAULT ''")
+        if "complimentary_granted_by" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN complimentary_granted_by TEXT NOT NULL DEFAULT ''")
+        if "complimentary_granted_at" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN complimentary_granted_at TEXT")
+        if "beta_coupon_code" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN beta_coupon_code TEXT NOT NULL DEFAULT ''")
+
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_organizations_billing_cust ON organizations(billing_customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_organizations_billing_sub ON organizations(billing_subscription_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_beta_coupons_code ON beta_coupons(code)")
+
         st_cols = get_table_columns(conn, "stations")
         if "organization_id" not in st_cols:
             conn.execute("ALTER TABLE stations ADD COLUMN organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE")

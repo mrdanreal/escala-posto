@@ -5,6 +5,15 @@
     return;
   }
 
+  // Redireciona links de convite/cupom na raiz (/?convite=..., /?cupom=...) diretamente para /app
+  if (typeof window !== "undefined" && window.location && window.location.search && typeof URLSearchParams === "function") {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("convite") || params.get("cupom") || params.get("invite")) {
+      window.location.replace("/app" + window.location.search + (window.location.hash || ""));
+      return;
+    }
+  }
+
   function setBillingCycle(cycle) {
     const isAnnual = cycle === "annual";
     const btnMonthly = document.getElementById("btnBillingMonthly");
