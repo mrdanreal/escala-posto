@@ -22,14 +22,14 @@
 | Escala, ciência de avisos, último acesso ao app | Frentista | `crew_notifications`, `crew_access.last_seen_at` | Comprovar comunicação da escala | Obrigação legal / legítimo interesse |
 | Usuário, e-mail, hash de senha | Usuário do painel | `users` | Autenticação e recuperação de senha | Execução de contrato |
 | IP e User-Agent | Usuário do painel | `legal_acceptances`, `password_reset_tokens.request_ip` | Prova do aceite dos Termos e segurança | Legítimo interesse / exercício regular de direitos |
-| Nome da organização, plano, cobrança | Cliente (PJ, com dados de contato PF) | `organizations` | Gestão comercial do SaaS | Execução de contrato |
+| Nome da organização, plano, cobrança e CPF/CNPJ de faturamento | Cliente (PJ, com dados de contato PF) | `organizations` (`billing_customer_id`, `billing_subscription_id`, `complimentary_*`, `beta_coupon_code`); enviado ao **Asaas** na assinatura | Gestão comercial do SaaS, Cortesia Beta e cobrança recorrente | Execução de contrato |
 
 ## 3. Controles Já Implementados
 
 - CPF validado (mod11), **mascarado** no mural e no App da Equipe (`•••.XXX.XXX-••`).
 - Senhas com PBKDF2-HMAC-SHA256; resposta JSON de `POST /api/login` sanitizada por allowlist estrita sem expor `password_hash` (PR [#18](https://github.com/mrdanreal/escala-posto/pull/18)); tokens de `/equipe` e de reset de senha guardados apenas como hash SHA-256.
 - Isolamento multi-tenant por `organization_id` em todas as rotas operacionais.
-- Segredos de integração exibidos mascarados; valores em claro só no momento da geração.
+- Segredos de integração exibidos mascarados; valores em claro só no momento da geração; webhook de cobrança Asaas (`POST /api/billing/asaas/webhook`) protegido por validação `hmac.compare_digest` do header `asaas-access-token` contra `ASAAS_WEBHOOK_TOKEN` (`401`/`403` se ausente ou inválido, PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)).
 - Resposta genérica no "esqueci minha senha" (evita enumeração de contas).
 - Aceite versionado e auditável dos Termos/Marco Legal com data, IP e navegador (`2026.2` vigente desde o PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), com re-aceite obrigatório `HTTP 428`).
 - Backups do PostgreSQL fora do Railway criptografados na origem (AES-256-CBC + HMAC-SHA256) antes do envio ao bucket privado Cloudflare R2, sem uso de artifacts públicos no GitHub Actions — ativos e validados ponta a ponta em produção desde 15/12/2026 com PostgreSQL no Railway (`airy-hope`) e bucket `escalaposto` em jurisdição EU (`<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`) (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15), PR [#20](https://github.com/mrdanreal/escala-posto/pull/20)).
@@ -43,8 +43,9 @@
 | L-3 | **Conflito entre imutabilidade e exclusão**: escalas publicadas guardam nome e CPF dentro do snapshot assinado (SHA-256). | Documentar que a retenção se apoia em obrigação legal/defesa em processo; para pedidos de eliminação após o prazo, anonimizar mantendo o hash histórico registrado à parte (requer ADR). | Média |
 | L-4 | **Sem fluxo para pedidos de titulares** (acesso, correção, eliminação, portabilidade). | Canal publicado + procedimento no §5; como operador, encaminhar pedidos de frentistas ao empregador (controlador). | Alta |
 | L-5 | **Sem plano de resposta a incidente de dados**. | Seguir §6; incidentes de dados são sempre **P1** em [Suporte e SLA](SUPORTE-E-SLA.md). | Alta |
-| L-6 | **Contrato de operador (DPA)** com clientes e com sub-operadores (Railway, Cloudflare DNS/R2, provedor de e-mail e futuro gateway Asaas/Stripe) não formalizado. | Incluir cláusulas de tratamento nos Termos e listar sub-operadores. | Média |
+| L-6 | **Contrato de operador (DPA)** com clientes e com sub-operadores (Railway, Cloudflare DNS/R2, provedor de e-mail e **Asaas**, integrado no PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)) não formalizado. | Incluir cláusulas de tratamento nos Termos e listar sub-operadores. | Média |
 | L-7 | Exclusão de organização não existe na API (apenas suspensão). | Definir procedimento de encerramento de conta com exportação e eliminação/anonimização após prazo. | Média |
+| L-8 | *(Backlog pós-beta)* Futuro **cadastro de WhatsApp do frentista** para envio do link `/equipe` introduzirá novo dado pessoal de contato em `employees`. | Definir finalidade restrita à comunicação da escala, mascaramento/opt-out quando aplicável e incluir no inventário (§2) no PR que implementar o recurso. | Média (pré-implementação) |
 
 ## 5. Atendimento a Pedidos de Titulares
 

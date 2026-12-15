@@ -8,7 +8,7 @@
   - **MAJOR:** quebra de contrato externo (formato da API Pull, colunas dos CSVs, remoção/quebra de `schema_version` do JSON ou quebra retroativa do hash). *Nota:* a frente 12x36 ([ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md)) adota **hash dual** (`escala-legal-hash-v1` preservado para escalas 5x2; `escala-legal-hash-v2` para escalas com 12x36) e extensões puramente aditivas nos CSVs/JSON, evitando quebra retroativa.
   - **MINOR:** nova funcionalidade compatível.
   - **PATCH:** correção sem mudança de comportamento esperado.
-- Enquanto a **Fase 3** (Landing Page `/` separada de `/app` + cobrança recorrente Asaas/Stripe integrada ao `billing_status`) não estiver em produção, o produto permanece em **`0.x`**.
+- A **Fase 3** (Landing Page `/` separada de `/app` no PR [#23](https://github.com/mrdanreal/escala-posto/pull/23) + cobrança recorrente **Asaas v3** com Cortesia/Convites Beta integrada ao `billing_status` no PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)) já está entregue na `main`; o produto permanece em **`0.x`** durante a validação beta e até a ativação das credenciais Asaas em produção e corte da release **`1.0.0`**.
 - **Versões independentes que também precisam ser registradas no [CHANGELOG](../../CHANGELOG.md):**
   - `LEGAL_RULESET_VERSION` em `solver.py` (regras trabalhistas: **`CLT-EC141-2026.2`**, atualizada no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17) com suporte à escala `12x36`).
   - `DEFAULT_TERMS_VERSION` em `legal.py` / `app_settings.active_terms_version` (Marco Legal: **`2026.2`**, atualizada no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), exigindo re-aceite via `HTTP 428`).
@@ -41,9 +41,10 @@
 
 ## 4. Smoke Test Pós-Deploy (mínimo)
 
-- [ ] `GET https://escalaposto.com.br/` e `GET https://escalaposto.com.br/equipe` respondem `200` com HTTPS válido (na Fase 3, validar `/` landing e `/app` aplicação).
+- [ ] `GET https://escalaposto.com.br/` (Landing Page), `GET https://escalaposto.com.br/app` (SPA autenticada) e `GET https://escalaposto.com.br/equipe` (App da Equipe) respondem `200` com HTTPS válido; `GET /reset-password` responde `302` para `/app#reset`.
 - [ ] `GET /api/public/signup-config` responde com `active_terms_version` esperado.
-- [ ] Login do `superadmin` funciona e o cookie vem com `HttpOnly` e `Secure`.
+- [ ] Login do `superadmin` em `/app` funciona e o cookie vem com `HttpOnly` e `Secure`.
+- [ ] `GET /api/billing/status` (autenticado) retorna plano/estado esperado (Trial, Cortesia Beta ou Asaas); se `ASAAS_API_KEY`/`ASAAS_WEBHOOK_TOKEN` estiverem ativos em produção, confirmar `configured: true` e `webhook_configured: true`.
 - [ ] Uma escala de teste é gerada num posto de teste e a auditoria retorna sem erro.
 - [ ] Logs do Railway sem exceções no boot (`init_db()`) e sem `[MAILER FALLBACK]` se o e-mail deveria estar configurado.
 

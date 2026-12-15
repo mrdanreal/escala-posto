@@ -15,7 +15,7 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
     --proxy-headers \
     --forwarded-allow-ips=127.0.0.1,::1,10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10
   ```
-- **Healthcheck:** `GET /` (serve `static/index.html`; **não existe** endpoint `/health` dedicado que valide conectividade com o banco).
+- **Healthcheck:** `GET /` (serve `static/landing.html`; **não existe** endpoint `/health` dedicado que valide conectividade com o banco).
 - **Restart policy:** `ON_FAILURE`
 - **Réplicas / Workers:**
   - **Com SQLite (`DATABASE_URL` vazia):** **OBRIGATÓRIO manter exatamente 1 réplica / 1 worker** (SQLite em volume local `/data/escala.db`).
@@ -50,6 +50,11 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
   - Banco existente que subiu anteriormente com `admin123` + `must_change_password = 1`: promove a senha automaticamente no próximo boot e zera `must_change_password`.
   - Após o `admin` alterar a senha pela UI (`must_change_password = 0`): a variável não sobrescreve a senha escolhida.
   - Em bancos legados que ainda tinham `admin` com `role = 'admin'` (e nenhum `superadmin`), `init_db()` promove automaticamente o usuário `admin` a `superadmin`.
+- **Cobrança recorrente Asaas v3 (`billing.py`, PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)):**
+  - `ASAAS_API_KEY`: chave da API v3 do Asaas (sandbox ou produção). Se vazia, a UI informa que a cobrança online ainda não está ativa (Cortesia Beta e Convites Beta continuam funcionando).
+  - `ASAAS_ENV`: `sandbox` (padrão) ou `production`.
+  - `ASAAS_WEBHOOK_TOKEN`: segredo configurado no webhook do Asaas e enviado no header `asaas-access-token` para `POST /api/billing/asaas/webhook` (retorna `403` se ausente no servidor e `401` se divergente).
+  - `ASAAS_EMIT_NFSE`: `false` por padrão (não aciona emissão automática de NFS-e).
 
 ---
 
@@ -213,8 +218,8 @@ PY
   4. No reparo mid-month: conferir `timed_out` em `attempts`, remover células fixadas (`pinned`) conflitantes ou usar modo `coverage_gap` (Plano B com furo explícito).
 
 ### 5.8 `HTTP 402` ao configurar/testar webhook ou chamar API Pull
-- **Causa:** `stations.billing_status != 'active'` (padrão `'trial'`).
-- **Resolução:** o `admin` da organização (ou `superadmin`) deve atualizar o status de faturamento do posto para `'active'` em Integrações (`PUT /api/stations/{station_id}/integrations`).
+- **Causa:** `stations.billing_status != 'active'` (padrão `'trial'`, ou `'past_due'`/`'suspended'` após inadimplência ou expiração de Cortesia Beta).
+- **Resolução:** regularizar a assinatura recorrente via **Asaas** em *Plano & Assinatura* (`POST /api/billing/asaas/subscribe` + confirmação de webhook `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED`), ativar **Cortesia Beta** no painel Superadmin (`POST /api/superadmin/organizations/{org_id}/complimentary`), ou — em caso excepcional — atualizar `billing_status` em Integrações (`PUT /api/stations/{station_id}/integrations`).
 
 ### 5.9 `HTTP 409` ao editar escala, retificar, aceitar termos ou enviar pedido no `/equipe`
 Quatro causas distintas retornam `409`:

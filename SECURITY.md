@@ -25,6 +25,7 @@ Segredos ficam **apenas** nas variáveis do Railway e nos *Secrets* do GitHub Ac
 | `DATABASE_URL` / `BACKUP_DATABASE_URL` (senha do PostgreSQL) | Suspeita de vazamento; saída de pessoa com acesso | Regenerar credencial no Railway, redeploy e atualizar `BACKUP_DATABASE_URL` nos Secrets do GitHub. |
 | `BACKUP_ENCRYPTION_KEY` e credenciais `R2_*` (GitHub Actions) | Suspeita de vazamento; saída de pessoa com acesso | Revogar token R2 na Cloudflare e criar novo; ao trocar `BACKUP_ENCRYPTION_KEY`, manter a chave antiga no cofre até expirar a janela de retenção dos backups anteriores e disparar novo backup imediatamente. |
 | `RESEND_API_KEY` / `SMTP_PASSWORD` | Suspeita de vazamento; troca de provedor | Revogar no provedor, atualizar variável e redeploy. |
+| `ASAAS_API_KEY` / `ASAAS_WEBHOOK_TOKEN` | Suspeita de vazamento; troca de ambiente (`sandbox` → `production`) | Revogar chave no painel Asaas, atualizar variáveis no Railway, redeploy e atualizar o token no cadastro do webhook do Asaas (`POST /api/billing/asaas/webhook`). |
 | Segredo de webhook (`whsec_…`) e token de API Pull (`el_…`) por posto | A pedido do cliente ou em vazamento | Regenerar no painel do posto; o sistema externo precisa ser atualizado. |
 | Links do App da Equipe (`/equipe`) | Link vazado ou frentista desligado | Regenerar o link do frentista (token antigo deixa de valer). |
 

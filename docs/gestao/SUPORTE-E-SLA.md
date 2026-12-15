@@ -48,9 +48,9 @@ Horário de suporte padrão aprovado: dias úteis, 08h–18h (horário de Brasí
 
 | Item | Situação | Proposta |
 | --- | --- | --- |
-| Monitor de disponibilidade externo | Não existe | Monitor HTTP a cada 1–5 min em `GET https://escalaposto.com.br/` (ou `/health`) com alerta por e-mail/WhatsApp. |
-| Endpoint de saúde que valide o banco | Não existe (`/` só serve HTML) | Criar `GET /health` executando `SELECT 1` e retornando `200`/`503`. |
-| Alerta de erros 5xx | Não existe | Rastreamento de exceções (ex.: Sentry) ou alerta sobre logs do Railway. |
+| Monitor de disponibilidade externo | Não existe | Monitor HTTP a cada 1–5 min em `GET https://escalaposto.com.br/` (Landing) e `GET https://escalaposto.com.br/app` (SPA) — ou `/health` — com alerta por e-mail/WhatsApp. |
+| Endpoint de saúde que valide o banco | Não existe (`/` só serve HTML da Landing) | Criar `GET /health` executando `SELECT 1` e retornando `200`/`503`. |
+| Alerta de erros 5xx e falhas de billing/webhook Asaas | Não existe | Rastreamento de exceções (ex.: Sentry) ou alerta sobre logs do Railway (incluindo `401`/`403` ou erros de sincronização em `POST /api/billing/asaas/webhook`). |
 | Registro de entregas de webhook/e-mail | Não persistido | Tabela de entregas com status e reenvio (ver ADR-0007). |
 
 ## 6. Revisão Pós-Incidente (P1/P2)
