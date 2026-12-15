@@ -33,6 +33,9 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 ### Corrigido
 - Chamada indefinida `shift_units_in_window` em `solver.audit_schedule_consistency` substituída por `overlap_units_in_24h` na auditoria de janela móvel de 24h (5x2).
 
+### Segurança
+- Removido vazamento do campo `password_hash` no JSON retornado por `POST /api/login`: consultas de autenticação em `main.py` agora selecionam colunas explícitas e `_build_user_context()` aplica allowlist estrita de campos públicos do usuário.
+
 ### Atualização Legal
 - `LEGAL_RULESET_VERSION` atualizado para `CLT-EC141-2026.2` e Marco Legal / Termos de Uso atualizados para `DEFAULT_TERMS_VERSION = "2026.2"`, incorporando Art. 59-A CLT, ADI 5994 STF, Súmula 60 II TST, Art. 60 § único, Art. 71 §4º, Art. 193 CLT, NR-15/NR-16 e Portaria MTb nº 1.109/2016 (benzeno).
 
