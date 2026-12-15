@@ -1,0 +1,979 @@
+import io
+import json
+import sqlite3
+import urllib.error
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import billing
+from test_api import _load_app_with_tmp_db
+
+
+def _signup_org(
+    client,
+    org_name: str,
+    station_name: str,
+    username: str,
+    email: str,
+    password: str = "SenhaSegura123",
+    promo_code: str = "",
+    invite_code: str = "",
+):
+    return client.post(
+        "/api/signup",
+        json={
+            "organization_name": org_name,
+            "station_name": station_name,
+            "station_code": "P01",
+            "username": username,
+            "email": email,
+            "password": password,
+            "promo_code": promo_code,
+            "invite_code": invite_code,
+            "accepted_terms": True,
+        },
+    )
+
+
+class _FakeHTTPResponse:
+    def __init__(self, body: dict, status: int = 200):
+        self._raw = json.dumps(body).encode("utf-8")
+        self.status = status
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+
+class _FakeAsaasClient:
+    """Stub determinístico do AsaasClient para testes de endpoints sem chamadas externas."""
+
+    def __init__(self, env: str = "sandbox", emit_nfse: bool = False):
+        self.env = env
+        self.emit_nfse = emit_nfse
+        self.calls: list[tuple[str, dict]] = []
+        self.customer_seq = 0
+        self.sub_seq = 0
+
+    def get_or_create_customer(self, **kwargs):
+        self.calls.append(("get_or_create_customer", kwargs))
+        if kwargs.get("existing_customer_id"):
+            return {"id": kwargs["existing_customer_id"]}
+        self.customer_seq += 1
+        return {"id": f"cus_fake_{self.customer_seq}", "name": kwargs.get("name")}
+
+    def create_subscription(self, **kwargs):
+        self.calls.append(("create_subscription", kwargs))
+        self.sub_seq += 1
+        return {
+            "id": f"sub_fake_{self.sub_seq}",
+            "customer": kwargs["customer_id"],
+            "billingType": kwargs["billing_type"],
+            "value": kwargs["value"],
+            "cycle": kwargs["cycle"],
+            "status": "ACTIVE",
+        }
+
+    def list_subscription_payments(self, subscription_id: str, limit: int = 5):
+        self.calls.append(("list_subscription_payments", {"subscription_id": subscription_id, "limit": limit}))
+        return [
+            {
+                "id": f"pay_for_{subscription_id}",
+                "invoiceUrl": f"https://sandbox.asaas.com/i/{subscription_id}",
+                "bankSlipUrl": f"https://sandbox.asaas.com/b/pdf/{subscription_id}",
+            }
+        ]
+
+    def cancel_subscription(self, subscription_id: str):
+        self.calls.append(("cancel_subscription", {"subscription_id": subscription_id}))
+        return {"deleted": True, "id": subscription_id}
+
+
+def _create_schedule_for_station(client, station_id: int) -> int:
+    cfg = client.get(f"/api/stations/{station_id}/config").json()
+    shifts = [{"name": "Manhã", "start_hhmm": "05:00", "end_hhmm": "13:00", "break_minutes": 60, "min_staff": 1}]
+    emps = [
+        {"id": "E1", "name": "Carlos", "gender": "M", "fixed_shift": "Manhã", "prev_sundays_streak": 0, "prev_consecutive_days": 0, "absences": []},
+        {"id": "E2", "name": "Ana", "gender": "F", "fixed_shift": "Manhã", "prev_sundays_streak": 0, "prev_consecutive_days": 0, "absences": []},
+    ]
+    assert client.put(f"/api/stations/{station_id}/config", json={"shifts": shifts, "employees": emps}).status_code == 200
+    r_gen = client.post(
+        f"/api/stations/{station_id}/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": cfg.get("holidays", []),
+            "shifts": shifts,
+            "employees": emps,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200, r_gen.text
+    return r_gen.json()["schedule_id"]
+
+
+# ---------------------------------------------------------------------------
+# 1. Testes unitários do cliente HTTP Asaas v3 (mockado)
+# ---------------------------------------------------------------------------
+
+def test_asaas_client_ambientes_precos_customer_assinatura_cancelamento(monkeypatch):
+    monkeypatch.delenv("ASAAS_API_KEY", raising=False)
+    monkeypatch.delenv("ASAAS_ENV", raising=False)
+    monkeypatch.delenv("ASAAS_EMIT_NFSE", raising=False)
+
+    assert billing.get_asaas_env() == "sandbox"
+    assert billing.get_asaas_base_url() == "https://sandbox.asaas.com/api/v3"
+    assert billing.is_asaas_nfse_enabled() is False
+
+    # Sem ASAAS_API_KEY -> levanta AsaasConfigError
+    unconfigured = billing.AsaasClient()
+    with pytest.raises(billing.AsaasConfigError):
+        unconfigured.find_customer(email="x@posto.com.br")
+
+    # Produção e NFS-e configuráveis via env
+    monkeypatch.setenv("ASAAS_ENV", "production")
+    monkeypatch.setenv("ASAAS_EMIT_NFSE", "true")
+    assert billing.get_asaas_base_url() == "https://api.asaas.com/v3"
+    assert billing.is_asaas_nfse_enabled() is True
+
+    # Catálogo de planos conforme docs/monetization-and-roadmap.md
+    sp_u_m = billing.get_plan_charge_spec("posto_unico", "monthly")
+    sp_u_y = billing.get_plan_charge_spec("posto_unico", "yearly")
+    sp_r_m = billing.get_plan_charge_spec("rede", "monthly")
+    sp_r_y = billing.get_plan_charge_spec("rede", "yearly")
+    assert sp_u_m["value"] == 149.00 and sp_u_m["asaas_cycle"] == "MONTHLY" and sp_u_m["max_stations"] == 1
+    assert sp_u_y["value"] == 1428.00 and sp_u_y["asaas_cycle"] == "YEARLY"
+    assert sp_r_m["value"] == 499.00 and sp_r_m["asaas_cycle"] == "MONTHLY" and sp_r_m["max_stations"] == 5
+    assert sp_r_y["value"] == 4788.00 and sp_r_y["asaas_cycle"] == "YEARLY"
+
+    # Mock do transporte HTTP (urllib opener)
+    seen_requests: list[dict] = []
+
+    def fake_opener(req, timeout=15):
+        seen_requests.append({
+            "method": req.get_method(),
+            "url": req.full_url,
+            "headers": dict(req.header_items()),
+            "body": json.loads(req.data.decode("utf-8")) if req.data else None,
+        })
+        if req.get_method() == "GET" and "/customers?" in req.full_url:
+            return _FakeHTTPResponse({"data": []})
+        if req.get_method() == "POST" and req.full_url.endswith("/customers"):
+            return _FakeHTTPResponse({"id": "cus_12345", "name": "Posto Avenida"})
+        if req.get_method() == "POST" and req.full_url.endswith("/subscriptions"):
+            return _FakeHTTPResponse({"id": "sub_999", "status": "ACTIVE"})
+        if req.get_method() == "GET" and "/subscriptions/sub_999/payments" in req.full_url:
+            return _FakeHTTPResponse({"data": [{"id": "pay_1", "invoiceUrl": "https://sandbox.asaas.com/i/pay_1"}]})
+        if req.get_method() == "DELETE" and req.full_url.endswith("/subscriptions/sub_999"):
+            return _FakeHTTPResponse({"deleted": True, "id": "sub_999"})
+        raise AssertionError(f"Unexpected request: {req.get_method()} {req.full_url}")
+
+    cli = billing.AsaasClient(api_key="$aact_sandbox_key", env="sandbox", emit_nfse=False, opener=fake_opener)
+    cust = cli.get_or_create_customer(
+        name="Posto Avenida",
+        email="fin@avenida.com.br",
+        cpf_cnpj="12.345.678/0001-99",
+        external_reference="org:7",
+    )
+    assert cust["id"] == "cus_12345"
+
+    sub = cli.create_subscription(
+        customer_id="cus_12345",
+        billing_type="PIX",
+        value=149.00,
+        cycle="MONTHLY",
+        next_due_date="2026-12-20",
+        description="Escala Legal — Plano Posto Único (Mensal)",
+        external_reference="org:7:plan:posto_unico:cycle:monthly",
+    )
+    assert sub["id"] == "sub_999"
+
+    pays = cli.list_subscription_payments("sub_999")
+    inv_url, _ = billing.extract_payment_link(sub, pays)
+    assert inv_url == "https://sandbox.asaas.com/i/pay_1"
+
+    canceled = cli.cancel_subscription("sub_999")
+    assert canceled["deleted"] is True
+
+    # Verifica header access_token e payloads enviados
+    assert all(r["headers"].get("Access_token") == "$aact_sandbox_key" for r in seen_requests)
+    post_cust = next(r for r in seen_requests if r["method"] == "POST" and r["url"].endswith("/customers"))
+    assert post_cust["body"]["cpfCnpj"] == "12345678000199"
+    post_sub = next(r for r in seen_requests if r["method"] == "POST" and r["url"].endswith("/subscriptions"))
+    assert post_sub["body"]["billingType"] == "PIX"
+    assert post_sub["body"]["value"] == 149.00
+
+    # Tratamento de erro HTTP com payload de erros do Asaas
+    def err_opener(req, timeout=15):
+        err_json = json.dumps({"errors": [{"code": "invalid_cpfCnpj", "description": "CPF/CNPJ inválido"}]}).encode("utf-8")
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(err_json))
+
+    cli_err = billing.AsaasClient(api_key="k", env="sandbox", opener=err_opener)
+    with pytest.raises(billing.AsaasAPIError) as exc_info:
+        cli_err.create_customer(name="Teste", cpf_cnpj="000")
+    assert exc_info.value.status_code == 400
+    assert "CPF/CNPJ inválido" in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# 2. Fluxo Asaas end-to-end: checkout, auth webhook, transições e gate HTTP 402
+# ---------------------------------------------------------------------------
+
+def test_asaas_checkout_webhook_auth_transicoes_e_gate_402(tmp_path, monkeypatch):
+    _, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    fake_asaas = _FakeAsaasClient()
+
+    # Sem ASAAS_WEBHOOK_TOKEN configurado -> webhook retorna 403
+    monkeypatch.delenv("ASAAS_WEBHOOK_TOKEN", raising=False)
+    r_no_cfg = client.post("/api/billing/asaas/webhook", json={"event": "PAYMENT_CONFIRMED"})
+    assert r_no_cfg.status_code == 403
+
+    # Com ASAAS_WEBHOOK_TOKEN configurado -> token ausente ou inválido retorna 401
+    monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "wh_secret_asaas_123")
+    assert client.post("/api/billing/asaas/webhook", json={"event": "PAYMENT_CONFIRMED"}).status_code == 401
+    assert client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wrong-token"},
+        json={"event": "PAYMENT_CONFIRMED"},
+    ).status_code == 401
+
+    # Org normal se cadastra em Trial (sem cartão)
+    r_s = _signup_org(client, "Rede Combustível", "Posto Sul", "admin_sul", "fin@postosul.com.br")
+    assert r_s.status_code == 200, r_s.text
+    org_id = r_s.json()["organization"]["id"]
+    st_id = r_s.json()["station"]["id"]
+    assert r_s.json()["organization"]["billing_mode"] == "trial"
+    assert r_s.json()["complimentary_active"] is False
+
+    # Consulta /api/billing/status -> Trial com CTA de assinatura e 2 planos oficiais
+    st_bill = client.get("/api/billing/status")
+    assert st_bill.status_code == 200
+    bs = st_bill.json()
+    assert bs["billing_mode"] == "trial"
+    assert bs["show_subscribe_cta"] is True
+    assert {p["id"] for p in bs["plans"]} == {"posto_unico", "rede"}
+
+    # Sem ASAAS_API_KEY -> /api/billing/asaas/subscribe retorna 503
+    monkeypatch.delenv("ASAAS_API_KEY", raising=False)
+    r_503 = client.post("/api/billing/asaas/subscribe", json={"plan": "rede", "cycle": "yearly", "billing_type": "PIX"})
+    assert r_503.status_code == 503
+
+    # Injeta cliente Asaas mockado e inicia assinatura do plano Rede (Anual, Pix)
+    monkeypatch.setattr(main_mod, "_get_asaas_client", lambda: fake_asaas)
+    r_sub = client.post(
+        "/api/billing/asaas/subscribe",
+        json={
+            "plan": "rede",
+            "cycle": "yearly",
+            "billing_type": "PIX",
+            "cpf_cnpj": "11.222.333/0001-81",
+        },
+    )
+    assert r_sub.status_code == 200, r_sub.text
+    sub_data = r_sub.json()
+    assert sub_data["subscription_id"] == "sub_fake_1"
+    assert sub_data["value"] == 4788.00
+    assert sub_data["invoice_url"] == "https://sandbox.asaas.com/i/sub_fake_1"
+    assert sub_data["emit_nfse"] is False
+
+    # Antes da confirmação de pagamento, posto continua em trial (gate 402 ativo)
+    r_402 = client.put(
+        f"/api/stations/{st_id}/integrations",
+        json={"billing_status": "active", "webhook_url": "https://erp.exemplo.com/hook", "emails": [], "auto_send": True},
+    )
+    assert r_402.status_code == 402
+
+    # Gera uma escala para testar API Pull depois
+    _create_schedule_for_station(client, st_id)
+
+    # Webhook PAYMENT_CONFIRMED -> ativa posto e amplia max_stations para 5 (Rede)
+    r_wh_ok = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_asaas_123"},
+        json={
+            "event": "PAYMENT_CONFIRMED",
+            "payment": {
+                "id": "pay_1",
+                "customer": "cus_fake_1",
+                "subscription": "sub_fake_1",
+                "externalReference": f"org:{org_id}:plan:rede:cycle:yearly",
+                "invoiceUrl": "https://sandbox.asaas.com/i/sub_fake_1",
+            },
+        },
+    )
+    assert r_wh_ok.status_code == 200
+    assert r_wh_ok.json()["billing_status"] == "active"
+
+    # Agora integrações estão liberadas (gera API token + pull retorna 200)
+    r_int = client.put(
+        f"/api/stations/{st_id}/integrations",
+        json={
+            "billing_status": "active",
+            "webhook_url": "https://erp.exemplo.com/hook",
+            "emails": ["dp@postosul.com.br"],
+            "auto_send": True,
+            "rotate_api_token": True,
+        },
+    )
+    assert r_int.status_code == 200, r_int.text
+    api_token = r_int.json()["plain_api_token"]
+    assert api_token.startswith("el_")
+
+    r_pull = client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    )
+    assert r_pull.status_code == 200
+
+    # Billing status agora é asaas_active com max_stations=5
+    bs_active = client.get("/api/billing/status").json()
+    assert bs_active["billing_mode"] == "asaas_active"
+    assert bs_active["organization"]["max_stations"] == 5
+    assert bs_active["show_subscribe_cta"] is False
+
+    # Webhook PAYMENT_OVERDUE -> rebaixa para past_due e ativa gate HTTP 402
+    r_wh_od = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_asaas_123"},
+        json={"event": "PAYMENT_OVERDUE", "payment": {"customer": "cus_fake_1", "subscription": "sub_fake_1"}},
+    )
+    assert r_wh_od.status_code == 200
+    assert r_wh_od.json()["billing_status"] == "past_due"
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    ).status_code == 402
+    assert client.get("/api/billing/status").json()["billing_mode"] == "past_due"
+
+    # Webhook PAYMENT_RECEIVED -> reativa imediatamente para active (pull volta a 200)
+    r_wh_rec = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_asaas_123"},
+        json={"event": "PAYMENT_RECEIVED", "payment": {"customer": "cus_fake_1", "subscription": "sub_fake_1"}},
+    )
+    assert r_wh_rec.status_code == 200
+    assert r_wh_rec.json()["billing_status"] == "active"
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    ).status_code == 200
+
+    # Webhook PAYMENT_REFUNDED -> suspended + gate 402
+    r_wh_ref = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_asaas_123"},
+        json={"event": "PAYMENT_REFUNDED", "payment": {"customer": "cus_fake_1", "subscription": "sub_fake_1"}},
+    )
+    assert r_wh_ref.status_code == 200
+    assert r_wh_ref.json()["billing_status"] == "suspended"
+    assert client.get(f"/api/stations/{st_id}/integrations").json()["billing_status"] == "suspended"
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    ).status_code == 402
+
+    # Reativa e testa SUBSCRIPTION_DELETED -> suspended + gate 402 (sem travar login)
+    assert client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_asaas_123"},
+        json={"event": "PAYMENT_CONFIRMED", "payment": {"customer": "cus_fake_1", "subscription": "sub_fake_1"}},
+    ).status_code == 200
+    r_wh_del = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_asaas_123"},
+        json={"event": "SUBSCRIPTION_DELETED", "subscription": {"id": "sub_fake_1", "customer": "cus_fake_1"}},
+    )
+    assert r_wh_del.status_code == 200
+    assert r_wh_del.json()["billing_status"] == "suspended"
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    ).status_code == 402
+    # Admin ainda consegue consultar /api/billing/status para re-assinar
+    assert client.get("/api/billing/status").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 3. Cortesia / Beta Gratuito no Superadmin: ativação, proteção contra webhook e revogação
+# ---------------------------------------------------------------------------
+
+def test_superadmin_cortesia_beta_ativar_proteger_webhook_e_revogar(tmp_path, monkeypatch):
+    _, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "wh_secret_beta")
+
+    # Org se cadastra em Trial
+    r_s = _signup_org(client, "Rede Parceira", "Posto Parceiro 1", "admin_parc", "parc@posto.com.br")
+    assert r_s.status_code == 200
+    org_id = r_s.json()["organization"]["id"]
+    st_id = r_s.json()["station"]["id"]
+    _create_schedule_for_station(client, st_id)
+
+    # Admin comum não pode acionar rota superadmin de cortesia
+    assert client.post(
+        f"/api/superadmin/organizations/{org_id}/complimentary",
+        json={"active": True},
+    ).status_code == 403
+
+    # Superadmin ativa Cortesia Beta em 1 clique (com validade e motivo)
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    until_date = (datetime.now(timezone.utc) + timedelta(days=45)).date().isoformat()
+    r_comp = client.post(
+        f"/api/superadmin/organizations/{org_id}/complimentary",
+        json={
+            "active": True,
+            "complimentary_until": until_date,
+            "reason": "Piloto oficial parceria contábil",
+            "plan": "rede",
+            "max_stations": 5,
+        },
+    )
+    assert r_comp.status_code == 200, r_comp.text
+    comp_org = r_comp.json()
+    assert comp_org["complimentary_active"] is True
+    assert comp_org["billing_mode"] == "complimentary"
+    assert comp_org["complimentary_reason"] == "Piloto oficial parceria contábil"
+
+    # Admin da organização tem gate 402 totalmente liberado SEM Asaas e cria 2º posto já ativo!
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin_parc", "password": "SenhaSegura123"}).status_code == 200
+    bs = client.get("/api/billing/status").json()
+    assert bs["billing_mode"] == "complimentary"
+    assert bs["show_subscribe_cta"] is False
+    assert bs["show_migrate_from_complimentary_cta"] is True
+    assert bs["complimentary"]["active"] is True
+
+    r_int = client.put(
+        f"/api/stations/{st_id}/integrations",
+        json={
+            "billing_status": "active",
+            "webhook_url": "https://parceiro.exemplo.com/hook",
+            "emails": ["dp@posto.com.br"],
+            "auto_send": True,
+            "rotate_api_token": True,
+        },
+    )
+    assert r_int.status_code == 200
+    api_token = r_int.json()["plain_api_token"]
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    ).status_code == 200
+
+    # Novo posto criado durante cortesia já nasce com billing_status='active'
+    r_st2 = client.post("/api/stations", json={"name": "Posto Parceiro 2", "code": "P02"})
+    assert r_st2.status_code == 200
+    assert r_st2.json()["billing_status"] == "active"
+
+    # Webhooks de inadimplência/cancelamento do Asaas NÃO podem rebaixar enquanto Cortesia Beta estiver ativa!
+    for evt in ("PAYMENT_OVERDUE", "SUBSCRIPTION_DELETED", "PAYMENT_REFUNDED"):
+        r_wh = client.post(
+            "/api/billing/asaas/webhook",
+            headers={"asaas-access-token": "wh_secret_beta"},
+            json={"event": evt, "payment": {"externalReference": f"org:{org_id}"}},
+        )
+        assert r_wh.status_code == 200
+        assert r_wh.json()["ignored"] is True
+        assert r_wh.json()["reason"] == "complimentary_active_protected"
+        assert r_wh.json()["billing_status"] == "active"
+
+    # Gate 402 continua aberto após os webhooks negativos
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    ).status_code == 200
+
+    # Superadmin revoga a Cortesia Beta em 1 clique -> gate HTTP 402 volta imediatamente!
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    r_rev = client.post(
+        f"/api/superadmin/organizations/{org_id}/complimentary",
+        json={"active": False},
+    )
+    assert r_rev.status_code == 200
+    assert r_rev.json()["complimentary_active"] is False
+    assert r_rev.json()["status"] == "trial"
+
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {api_token}"},
+    ).status_code == 402
+
+
+# ---------------------------------------------------------------------------
+# 4. Gerador de Cupons Beta (validade obrigatória, sem perpétuos) + Signup sem fricção
+# ---------------------------------------------------------------------------
+
+def test_cupons_beta_gerador_validade_obrigatoria_e_signup_auto_liberado(tmp_path):
+    database, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # 1) Rejeita criação sem validade para resgate (nem valid_until nem redeem_days) -> 422
+    r_no_deadline = client.post(
+        "/api/superadmin/beta-coupons",
+        json={"plan": "posto_unico", "complimentary_days": 60, "max_uses": 1},
+    )
+    assert r_no_deadline.status_code == 422
+
+    # 2) Rejeita criação sem duração de cortesia (complimentary_days) -> 422
+    r_no_comp = client.post(
+        "/api/superadmin/beta-coupons",
+        json={"plan": "posto_unico", "redeem_days": 15, "max_uses": 1},
+    )
+    assert r_no_comp.status_code == 422
+
+    # 3) Rejeita complimentary_days <= 0 -> 422
+    r_zero_comp = client.post(
+        "/api/superadmin/beta-coupons",
+        json={"plan": "posto_unico", "redeem_days": 15, "complimentary_days": 0, "max_uses": 1},
+    )
+    assert r_zero_comp.status_code == 422
+
+    # 4) Rejeita valid_until no passado -> 400
+    past_date = (datetime.now(timezone.utc) - timedelta(days=2)).date().isoformat()
+    r_past = client.post(
+        "/api/superadmin/beta-coupons",
+        json={"plan": "posto_unico", "valid_until": past_date, "complimentary_days": 30, "max_uses": 1},
+    )
+    assert r_past.status_code == 400
+
+    # 5) Gera cupom com auto-geração de código não-previsível (PILOTO-XXXX-XXXX), 15d p/ resgate, 90d de cortesia, 1 uso
+    r_gen = client.post(
+        "/api/superadmin/beta-coupons",
+        json={
+            "prefix": "PILOTO",
+            "description": "Convite individual Rede Norte",
+            "plan": "rede",
+            "max_stations": 5,
+            "max_uses": 1,
+            "redeem_days": 15,
+            "complimentary_days": 90,
+        },
+    )
+    assert r_gen.status_code == 200, r_gen.text
+    coupon = r_gen.json()
+    code = coupon["code"]
+    assert code.startswith("PILOTO-") and len(code.split("-")) == 3
+    assert coupon["complimentary_days"] == 90
+    assert coupon["max_uses"] == 1
+    assert coupon["invite_path"] == f"/app?convite={code}"
+    assert coupon["active"] is True
+
+    # Não permite tornar cupom perpétuo via PUT (valid_until vazio -> 400)
+    assert client.put(
+        f"/api/superadmin/beta-coupons/{coupon['id']}",
+        json={"valid_until": ""},
+    ).status_code == 400
+
+    # Cria 2º cupom que será expirado no banco para testar bloqueio no signup
+    r_gen_exp = client.post(
+        "/api/superadmin/beta-coupons",
+        json={"prefix": "EXP", "plan": "posto_unico", "redeem_days": 7, "complimentary_days": 30, "max_uses": 5},
+    )
+    assert r_gen_exp.status_code == 200
+    exp_code = r_gen_exp.json()["code"]
+    with database.get_conn() as conn:
+        conn.execute("UPDATE beta_coupons SET valid_until = ? WHERE code = ?", (past_date, exp_code))
+
+    # Logout para simular usuário beta clicando no link /app?convite=CODE
+    client.post("/api/logout")
+
+    # Preview público reconhece o cupom beta (case-insensitive) tanto em /api/public/promo quanto /api/public/beta-coupon
+    prev = client.get(f"/api/public/promo/{code.lower()}")
+    assert prev.status_code == 200
+    assert prev.json()["kind"] == "beta_coupon"
+    assert prev.json()["complimentary_days"] == 90
+    assert prev.json()["max_stations"] == 5
+
+    # Cupom expirado falha no preview e no signup (400)
+    assert client.get(f"/api/public/promo/{exp_code}").status_code == 400
+    r_signup_exp = _signup_org(client, "Org Exp", "Posto Exp", "u_exp_beta", "exp@beta.com.br", invite_code=exp_code)
+    assert r_signup_exp.status_code == 400
+    assert "expirado" in r_signup_exp.json()["detail"].lower()
+
+    # Signup com cupom válido -> nasce com Cortesia Beta ativa, complimentary_until = now + 90d, posto active, sem cartão!
+    before_signup = datetime.now(timezone.utc)
+    r_ok = _signup_org(
+        client,
+        "Rede Norte Beta",
+        "Posto Norte 1",
+        "admin_norte",
+        "norte@beta.com.br",
+        invite_code=code.lower(),
+    )
+    after_signup = datetime.now(timezone.utc)
+    assert r_ok.status_code == 200, r_ok.text
+    body = r_ok.json()
+    assert body["complimentary_active"] is True
+    assert body["station"]["billing_status"] == "active"
+    assert body["organization"]["plan"] == "rede"
+    assert body["organization"]["max_stations"] == 5
+    assert body["organization"]["billing_mode"] == "complimentary"
+    assert body["organization"]["beta_coupon_code"] == code
+
+    # Verifica que complimentary_until foi calculado corretamente (~90 dias a partir do resgate)
+    until_dt = datetime.fromisoformat(body["complimentary_until"].replace("Z", "+00:00"))
+    assert before_signup + timedelta(days=89, hours=23) <= until_dt <= after_signup + timedelta(days=90, minutes=5)
+
+    # Sem nenhuma liberação manual do Superadmin e sem cartão, o usuário já usa integrações sem HTTP 402!
+    st_id = body["station"]["id"]
+    _create_schedule_for_station(client, st_id)
+    r_int = client.put(
+        f"/api/stations/{st_id}/integrations",
+        json={
+            "billing_status": "active",
+            "webhook_url": "https://norte.exemplo.com/hook",
+            "emails": ["contab@norte.com.br"],
+            "auto_send": True,
+            "rotate_api_token": True,
+        },
+    )
+    assert r_int.status_code == 200
+    token = r_int.json()["plain_api_token"]
+    assert client.get(
+        f"/api/integrations/stations/{st_id}/latest-export.json",
+        headers={"Authorization": f"Bearer {token}"},
+    ).status_code == 200
+
+    # 2º resgate do mesmo cupom (max_uses=1) deve falhar com 400 (esgotado)
+    client.post("/api/logout")
+    r_dup_use = _signup_org(client, "Rede Extra", "Posto Extra", "u_extra", "extra@beta.com.br", invite_code=code)
+    assert r_dup_use.status_code == 400
+    assert "limite" in r_dup_use.json()["detail"].lower()
+
+
+# ---------------------------------------------------------------------------
+# 5. Transição Cortesia Beta -> Plano Pago Asaas & Expiração Automática
+# ---------------------------------------------------------------------------
+
+def test_transicao_cortesia_para_asaas_checkout_antecipado_e_expiracao_automatica(tmp_path, monkeypatch):
+    database, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "wh_transicao_999")
+    fake_asaas = _FakeAsaasClient()
+    monkeypatch.setattr(main_mod, "_get_asaas_client", lambda: fake_asaas)
+
+    # Superadmin gera cupom beta de 5 dias (para testar aviso <= 7 dias) e outro de 30 dias (para testar expiração automática)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    c1 = client.post(
+        "/api/superadmin/beta-coupons",
+        json={"prefix": "MIG", "plan": "posto_unico", "redeem_days": 10, "complimentary_days": 5, "max_uses": 1},
+    ).json()["code"]
+    c2 = client.post(
+        "/api/superadmin/beta-coupons",
+        json={"prefix": "VENC", "plan": "posto_unico", "redeem_days": 10, "complimentary_days": 30, "max_uses": 1},
+    ).json()["code"]
+    client.post("/api/logout")
+
+    # --- CENÁRIO A: Saída antecipada pelo cliente (migração durante cortesia ativa) ---
+    r_a = _signup_org(client, "Posto Migração", "Posto M1", "admin_mig", "mig@posto.com.br", invite_code=c1)
+    assert r_a.status_code == 200
+    org_a = r_a.json()["organization"]["id"]
+    st_a = r_a.json()["station"]["id"]
+    _create_schedule_for_station(client, st_a)
+
+    # Faltam <= 7 dias -> complimentary_expiring_soon == True + botão de migração disponível
+    bs_a = client.get("/api/billing/status").json()
+    assert bs_a["billing_mode"] == "complimentary"
+    assert bs_a["complimentary"]["expiring_soon"] is True
+    assert bs_a["show_migrate_from_complimentary_cta"] is True
+
+    # Gera API token ainda na cortesia
+    tok_a = client.put(
+        f"/api/stations/{st_a}/integrations",
+        json={"billing_status": "active", "webhook_url": "", "emails": [], "auto_send": False, "rotate_api_token": True},
+    ).json()["plain_api_token"]
+
+    # Cliente inicia checkout Asaas ANTES da cortesia vencer
+    r_sub_a = client.post(
+        "/api/billing/asaas/subscribe",
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "CREDIT_CARD"},
+    )
+    assert r_sub_a.status_code == 200
+    sub_a = r_sub_a.json()["subscription_id"]
+    # Enquanto aguarda pagamento, cortesia continua ativa (não interrompe o cliente!)
+    assert client.get("/api/billing/status").json()["billing_mode"] == "complimentary"
+
+    # Asaas confirma o pagamento (PAYMENT_CONFIRMED) -> encerra cortesia e consolida assinante regular no Asaas!
+    r_wh_a = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_transicao_999"},
+        json={
+            "event": "PAYMENT_CONFIRMED",
+            "payment": {
+                "customer": "cus_fake_1",
+                "subscription": sub_a,
+                "externalReference": f"org:{org_a}:plan:posto_unico:cycle:monthly",
+            },
+        },
+    )
+    assert r_wh_a.status_code == 200
+    assert r_wh_a.json()["complimentary_ended"] is True
+
+    bs_a_paid = client.get("/api/billing/status").json()
+    assert bs_a_paid["billing_mode"] == "asaas_active"
+    assert bs_a_paid["complimentary"]["active"] is False
+    assert bs_a_paid["complimentary"]["until"] is None
+
+    # Como agora é assinante pago regular (sem cortesia ativa), futuro PAYMENT_OVERDUE funciona normalmente!
+    r_wh_od = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_transicao_999"},
+        json={"event": "PAYMENT_OVERDUE", "payment": {"customer": "cus_fake_1", "subscription": sub_a}},
+    )
+    assert r_wh_od.status_code == 200
+    assert r_wh_od.json()["billing_status"] == "past_due"
+    assert client.get(
+        f"/api/integrations/stations/{st_a}/latest-export.json",
+        headers={"Authorization": f"Bearer {tok_a}"},
+    ).status_code == 402
+
+    # --- CENÁRIO B: Expiração automática sem intervenção manual -> reativa gate HTTP 402 ---
+    client.post("/api/logout")
+    r_b = _signup_org(client, "Posto Expiracao", "Posto E1", "admin_exp_auto", "expauto@posto.com.br", invite_code=c2)
+    assert r_b.status_code == 200
+    org_b = r_b.json()["organization"]["id"]
+    st_b = r_b.json()["station"]["id"]
+    _create_schedule_for_station(client, st_b)
+
+    tok_b = client.put(
+        f"/api/stations/{st_b}/integrations",
+        json={"billing_status": "active", "webhook_url": "", "emails": [], "auto_send": False, "rotate_api_token": True},
+    ).json()["plain_api_token"]
+    assert client.get(
+        f"/api/integrations/stations/{st_b}/latest-export.json",
+        headers={"Authorization": f"Bearer {tok_b}"},
+    ).status_code == 200
+
+    # Avança o relógio simulando complimentary_until no passado (sem nenhuma ação manual do Superadmin)
+    expired_iso = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    with database.get_conn() as conn:
+        conn.execute("UPDATE organizations SET complimentary_until = ? WHERE id = ?", (expired_iso, org_b))
+
+    # Gate HTTP 402 entra em vigor automaticamente na API Pull!
+    assert client.get(
+        f"/api/integrations/stations/{st_b}/latest-export.json",
+        headers={"Authorization": f"Bearer {tok_b}"},
+    ).status_code == 402
+
+    # /api/billing/status já reporta cortesia expirada com CTA para assinar via Asaas
+    bs_b = client.get("/api/billing/status").json()
+    assert bs_b["billing_mode"] == "complimentary_expired"
+    assert bs_b["complimentary"]["active"] is False
+    assert bs_b["complimentary"]["expired"] is True
+    assert bs_b["show_subscribe_cta"] is True
+
+    # Cliente assina após expiração e PAYMENT_RECEIVED consolida como pagante ativo
+    r_sub_b = client.post(
+        "/api/billing/asaas/subscribe",
+        json={"plan": "posto_unico", "cycle": "yearly", "billing_type": "BOLETO"},
+    )
+    assert r_sub_b.status_code == 200
+    sub_b = r_sub_b.json()["subscription_id"]
+    r_wh_b = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_transicao_999"},
+        json={
+            "event": "PAYMENT_RECEIVED",
+            "payment": {"subscription": sub_b, "externalReference": f"org:{org_b}:plan:posto_unico:cycle:yearly"},
+        },
+    )
+    assert r_wh_b.status_code == 200
+    assert r_wh_b.json()["billing_status"] == "active"
+    assert client.get(
+        f"/api/integrations/stations/{st_b}/latest-export.json",
+        headers={"Authorization": f"Bearer {tok_b}"},
+    ).status_code == 200
+    bs_b_paid = client.get("/api/billing/status").json()
+    assert bs_b_paid["billing_mode"] == "asaas_active"
+    assert bs_b_paid["complimentary"]["expired"] is False
+
+
+# ---------------------------------------------------------------------------
+# 6. Compatibilidade de rotas (/ e /app) + Migração idempotente SQLite/Postgres
+# ---------------------------------------------------------------------------
+
+def test_rotas_app_e_raiz_e_migracao_idempotente_billing_beta(tmp_path):
+    # Simula banco legado que já possui organizations mas SEM as novas colunas e SEM beta_coupons
+    db_file = tmp_path / "escala.db"
+    conn = sqlite3.connect(db_file)
+    conn.executescript(
+        """
+        CREATE TABLE organizations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            plan TEXT NOT NULL DEFAULT 'trial',
+            status TEXT NOT NULL DEFAULT 'trial',
+            trial_ends_at TEXT,
+            max_stations INTEGER NOT NULL DEFAULT 1,
+            promo_code TEXT NOT NULL DEFAULT '',
+            billing_customer_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            suspended_reason TEXT NOT NULL DEFAULT '',
+            suspended_at TEXT
+        );
+        INSERT INTO organizations (name, plan, status, max_stations, created_at)
+        VALUES ('Org Legada', 'corporativo', 'active', 999, '2026-01-01T00:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    database, _, client = _load_app_with_tmp_db(tmp_path)
+    # Migração deve ser idempotente (executar init_db novamente não falha)
+    database.init_db()
+
+    with database.get_conn() as c2:
+        org_cols = database.get_table_columns(c2, "organizations")
+        beta_cols = database.get_table_columns(c2, "beta_coupons")
+    for col in (
+        "billing_subscription_id",
+        "billing_provider",
+        "billing_cycle",
+        "billing_invoice_url",
+        "complimentary_active",
+        "complimentary_until",
+        "complimentary_reason",
+        "beta_coupon_code",
+    ):
+        assert col in org_cols
+    assert {"code", "valid_until", "complimentary_days", "max_uses", "used_count"}.issubset(beta_cols)
+
+    # Tradução PostgreSQL suporta INSERT INTO beta_coupons RETURNING id
+    pg_sql, ret = database._translate_sql_for_postgres(
+        "INSERT INTO beta_coupons (code, valid_until, complimentary_days, created_at) VALUES (?, ?, ?, ?)"
+    )
+    assert pg_sql.endswith("RETURNING id") and ret is True
+
+    # Compatibilidade das rotas "/" e "/app" + presença da UI de convite/billing/superadmin
+    r_root = client.get("/")
+    r_app = client.get("/app")
+    assert r_root.status_code == 200
+    assert r_app.status_code == 200
+    assert r_root.text == r_app.text
+    assert 'id="adminBillingCard"' in r_app.text
+    assert 'id="saPanel-beta"' in r_app.text
+    assert 'id="signupPromoCode"' in r_app.text
+
+
+def test_frontend_convite_url_e_ui_assinatura_cortesia_vs_trial():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    app_js = Path(__file__).resolve().parent.parent / "static" / "app.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial.filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => c && set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+const elements = {};
+function makeEl(id) {
+  return {
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    className: "", classList: makeClassList(), dataset: {},
+    setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, addEventListener() {},
+  };
+}
+const doc = {
+  documentElement: { classList: makeClassList() },
+  getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+  addEventListener() {},
+};
+const sandbox = {
+  console, document: doc,
+  window: { innerWidth: 1440, innerHeight: 900, location: { origin: "https://escalaposto.com.br" } },
+  location: { hash: "", search: "?convite=beta-7k3m-9p2q", reload() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+  setTimeout, clearTimeout, Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+  encodeURIComponent, decodeURIComponent,
+};
+sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
+
+const parsedInvite = vm.runInContext("_getInviteCodeFromUrl()", ctx);
+
+// Renderiza painel em modo Cortesia Beta (expirando em 5 dias) -> sem pressão de cobrança, com data e botão de migração
+const compHtml = vm.runInContext(`
+  currentUser = { username: "gestor", role: "admin" };
+  billingStatusCache = {
+    organization: { name: "Posto Beta", plan: "rede", status: "active", max_stations: 5, billing_mode: "complimentary" },
+    billing_mode: "complimentary",
+    billing_label: "Cortesia Beta",
+    can_manage_billing: true,
+    show_subscribe_cta: false,
+    show_migrate_from_complimentary_cta: true,
+    complimentary: {
+      active: true, effective: true, expired: false,
+      until: "2026-12-20T23:59:59+00:00", days_remaining: 5, expiring_soon: true,
+      reason: "Convite Beta", coupon_code: "BETA-7K3M-9P2Q"
+    },
+    asaas: { configured: true, env: "sandbox", emit_nfse: false, invoice_url: "" },
+    plans: [
+      { id: "posto_unico", name: "Posto Único", max_stations: 1, monthly_price: 149, yearly_monthly_equivalent: 119, yearly_price: 1428, features: [] },
+      { id: "rede", name: "Rede (até 5 postos)", max_stations: 5, monthly_price: 499, yearly_monthly_equivalent: 399, yearly_price: 4788, popular: true, features: [] }
+    ],
+    station_count: 1
+  };
+  renderBillingPanel("adminBillingBody");
+  document.getElementById("adminBillingBody").innerHTML;
+`, ctx);
+
+// Renderiza painel em modo Trial -> exibe planos e botão Assinar
+const trialHtml = vm.runInContext(`
+  billingStatusCache.billing_mode = "trial";
+  billingStatusCache.show_subscribe_cta = true;
+  billingStatusCache.complimentary.active = false;
+  renderBillingPanel("adminBillingBody");
+  document.getElementById("adminBillingBody").innerHTML;
+`, ctx);
+
+process.stdout.write(JSON.stringify({ parsedInvite, compHtml, trialHtml }));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={"APP_JS_PATH": str(app_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    out = json.loads(proc.stdout)
+    assert out["parsedInvite"] == "BETA-7K3M-9P2Q"
+    assert "Cortesia / Beta Gratuito Ativo" in out["compHtml"]
+    assert "20/12/2026" in out["compHtml"]
+    assert "Migrar para plano pago (Asaas)" in out["compHtml"]
+    assert "Aviso de vencimento próximo" in out["compHtml"]
+    assert "Assinar Posto Único" not in out["compHtml"]
+    assert "Assinar Posto Único" in out["trialHtml"]
+    assert "149,00" in out["trialHtml"]
+    assert "499,00" in out["trialHtml"]
+

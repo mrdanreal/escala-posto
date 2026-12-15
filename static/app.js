@@ -565,21 +565,54 @@ async function carregarConfigSignupPublico() {
   }
 }
 
+function _getInviteCodeFromUrl() {
+  try {
+    const search = (typeof location !== "undefined" && location && location.search) || "";
+    if (!search || typeof URLSearchParams !== "function") return "";
+    const params = new URLSearchParams(search);
+    return (params.get("convite") || params.get("cupom") || "").trim().toUpperCase();
+  } catch {
+    return "";
+  }
+}
+
 async function validarCupomSignup() {
   const input = document.getElementById("signupPromoCode");
   const fb = document.getElementById("signupPromoFeedback");
+  const btn = document.getElementById("btnSignupSubmit");
   const code = (input?.value || "").trim().toUpperCase();
   if (!fb) return;
   if (!code) {
     fb.classList.add("hidden");
+    if (btn) btn.textContent = "Criar Conta e Começar Teste Grátis";
     return;
   }
   const res = await fetch(`/api/public/promo/${encodeURIComponent(code)}`, noCache);
   const body = await res.json().catch(() => ({}));
-  fb.classList.remove("hidden", "bg-emerald-50", "text-emerald-800", "border", "border-emerald-200", "bg-red-50", "text-red-700", "border-red-200");
+  fb.classList.remove(
+    "hidden",
+    "bg-emerald-50",
+    "text-emerald-800",
+    "border",
+    "border-emerald-200",
+    "bg-indigo-50",
+    "text-indigo-900",
+    "border-indigo-200",
+    "bg-red-50",
+    "text-red-700",
+    "border-red-200"
+  );
   if (!res.ok) {
     fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
-    fb.textContent = extractApiError(body, "Cupom inválido.");
+    fb.textContent = extractApiError(body, "Código de convite ou cupom inválido.");
+    if (btn) btn.textContent = "Criar Conta e Começar Teste Grátis";
+    return;
+  }
+  if (body.kind === "beta_coupon") {
+    fb.classList.add("bg-indigo-50", "text-indigo-900", "border", "border-indigo-200");
+    const planLbl = body.plan === "rede" ? "Rede" : body.plan === "corporativo" ? "Corporativo" : "Posto Único";
+    fb.textContent = `Convite Beta ${body.code} válido! Cortesia gratuita de ${body.complimentary_days} dias no plano ${planLbl} (até ${body.max_stations} posto(s)) — acesso completo imediato, sem cartão.`;
+    if (btn) btn.textContent = "Criar Conta com Cortesia Beta Gratuita";
     return;
   }
   fb.classList.add("bg-emerald-50", "text-emerald-800", "border", "border-emerald-200");
@@ -588,6 +621,7 @@ async function validarCupomSignup() {
   if (body.discount_percent > 0) extras.push(`${body.discount_percent}% de desconto`);
   if (body.grant_max_stations) extras.push(`até ${body.grant_max_stations} postos`);
   fb.textContent = `Cupom ${body.code} válido! ${extras.join(" • ") || body.description || "Benefício aplicado."}`;
+  if (btn) btn.textContent = "Criar Conta e Começar Teste Grátis";
 }
 
 async function fazerSignup() {
@@ -603,6 +637,7 @@ async function fazerSignup() {
   btn.disabled = true;
   btn.textContent = "Criando sua conta...";
   try {
+    const codeVal = (document.getElementById("signupPromoCode").value || "").trim().toUpperCase();
     const res = await fetch("/api/signup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -613,7 +648,8 @@ async function fazerSignup() {
         username: document.getElementById("signupUsername").value.trim(),
         email: document.getElementById("signupEmail").value.trim(),
         password: document.getElementById("signupPassword").value,
-        promo_code: document.getElementById("signupPromoCode").value.trim().toUpperCase(),
+        promo_code: codeVal,
+        invite_code: codeVal,
         accepted_terms: true,
         terms_version: publicSignupConfig?.active_terms_version || null,
       }),
@@ -624,7 +660,12 @@ async function fazerSignup() {
       err.classList.remove("hidden");
       return;
     }
-    showToast(`Bem-vindo! Organização criada com ${body.trial_days} dias de teste gratuito.`, "success");
+    if (body.complimentary_active) {
+      const untilTxt = body.complimentary_until ? ` válida até ${formatBR(body.complimentary_until)}` : "";
+      showToast(`Bem-vindo! Cortesia Beta ativada${untilTxt} — acesso completo liberado sem cartão.`, "success", 6000);
+    } else {
+      showToast(`Bem-vindo! Organização criada com ${body.trial_days} dias de teste gratuito.`, "success");
+    }
     await init();
   } catch {
     err.textContent = "Erro de conexão ao criar conta. Tente novamente.";
@@ -793,8 +834,20 @@ function renderSidebarOrgCard() {
   if (!card || !currentUser?.organization) return;
   const org = currentUser.organization;
   document.getElementById("sidebarOrgName").textContent = org.name || "Organização";
-  const statusLabels = {
+  const mode = org.billing_mode || org.status || "trial";
+  const modeBadges = {
+    complimentary: {
+      text:
+        org.complimentary_days_remaining !== null && org.complimentary_days_remaining !== undefined
+          ? `Cortesia Beta • ${org.complimentary_days_remaining}d`
+          : "Cortesia Beta",
+      cls: org.complimentary_expiring_soon
+        ? "bg-amber-500/20 text-amber-200 border-amber-400/40"
+        : "bg-indigo-500/25 text-indigo-200 border-indigo-400/40",
+    },
+    asaas_active: { text: "Ativo • Asaas", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" },
     active: { text: "Ativo", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" },
+    complimentary_expired: { text: "Cortesia expirada", cls: "bg-amber-500/20 text-amber-200 border-amber-400/30" },
     trial: {
       text: org.trial_expired
         ? "Trial expirado"
@@ -806,12 +859,22 @@ function renderSidebarOrgCard() {
     past_due: { text: "Inadimplente", cls: "bg-amber-500/20 text-amber-200 border-amber-400/30" },
     suspended: { text: "Suspenso", cls: "bg-red-500/20 text-red-200 border-red-400/30" },
   };
-  const st = statusLabels[org.status] || statusLabels.trial;
+  const st = modeBadges[mode] || modeBadges.trial;
   document.getElementById("sidebarOrgMeta").innerHTML = `
     <span class="px-1.5 py-0.5 rounded border font-bold ${st.cls}">${esc(st.text)}</span>
     <span class="uppercase">${esc(org.plan || "trial")}</span>
     <span>• até ${org.max_stations} posto(s)</span>
   `;
+  const btnBill = document.getElementById("btnSidebarBilling");
+  if (btnBill) {
+    if (mode === "trial" || mode === "past_due" || mode === "complimentary_expired") {
+      btnBill.textContent = mode === "past_due" ? "Regularizar Assinatura" : "Assinar Plano";
+    } else if (mode === "complimentary") {
+      btnBill.textContent = org.complimentary_expiring_soon ? "Cortesia vencendo • Ver plano" : "Cortesia Beta • Ver plano";
+    } else {
+      btnBill.textContent = "Plano & Assinatura";
+    }
+  }
   card.classList.remove("hidden");
 }
 
@@ -826,10 +889,16 @@ async function init() {
     document.getElementById("appShell").classList.add("hidden");
     await carregarConfigSignupPublico();
     const hashMatch = (location.hash || "").match(/reset-token=([^&]+)/);
+    const inviteCode = _getInviteCodeFromUrl();
     if (hashMatch && hashMatch[1]) {
       switchAuthMode("reset");
       const tkEl = document.getElementById("resetToken");
       if (tkEl) tkEl.value = decodeURIComponent(hashMatch[1]);
+    } else if (inviteCode) {
+      switchAuthMode("signup");
+      const promoInput = document.getElementById("signupPromoCode");
+      if (promoInput) promoInput.value = inviteCode;
+      await validarCupomSignup();
     } else {
       switchAuthMode("login");
     }
@@ -5556,6 +5625,7 @@ async function carregarAdminDados() {
   const [stRes, uRes] = await Promise.all([fetch("/api/stations", noCache), fetch("/api/users", noCache)]);
   if (stRes.ok) stations = await stRes.json();
   if (uRes.ok) adminUsers = await uRes.json();
+  carregarBillingStatus();
 
   const quotaBadge = document.getElementById("adminStationQuotaBadge");
   if (quotaBadge && currentUser?.organization) {
@@ -5951,8 +6021,18 @@ async function abrirModalIntegracoesPosto(stationId) {
             </select>
           </div>
 
-          <div id="intPaidGateNotice" class="${isPaid ? "hidden" : ""} rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950">
-            <strong>Recurso exclusivo de posto pagante:</strong> altere o status para <strong>Pagante Ativo</strong> para habilitar envio automático de webhooks, e-mails e consumo por API Token (HTTP 402 enquanto não pagante).
+          ${
+            cfg.complimentary_active
+              ? `<div class="rounded-xl border border-indigo-200 bg-indigo-50 p-2.5 text-[11px] text-indigo-950">
+                  <strong>Cortesia Beta Ativa:</strong> todas as integrações deste posto estão liberadas gratuitamente${cfg.complimentary_until ? ` até <strong>${esc(formatBR(cfg.complimentary_until))}</strong>` : ""}.
+                </div>`
+              : ""
+          }
+          <div id="intPaidGateNotice" class="${isPaid ? "hidden" : ""} rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950 space-y-2">
+            <div><strong>Recurso exclusivo de posto pagante:</strong> assine um plano para habilitar envio automático de webhooks, e-mails e consumo por API Token (HTTP 402 enquanto não pagante).</div>
+            <button type="button" onclick="closeGenericModal(); abrirModalAssinatura();" class="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold cursor-pointer">
+              Assinar Plano via Asaas &rarr;
+            </button>
           </div>
 
           <div id="intPaidControls" class="space-y-3 ${isPaid ? "" : "opacity-60"}">
@@ -6660,9 +6740,461 @@ async function tratarAusenciaEmEscalaPublicada(data, empName, start, end, typeLa
   return true;
 }
 
+/* ===================== ASSINATURA / PLANO (ASAAS & CORTESIA BETA) ===================== */
+
+let billingStatusCache = null;
+let billingSelectedCycle = "monthly";
+
+function _copyTextWithToast(text, label = "Copiado!") {
+  const val = String(text || "");
+  if (!val) return;
+  if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard
+      .writeText(val)
+      .then(() => showToast(label, "success"))
+      .catch(() => showToast(val, "info", 6000));
+  } else {
+    showToast(val, "info", 6000);
+  }
+}
+
+function _formatBRL(v) {
+  const n = Number(v || 0);
+  return `R$ ${n.toFixed(2).replace(".", ",")}`;
+}
+
+async function carregarBillingStatus() {
+  try {
+    const res = await fetch("/api/billing/status", noCache);
+    if (!res.ok) return null;
+    billingStatusCache = await res.json();
+    if (currentUser && billingStatusCache.organization) {
+      currentUser.organization = billingStatusCache.organization;
+      renderSidebarOrgCard();
+    }
+    renderBillingPanel("adminBillingBody");
+    return billingStatusCache;
+  } catch {
+    return null;
+  }
+}
+
+function _buildBillingPlansHtml(bs, options = {}) {
+  const plans = bs.plans || [];
+  const cycle = billingSelectedCycle === "yearly" ? "yearly" : "monthly";
+  const asaas = bs.asaas || {};
+  const isMigrate = !!options.isMigration;
+  const targetContainer = options.containerId || "adminBillingBody";
+  const stCount = Number(bs.station_count || 1);
+
+  return `
+    <div class="space-y-3 pt-2">
+      ${
+        isMigrate
+          ? `<div class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-[11px] text-indigo-950">
+              <strong>Transição sem interrupção:</strong> sua Cortesia Beta permanece ativa até a confirmação do pagamento no Asaas. Assim que o pagamento for confirmado, sua conta passa automaticamente para assinante regular.
+            </div>`
+          : ""
+      }
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs font-bold text-slate-800">${isMigrate ? "Escolha o plano para migrar via Asaas" : "Escolha seu plano — Pix, Boleto ou Cartão"}</div>
+        <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-semibold">
+          <button type="button" onclick="setBillingCycle('monthly', '${targetContainer}', ${isMigrate})"
+            class="px-2.5 py-1 rounded-md cursor-pointer ${cycle === "monthly" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}">
+            Mensal
+          </button>
+          <button type="button" onclick="setBillingCycle('yearly', '${targetContainer}', ${isMigrate})"
+            class="px-2.5 py-1 rounded-md cursor-pointer ${cycle === "yearly" ? "bg-white text-teal-800 shadow-xs" : "text-slate-600"}">
+            Anual (-20%)
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        ${plans
+          .map((p) => {
+            const perMonth = cycle === "yearly" ? p.yearly_monthly_equivalent : p.monthly_price;
+            const totalCharge = cycle === "yearly" ? p.yearly_price : p.monthly_price;
+            const tooSmall = stCount > p.max_stations;
+            return `
+            <div class="rounded-xl border ${p.popular ? "border-teal-500 ring-1 ring-teal-500/20 bg-teal-50/20" : "border-slate-200 bg-white"} p-4 flex flex-col justify-between gap-3">
+              <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-display text-sm font-bold text-slate-900">${esc(p.name)}</span>
+                  ${p.popular ? `<span class="px-2 py-0.5 rounded-full bg-teal-700 text-white text-[10px] font-bold">Mais Popular</span>` : ""}
+                </div>
+                <div class="text-[11px] text-slate-500">${esc(p.tagline || "")}</div>
+                <div class="flex items-baseline gap-1 pt-1">
+                  <span class="font-display text-2xl font-extrabold text-slate-900">${esc(_formatBRL(perMonth))}</span>
+                  <span class="text-[11px] text-slate-500">/mês</span>
+                </div>
+                ${
+                  cycle === "yearly"
+                    ? `<div class="text-[11px] text-teal-800 font-semibold">Cobrança anual de ${esc(_formatBRL(totalCharge))} (economia de 20%)</div>`
+                    : `<div class="text-[11px] text-slate-500">Cobrança mensal recorrente • cancele quando quiser</div>`
+                }
+                <ul class="space-y-1 text-[11px] text-slate-700 pt-1">
+                  ${(p.features || []).map((f) => `<li class="flex items-start gap-1.5"><span class="text-teal-700 font-bold">&#10003;</span><span>${esc(f)}</span></li>`).join("")}
+                </ul>
+              </div>
+              <button type="button" ${tooSmall ? "disabled" : ""} onclick="abrirCheckoutAsaas('${esc(p.id)}', '${cycle}')"
+                class="w-full py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  tooSmall
+                    ? "bg-slate-200 text-slate-500 cursor-not-allowed"
+                    : p.popular
+                      ? "bg-teal-700 hover:bg-teal-800 text-white"
+                      : "bg-slate-900 hover:bg-slate-800 text-white"
+                }">
+                ${tooSmall ? `Requer até ${p.max_stations} posto (você tem ${stCount})` : isMigrate ? `Migrar para ${p.name}` : `Assinar ${p.name}`}
+              </button>
+            </div>
+          `;
+          })
+          .join("")}
+      </div>
+
+      ${
+        !asaas.configured
+          ? `<div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+              Gateway Asaas ainda não configurado neste ambiente (<code>ASAAS_API_KEY</code> pendente).
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function setBillingCycle(cycle, containerId, isMigration) {
+  billingSelectedCycle = cycle === "yearly" ? "yearly" : "monthly";
+  if (containerId === "genericModalBody") {
+    renderBillingModalContent(isMigration);
+  } else {
+    renderBillingPanel(containerId, { showMigrationPlans: isMigration });
+  }
+}
+
+function _buildBillingStatusHtml(bs, options = {}) {
+  const org = bs.organization || {};
+  const comp = bs.complimentary || {};
+  const asaas = bs.asaas || {};
+  const mode = bs.billing_mode || "trial";
+  const canManage = !!bs.can_manage_billing;
+  const containerId = options.containerId || "adminBillingBody";
+  const showMigrationPlans = !!options.showMigrationPlans;
+
+  const badgeMap = {
+    complimentary: { cls: "bg-indigo-100 text-indigo-900 border-indigo-200", label: "Cortesia Beta" },
+    asaas_active: { cls: "bg-emerald-100 text-emerald-900 border-emerald-200", label: "Ativo via Asaas" },
+    active: { cls: "bg-emerald-100 text-emerald-900 border-emerald-200", label: "Ativo" },
+    past_due: { cls: "bg-amber-100 text-amber-900 border-amber-200", label: "Inadimplente" },
+    complimentary_expired: { cls: "bg-amber-100 text-amber-900 border-amber-200", label: "Cortesia Beta Expirada" },
+    trial: { cls: "bg-slate-100 text-slate-800 border-slate-200", label: "Trial Gratuito" },
+    suspended: { cls: "bg-red-100 text-red-900 border-red-200", label: "Suspenso" },
+  };
+  const b = badgeMap[mode] || badgeMap.trial;
+
+  let detailBlock = "";
+  if (mode === "complimentary") {
+    const untilFmt = comp.until ? formatBR(comp.until) : "Sem data definida";
+    const daysTxt =
+      comp.days_remaining !== null && comp.days_remaining !== undefined
+        ? `${comp.days_remaining} dia(s) restante(s)`
+        : "Prazo indeterminado";
+    detailBlock = `
+      <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="space-y-0.5">
+            <div class="text-xs font-bold text-indigo-950">Cortesia / Beta Gratuito Ativo — Sem cobrança</div>
+            <div class="text-[11px] text-indigo-900">
+              Todos os postos da organização (${bs.station_count} / ${org.max_stations}) estão liberados como pagantes ativos, incluindo webhooks HMAC, API Pull e envio automático.
+            </div>
+          </div>
+          ${
+            canManage && !showMigrationPlans
+              ? `<button type="button" onclick="abrirMigracaoCortesiaParaAsaas('${containerId}')"
+                  class="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-900 text-xs font-semibold cursor-pointer shrink-0">
+                  Migrar para plano pago (Asaas)
+                </button>`
+              : ""
+          }
+        </div>
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-indigo-950">
+          <span><strong>Validade da cortesia:</strong> ${esc(untilFmt)} (${esc(daysTxt)})</span>
+          ${comp.coupon_code ? `<span><strong>Convite:</strong> <code class="font-mono">${esc(comp.coupon_code)}</code></span>` : ""}
+          ${comp.reason ? `<span><strong>Motivo:</strong> ${esc(comp.reason)}</span>` : ""}
+        </div>
+        ${
+          comp.expiring_soon
+            ? `<div class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                <strong>Aviso de vencimento próximo:</strong> sua Cortesia Beta expira em <strong>${comp.days_remaining} dia(s)</strong> (${esc(untilFmt)}). Você pode migrar antecipadamente para o plano pago via Asaas para manter suas integrações ativas sem interrupção.
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  } else if (mode === "asaas_active") {
+    const cycleLabel = asaas.cycle === "yearly" ? "Anual (-20%)" : "Mensal";
+    detailBlock = `
+      <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="space-y-1">
+          <div class="text-xs font-bold text-emerald-950">Assinatura Recorrente Ativa via Asaas</div>
+          <div class="text-[11px] text-emerald-900">
+            Plano <strong class="uppercase">${esc(org.plan)}</strong> (${esc(cycleLabel)}) • Forma de pagamento: <strong>${esc(asaas.payment_method || "Asaas")}</strong> • Postos: <strong>${bs.station_count} / ${org.max_stations}</strong>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          ${
+            asaas.invoice_url
+              ? `<a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
+                  class="px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-semibold">
+                  Ver Fatura no Asaas &rarr;
+                </a>`
+              : ""
+          }
+          ${
+            canManage && asaas.subscription_id
+              ? `<button type="button" onclick="cancelarAssinaturaAsaas()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-red-200 text-red-700 text-xs font-semibold cursor-pointer">
+                  Cancelar Assinatura
+                </button>`
+              : ""
+          }
+        </div>
+      </div>
+    `;
+  } else if (mode === "past_due" || mode === "complimentary_expired") {
+    detailBlock = `
+      <div class="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2">
+        <div class="text-xs font-bold text-amber-950">
+          ${mode === "complimentary_expired" ? "Sua Cortesia Beta expirou" : "Assinatura inadimplente ou suspensa"}
+        </div>
+        <div class="text-[11px] text-amber-900">
+          Suas escalas publicadas e histórico jurídico continuam preservados, mas as integrações automatizadas (webhooks, API Pull e envio automático) retornam <code>HTTP 402</code> até a ativação de um plano pago no Asaas.
+        </div>
+        ${
+          asaas.invoice_url
+            ? `<div class="pt-1">
+                <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold">
+                  Abrir Fatura Pendente no Asaas &rarr;
+                </a>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  } else if (mode === "trial") {
+    const trialMsg = org.trial_expired
+      ? "Seu período de teste gratuito encerrou."
+      : org.trial_ends_at
+        ? `Período de teste gratuito ativo até ${formatBR(org.trial_ends_at)} (${org.trial_days_remaining ?? 0} dia(s) restante(s)).`
+        : "Organização em período de avaliação (Trial).";
+    detailBlock = `
+      <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
+        <div class="text-xs font-bold text-slate-900">${esc(trialMsg)}</div>
+        <div class="text-[11px] text-slate-600">
+          No Trial você já gera escalas 5x2/12x36 e laudos CLT sem cartão. Assine abaixo para liberar Webhooks HMAC-SHA256, API Pull, envio automático e mais postos.
+        </div>
+        ${
+          asaas.invoice_url
+            ? `<div class="pt-1">
+                <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold">
+                  Abrir Fatura Gerada no Asaas &rarr;
+                </a>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  }
+
+  const shouldShowPlans =
+    canManage && (bs.show_subscribe_cta || (mode === "complimentary" && showMigrationPlans));
+
+  return `
+    <div class="space-y-3 text-xs">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${b.cls}">${esc(b.label)}</span>
+        <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold uppercase text-[10px]">Plano: ${esc(org.plan || "trial")}</span>
+        <span class="text-slate-500 text-[11px]">Postos: <strong>${bs.station_count} / ${org.max_stations}</strong></span>
+      </div>
+      ${detailBlock}
+      ${shouldShowPlans ? _buildBillingPlansHtml(bs, { isMigration: mode === "complimentary", containerId }) : ""}
+      ${!canManage && bs.show_subscribe_cta ? `<div class="text-[11px] text-slate-500">Solicite ao Administrador da organização para concluir a assinatura do plano.</div>` : ""}
+    </div>
+  `;
+}
+
+function renderBillingPanel(containerId = "adminBillingBody", options = {}) {
+  const el = document.getElementById(containerId);
+  if (!el || !billingStatusCache) return;
+  el.innerHTML = _buildBillingStatusHtml(billingStatusCache, { ...options, containerId });
+}
+
+function abrirMigracaoCortesiaParaAsaas(containerId) {
+  if (containerId === "genericModalBody") {
+    renderBillingModalContent(true);
+  } else {
+    renderBillingPanel(containerId, { showMigrationPlans: true });
+  }
+}
+
+function renderBillingModalContent(showMigrationPlans = false) {
+  if (!billingStatusCache) return;
+  openGenericModal({
+    title: "Plano & Assinatura da Organização",
+    bodyHtml: _buildBillingStatusHtml(billingStatusCache, {
+      containerId: "genericModalBody",
+      showMigrationPlans,
+    }),
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>
+    `,
+  });
+}
+
+async function abrirModalAssinatura(showMigrationPlans = false) {
+  const bs = await carregarBillingStatus();
+  if (!bs) {
+    showToast("Não foi possível carregar o status da assinatura.", "error");
+    return;
+  }
+  renderBillingModalContent(showMigrationPlans);
+}
+
+function abrirCheckoutAsaas(planId, cycle) {
+  const bs = billingStatusCache;
+  const planObj = (bs?.plans || []).find((p) => p.id === planId);
+  if (!planObj) return;
+  const isYearly = cycle === "yearly";
+  const value = isYearly ? planObj.yearly_price : planObj.monthly_price;
+  const orgName = bs?.organization?.name || "";
+  const defaultEmail = currentUser?.email || "";
+
+  openGenericModal({
+    title: `Assinar ${planObj.name} — ${isYearly ? "Anual (-20%)" : "Mensal"}`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <div class="rounded-xl border border-teal-200 bg-teal-50/70 p-3 text-teal-950">
+          <div class="font-bold">${esc(planObj.name)} • ${isYearly ? "Ciclo Anual" : "Ciclo Mensal"}</div>
+          <div class="mt-0.5">Valor da cobrança recorrente: <strong>${esc(_formatBRL(value))}</strong>${isYearly ? ` (equivale a ${_formatBRL(planObj.yearly_monthly_equivalent)}/mês)` : "/mês"}</div>
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Forma de pagamento (Asaas) *</label>
+          <select id="asaasPayMethod" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600 font-semibold">
+            <option value="PIX">Pix Recorrente (compensação imediata)</option>
+            <option value="BOLETO">Boleto Bancário</option>
+            <option value="CREDIT_CARD">Cartão de Crédito</option>
+          </select>
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Nome / Razão Social *</label>
+          <input id="asaasPayerName" value="${esc(orgName)}" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">E-mail de cobrança *</label>
+            <input id="asaasPayerEmail" type="email" value="${esc(defaultEmail)}" placeholder="financeiro@posto.com.br" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">CPF ou CNPJ</label>
+            <input id="asaasPayerCpfCnpj" placeholder="00.000.000/0001-00" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600 font-mono" />
+          </div>
+        </div>
+        <div id="asaasCheckoutResult" class="hidden rounded-xl border border-emerald-300 bg-emerald-50 p-3 space-y-2 text-emerald-950"></div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>
+      <button type="button" id="btnConfirmAsaasSub" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Gerar Assinatura no Asaas</button>
+    `,
+  });
+
+  document.getElementById("btnConfirmAsaasSub").onclick = async () => {
+    const btn = document.getElementById("btnConfirmAsaasSub");
+    const resBox = document.getElementById("asaasCheckoutResult");
+    btn.disabled = true;
+    btn.textContent = "Gerando cobrança...";
+    try {
+      const r = await fetch("/api/billing/asaas/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          plan: planId,
+          cycle,
+          billing_type: document.getElementById("asaasPayMethod").value,
+          payer_name: document.getElementById("asaasPayerName").value.trim(),
+          payer_email: document.getElementById("asaasPayerEmail").value.trim(),
+          cpf_cnpj: document.getElementById("asaasPayerCpfCnpj").value.trim(),
+        }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        showToast(extractApiError(data, "Não foi possível iniciar a assinatura no Asaas."), "error", 6000);
+        return;
+      }
+      await carregarBillingStatus();
+      showToast("Assinatura criada no Asaas! Acesse o link da fatura para concluir o pagamento.", "success", 6000);
+      if (resBox) {
+        resBox.classList.remove("hidden");
+        resBox.innerHTML = `
+          <div class="font-bold">Assinatura criada (${esc(data.subscription_id)})!</div>
+          <div>Assim que o pagamento for confirmado pelo Asaas, todos os postos são liberados automaticamente.</div>
+          ${
+            data.invoice_url
+              ? `<div class="pt-1 flex flex-wrap gap-2">
+                  <a href="${esc(data.invoice_url)}" target="_blank" rel="noopener noreferrer"
+                    class="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
+                    Abrir Fatura / Pagar no Asaas &rarr;
+                  </a>
+                  <button type="button" onclick="_copyTextWithToast('${esc(data.invoice_url)}', 'Link da fatura copiado!')"
+                    class="px-3 py-2 rounded-lg bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold cursor-pointer">
+                    Copiar Link
+                  </button>
+                </div>`
+              : ""
+          }
+        `;
+      }
+      btn.classList.add("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Gerar Assinatura no Asaas";
+    }
+  };
+}
+
+async function cancelarAssinaturaAsaas() {
+  openGenericModal({
+    title: "Cancelar Assinatura Recorrente",
+    bodyHtml: `
+      <p class="text-xs text-slate-600">
+        Ao cancelar a assinatura no Asaas, futuras cobranças recorrentes serão interrompidas e as integrações automatizadas (webhooks e API Pull) passarão a retornar <code>HTTP 402</code>. Suas escalas publicadas continuam preservadas.
+      </p>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Manter Assinatura</button>
+      <button type="button" id="btnConfirmCancelAsaas" class="px-4 py-2 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Confirmar Cancelamento</button>
+    `,
+  });
+  document.getElementById("btnConfirmCancelAsaas").onclick = async () => {
+    const res = await fetch("/api/billing/asaas/cancel", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(data, "Erro ao cancelar assinatura."), "error");
+      return;
+    }
+    closeGenericModal();
+    await carregarBillingStatus();
+    await carregarAdminDados();
+    showToast("Assinatura Asaas cancelada.", "warning");
+  };
+}
+
 /* ===================== PAINEL SUPERADMIN (SAAS GLOBAL) ===================== */
 
 let superadminOrgs = [];
+let superadminBetaCoupons = [];
 let superadminCampaigns = [];
 let superadminSettings = null;
 let superadminLegalLogs = [];
@@ -6670,7 +7202,7 @@ let currentSuperadminTab = "orgs";
 
 function switchSuperadminTab(tab) {
   currentSuperadminTab = tab;
-  ["orgs", "campaigns", "settings"].forEach((t) => {
+  ["orgs", "beta", "campaigns", "settings"].forEach((t) => {
     const btn = document.getElementById(`saTab-${t}`);
     const panel = document.getElementById(`saPanel-${t}`);
     if (panel) panel.classList.toggle("hidden", t !== tab);
@@ -6685,18 +7217,21 @@ function switchSuperadminTab(tab) {
 
 async function carregarSuperadminDados() {
   if (!isSuperadminUser()) return;
-  const [orgRes, campRes, setRes, legRes] = await Promise.all([
+  const [orgRes, betaRes, campRes, setRes, legRes] = await Promise.all([
     fetch("/api/superadmin/organizations", noCache),
+    fetch("/api/superadmin/beta-coupons", noCache),
     fetch("/api/superadmin/campaigns", noCache),
     fetch("/api/superadmin/settings", noCache),
     fetch("/api/superadmin/legal-acceptances", noCache),
   ]);
   if (orgRes.ok) superadminOrgs = await orgRes.json();
+  if (betaRes.ok) superadminBetaCoupons = await betaRes.json();
   if (campRes.ok) superadminCampaigns = await campRes.json();
   if (setRes.ok) superadminSettings = await setRes.json();
   if (legRes.ok) superadminLegalLogs = await legRes.json();
 
   renderSuperadminOrgs();
+  renderSuperadminBetaCoupons();
   renderSuperadminCampaigns();
   renderSuperadminSettings();
   renderSuperadminLegalAcceptances();
@@ -6709,13 +7244,15 @@ function renderSuperadminOrgs() {
   if (!kpiEl || !listEl) return;
 
   const total = superadminOrgs.length;
-  const activeCount = superadminOrgs.filter((o) => o.status === "active").length;
+  const compCount = superadminOrgs.filter((o) => o.complimentary_active).length;
+  const activeCount = superadminOrgs.filter((o) => o.status === "active" && !o.complimentary_active).length;
   const trialCount = superadminOrgs.filter((o) => o.status === "trial").length;
   const suspendedCount = superadminOrgs.filter((o) => o.status === "suspended").length;
 
   kpiEl.innerHTML = `
     <div class="bg-white rounded-xl border border-slate-200 p-4"><div class="text-[11px] font-semibold uppercase text-slate-500">Total de Contas</div><div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${total}</div></div>
-    <div class="bg-white rounded-xl border border-emerald-200 p-4"><div class="text-[11px] font-semibold uppercase text-emerald-700">Ativas (Pagantes)</div><div class="font-display text-2xl font-extrabold text-emerald-800 mt-1">${activeCount}</div></div>
+    <div class="bg-white rounded-xl border border-emerald-200 p-4"><div class="text-[11px] font-semibold uppercase text-emerald-700">Pagantes Ativas</div><div class="font-display text-2xl font-extrabold text-emerald-800 mt-1">${activeCount}</div></div>
+    <div class="bg-white rounded-xl border border-indigo-200 p-4"><div class="text-[11px] font-semibold uppercase text-indigo-700">Cortesia Beta</div><div class="font-display text-2xl font-extrabold text-indigo-800 mt-1">${compCount}</div></div>
     <div class="bg-white rounded-xl border border-amber-200 p-4"><div class="text-[11px] font-semibold uppercase text-amber-700">Em Trial</div><div class="font-display text-2xl font-extrabold text-amber-800 mt-1">${trialCount}</div></div>
     <div class="bg-white rounded-xl border border-red-200 p-4"><div class="text-[11px] font-semibold uppercase text-red-700">Suspensas</div><div class="font-display text-2xl font-extrabold text-red-800 mt-1">${suspendedCount}</div></div>
   `;
@@ -6723,7 +7260,7 @@ function renderSuperadminOrgs() {
   const q = (document.getElementById("saOrgSearch")?.value || "").trim().toLowerCase();
   const filtered = superadminOrgs.filter((o) => {
     if (!q) return true;
-    const hay = `${o.name} ${o.plan} ${o.status} ${o.promo_code} ${(o.admins || []).map((a) => `${a.username} ${a.email}`).join(" ")}`.toLowerCase();
+    const hay = `${o.name} ${o.plan} ${o.status} ${o.promo_code} ${o.beta_coupon_code || ""} ${o.complimentary_reason || ""} ${(o.admins || []).map((a) => `${a.username} ${a.email}`).join(" ")}`.toLowerCase();
     return hay.includes(q);
   });
 
@@ -6745,16 +7282,21 @@ function renderSuperadminOrgs() {
   listEl.innerHTML = filtered
     .map((o) => {
       const adminsStr = (o.admins || []).map((a) => `${esc(a.username)}${a.email ? ` (${esc(a.email)})` : ""}`).join(", ") || "—";
-      const trialInfo = o.trial_ends_at
-        ? `Trial até ${formatBR(o.trial_ends_at)} (${o.trial_days_remaining ?? 0}d restantes)`
-        : "Sem vencimento de trial";
+      const trialInfo = o.complimentary_active
+        ? `Cortesia Beta${o.complimentary_until ? ` até ${formatBR(o.complimentary_until)} (${o.complimentary_days_remaining ?? 0}d)` : " (sem prazo)"}`
+        : o.trial_ends_at
+          ? `Trial até ${formatBR(o.trial_ends_at)} (${o.trial_days_remaining ?? 0}d restantes)`
+          : "Sem vencimento de trial";
       return `
-      <div class="rounded-xl border ${o.status === "suspended" ? "border-red-300 bg-red-50/40" : "border-slate-200 bg-slate-50/60"} p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+      <div class="rounded-xl border ${o.status === "suspended" ? "border-red-300 bg-red-50/40" : o.complimentary_active ? "border-indigo-200 bg-indigo-50/30" : "border-slate-200 bg-slate-50/60"} p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
         <div class="space-y-1 min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-display text-sm font-bold text-slate-900">#${o.id} • ${esc(o.name)}</span>
             ${statusBadge(o.status)}
             <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold uppercase">${esc(o.plan)}</span>
+            ${o.complimentary_active ? `<span class="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">Cortesia Beta</span>` : ""}
+            ${o.complimentary_expired ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">Cortesia Expirada</span>` : ""}
+            ${o.billing_provider === "asaas" ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">Asaas (${esc(o.billing_cycle || "monthly")})</span>` : ""}
             ${o.promo_code ? `<span class="px-2 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-bold">Cupom: ${esc(o.promo_code)}</span>` : ""}
             ${o.is_platform_org ? `<span class="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold">Plataforma</span>` : ""}
           </div>
@@ -6766,12 +7308,22 @@ function renderSuperadminOrgs() {
           </div>
           <div class="text-[11px] text-slate-500"><strong>Admin(s):</strong> ${adminsStr}</div>
           ${
+            o.complimentary_active && o.complimentary_reason
+              ? `<div class="text-[11px] text-indigo-900 font-medium">Motivo cortesia: ${esc(o.complimentary_reason)}</div>`
+              : ""
+          }
+          ${
             o.status === "suspended"
               ? `<div class="text-[11px] text-red-800 font-semibold">Motivo suspensão: ${esc(o.suspended_reason || "—")} ${o.suspended_at ? `(${esc(formatDateTimeBR(o.suspended_at))})` : ""}</div>`
               : ""
           }
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
+          ${
+            o.complimentary_active
+              ? `<button type="button" onclick="revogarCortesiaOrgSuperadmin(${o.id})" class="px-3 py-1.5 rounded-lg bg-indigo-100 hover:bg-indigo-200 border border-indigo-300 text-indigo-950 font-semibold cursor-pointer">Revogar Cortesia</button>`
+              : `<button type="button" onclick="abrirModalCortesiaOrg(${o.id})" class="px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-semibold cursor-pointer">Ativar Cortesia Beta</button>`
+          }
           <button type="button" onclick="abrirModalEditarOrg(${o.id})" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold cursor-pointer">Plano / Trial</button>
           ${
             o.status === "suspended"
@@ -6785,6 +7337,216 @@ function renderSuperadminOrgs() {
     `;
     })
     .join("");
+}
+
+function abrirModalCortesiaOrg(orgId) {
+  const org = superadminOrgs.find((o) => o.id === orgId);
+  if (!org) return;
+  openGenericModal({
+    title: `Ativar Cortesia Beta — ${org.name}`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-600">
+          Libera todos os postos da organização como <strong>pagantes ativos</strong> (sem gate HTTP 402 e protegidos contra rebaixamento por webhooks do Asaas) durante o período de cortesia.
+        </p>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Validade até (opcional)</label>
+            <input id="saCompUntil" type="date" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-indigo-600" />
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Ou duração (dias, opc.)</label>
+            <input id="saCompDays" type="number" min="1" max="730" placeholder="Ex.: 60" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-indigo-600" />
+          </div>
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Motivo / Observação (opcional)</label>
+          <input id="saCompReason" maxlength="400" placeholder="Ex.: Parceiro beta / piloto rede de postos"
+            class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-indigo-600" />
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaConfirmComp" class="px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-700 hover:bg-indigo-800 text-white cursor-pointer">Ativar Cortesia Beta</button>
+    `,
+  });
+  document.getElementById("btnSaConfirmComp").onclick = async () => {
+    const until = (document.getElementById("saCompUntil")?.value || "").trim();
+    const daysRaw = (document.getElementById("saCompDays")?.value || "").trim();
+    const reason = (document.getElementById("saCompReason")?.value || "").trim();
+    const payload = { active: true, reason };
+    if (until) payload.complimentary_until = until;
+    else if (daysRaw) payload.complimentary_days = parseInt(daysRaw, 10);
+    const res = await fetch(`/api/superadmin/organizations/${orgId}/complimentary`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Erro ao ativar cortesia beta."), "error");
+      return;
+    }
+    closeGenericModal();
+    await carregarSuperadminDados();
+    showToast(`Cortesia Beta ativada para "${org.name}"!`, "success");
+  };
+}
+
+async function revogarCortesiaOrgSuperadmin(orgId) {
+  const org = superadminOrgs.find((o) => o.id === orgId);
+  const res = await fetch(`/api/superadmin/organizations/${orgId}/complimentary`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ active: false }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao revogar cortesia beta."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast(`Cortesia Beta revogada para "${org ? org.name : orgId}".`, "warning");
+}
+
+function onSaBetaPlanChange() {
+  const plan = document.getElementById("saBetaPlan")?.value || "posto_unico";
+  const maxEl = document.getElementById("saBetaMaxStations");
+  if (!maxEl) return;
+  if (plan === "posto_unico") maxEl.value = "1";
+  else if (plan === "rede") maxEl.value = "5";
+  else if (plan === "corporativo") maxEl.value = "20";
+}
+
+function _buildFullInviteUrl(coupon) {
+  const path = coupon.invite_path || `/app?convite=${encodeURIComponent(coupon.code || "")}`;
+  if (coupon.invite_url && coupon.invite_url.startsWith("http")) return coupon.invite_url;
+  const origin = typeof window !== "undefined" && window.location && window.location.origin ? window.location.origin : "";
+  return origin ? `${origin}${path}` : path;
+}
+
+function renderSuperadminBetaCoupons() {
+  const listEl = document.getElementById("saBetaCouponsList");
+  if (!listEl) return;
+  if (!superadminBetaCoupons.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhum cupom de convite beta gerado ainda.</div>`;
+    return;
+  }
+  listEl.innerHTML = superadminBetaCoupons
+    .map((c) => {
+      const statusCls = !c.active
+        ? "bg-slate-200 text-slate-600"
+        : c.expired || c.exhausted
+          ? "bg-amber-100 text-amber-900"
+          : "bg-indigo-100 text-indigo-900";
+      const statusLbl = !c.active ? "Inativo" : c.expired ? "Expirado" : c.exhausted ? "Esgotado" : "Ativo";
+      const fullUrl = _buildFullInviteUrl(c);
+      return `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono font-extrabold text-sm text-slate-900">${esc(c.code)}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${statusCls}">${statusLbl}</span>
+            <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900 text-[10px] font-bold">${c.complimentary_days}d cortesia</span>
+            <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold uppercase">${esc(c.plan)} (${c.max_stations} posto(s))</span>
+          </div>
+          ${c.description ? `<div class="text-slate-600">${esc(c.description)}</div>` : ""}
+          <div class="text-[11px] text-slate-500">
+            Usos: <strong>${c.used_count} / ${c.max_uses}</strong>
+            • Resgate até <strong>${esc(formatBR(c.valid_until))}</strong>
+          </div>
+          <div class="text-[10px] font-mono text-slate-500 break-all">${esc(fullUrl)}</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onclick="_copyTextWithToast('${esc(fullUrl)}', 'Link de convite copiado!')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-semibold cursor-pointer">Copiar Link</button>
+          <button type="button" onclick="alternarCupomBetaAtivo(${c.id}, ${!c.active})" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold cursor-pointer">${c.active ? "Desativar" : "Ativar"}</button>
+          <button type="button" onclick="excluirCupomBetaSuperadmin(${c.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>
+        </div>
+      </div>
+    `;
+    })
+    .join("");
+}
+
+async function gerarCupomBetaSuperadmin() {
+  const validUntil = (document.getElementById("saBetaValidUntil")?.value || "").trim();
+  const redeemDaysRaw = (document.getElementById("saBetaRedeemDays")?.value || "").trim();
+  const compDays = parseInt(document.getElementById("saBetaCompDays")?.value || "0", 10);
+  if (!validUntil && (!redeemDaysRaw || parseInt(redeemDaysRaw, 10) < 1)) {
+    showToast("Informe o prazo para resgate (dias ou data limite).", "warning");
+    return;
+  }
+  if (!compDays || compDays < 1) {
+    showToast("Informe a duração obrigatória da cortesia em dias.", "warning");
+    return;
+  }
+  const payload = {
+    prefix: (document.getElementById("saBetaPrefix")?.value || "BETA").trim().toUpperCase(),
+    description: (document.getElementById("saBetaDesc")?.value || "").trim(),
+    plan: document.getElementById("saBetaPlan")?.value || "posto_unico",
+    max_stations: parseInt(document.getElementById("saBetaMaxStations")?.value || "1", 10),
+    max_uses: parseInt(document.getElementById("saBetaMaxUses")?.value || "1", 10),
+    complimentary_days: compDays,
+    active: true,
+  };
+  if (validUntil) payload.valid_until = validUntil;
+  else payload.redeem_days = parseInt(redeemDaysRaw, 10);
+
+  const res = await fetch("/api/superadmin/beta-coupons", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao gerar cupom beta."), "error");
+    return;
+  }
+  const fullUrl = _buildFullInviteUrl(body);
+  const box = document.getElementById("saBetaLastGenerated");
+  if (box) {
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div class="font-bold">Cupom Beta gerado com sucesso!</div>
+      <div class="flex flex-wrap items-center gap-2">
+        <code class="font-mono text-sm font-extrabold bg-white px-2 py-1 rounded border border-emerald-200">${esc(body.code)}</code>
+        <button type="button" onclick="_copyTextWithToast('${esc(body.code)}', 'Código copiado!')" class="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold cursor-pointer">Copiar código</button>
+        <button type="button" onclick="_copyTextWithToast('${esc(fullUrl)}', 'Link de convite copiado!')" class="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer">Copiar link de convite</button>
+      </div>
+      <div class="text-[11px] font-mono break-all text-emerald-900">${esc(fullUrl)}</div>
+      <div class="text-[11px] text-emerald-900">Resgate até <strong>${esc(formatBR(body.valid_until))}</strong> • Cortesia de <strong>${body.complimentary_days} dias</strong> após cadastro • Até <strong>${body.max_uses}</strong> uso(s).</div>
+    `;
+  }
+  document.getElementById("saBetaDesc").value = "";
+  document.getElementById("saBetaValidUntil").value = "";
+  await carregarSuperadminDados();
+  showToast(`Cupom "${body.code}" gerado e pronto para envio!`, "success");
+}
+
+async function alternarCupomBetaAtivo(couponId, active) {
+  const res = await fetch(`/api/superadmin/beta-coupons/${couponId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ active }),
+  });
+  if (!res.ok) {
+    const b = await res.json().catch(() => ({}));
+    showToast(extractApiError(b, "Erro ao atualizar cupom beta."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast(active ? "Cupom beta reativado." : "Cupom beta desativado.", "success");
+}
+
+async function excluirCupomBetaSuperadmin(couponId) {
+  const res = await fetch(`/api/superadmin/beta-coupons/${couponId}`, { method: "DELETE" });
+  if (!res.ok) {
+    showToast("Erro ao excluir cupom beta.", "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast("Cupom beta excluído.", "success");
 }
 
 function abrirModalEditarOrg(orgId) {
@@ -7017,9 +7779,11 @@ function renderSuperadminSettings() {
   const infra = document.getElementById("saInfraStatusBox");
   if (infra) {
     const ep = s.email_provider || {};
+    const asaas = s.asaas || {};
     infra.innerHTML = `
       <div><strong>Banco de dados ativo:</strong> <code>${esc(s.db_backend || "sqlite")}</code></div>
       <div><strong>Provedor de e-mail transacional:</strong> <code>${esc(ep.provider || "log_fallback")}</code> (${ep.configured ? "configurado" : "fallback log/dev"}) • Remetente: <code>${esc(ep.mail_from || "")}</code></div>
+      <div><strong>Gateway Asaas:</strong> <code>${esc(asaas.env || "sandbox")}</code> (${asaas.configured ? "API Key OK" : "sem ASAAS_API_KEY"} • Webhook: ${asaas.webhook_configured ? "configurado" : "não configurado"} • NFS-e: ${asaas.emit_nfse ? "ativa" : "desativada"})</div>
     `;
   }
 }

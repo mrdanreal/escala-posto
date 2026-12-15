@@ -28,7 +28,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Compilar módulos Python
-        run: python -m compileall -q main.py database.py solver.py repair.py legal.py mailer.py scripts/backup_r2.py
+        run: python -m compileall -q main.py database.py billing.py solver.py repair.py legal.py mailer.py scripts/backup_r2.py
 
       - uses: actions/setup-node@v4
         with:

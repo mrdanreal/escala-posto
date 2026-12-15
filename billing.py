@@ -1,0 +1,396 @@
+import hmac
+import json
+import logging
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Callable, Optional
+
+logger = logging.getLogger("escala.billing")
+
+ASAAS_BASE_URLS: dict[str, str] = {
+    "sandbox": "https://sandbox.asaas.com/api/v3",
+    "production": "https://api.asaas.com/v3",
+}
+
+ALLOWED_BILLING_TYPES = frozenset({"PIX", "BOLETO", "CREDIT_CARD", "UNDEFINED"})
+ALLOWED_BILLING_CYCLES = frozenset({"monthly", "yearly"})
+
+BILLING_PLANS: dict[str, dict[str, Any]] = {
+    "posto_unico": {
+        "id": "posto_unico",
+        "name": "Posto Único",
+        "tagline": "Para dono de 1 posto independente",
+        "max_stations": 1,
+        "monthly_price": 149.00,
+        "yearly_monthly_equivalent": 119.00,
+        "yearly_price": 1428.00,
+        "annual_discount_percent": 20,
+        "features": [
+            "1 posto (até 30 frentistas)",
+            "Escalas ilimitadas 5x2 e 12x36 com virada automática",
+            "Publicação e congelamento com Laudo assinado SHA-256",
+            "CSV Folha/Contabilidade e Ponto REP-P (Portaria 671)",
+            "Webhooks HMAC-SHA256, API Pull e envio automático",
+        ],
+    },
+    "rede": {
+        "id": "rede",
+        "name": "Rede (até 5 postos)",
+        "tagline": "Mais popular para pequenas e médias redes",
+        "max_stations": 5,
+        "monthly_price": 499.00,
+        "yearly_monthly_equivalent": 399.00,
+        "yearly_price": 4788.00,
+        "annual_discount_percent": 20,
+        "popular": True,
+        "features": [
+            "Até 5 postos independentes na mesma organização",
+            "Gerente Multi-Posto (N:N) e painel consolidado",
+            "Tudo do Posto Único + Laudo SHA-256 por competência",
+            "Webhooks HMAC-SHA256, API Pull e envio automático",
+            "Suporte prioritário para rede e contabilidade",
+        ],
+    },
+}
+
+ASAAS_EVENT_TO_BILLING_STATUS: dict[str, str] = {
+    "PAYMENT_CONFIRMED": "active",
+    "PAYMENT_RECEIVED": "active",
+    "PAYMENT_OVERDUE": "past_due",
+    "SUBSCRIPTION_DELETED": "suspended",
+    "PAYMENT_REFUNDED": "suspended",
+}
+
+
+class AsaasConfigError(RuntimeError):
+    """Configuração ausente ou inválida para comunicação com a API do Asaas."""
+
+
+class AsaasAPIError(RuntimeError):
+    """Erro retornado pela API v3 do Asaas ou falha de transporte HTTP."""
+
+    def __init__(self, message: str, status_code: int = 502, errors: Optional[list[dict[str, Any]]] = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.errors = errors or []
+
+
+def get_asaas_env() -> str:
+    raw = (os.environ.get("ASAAS_ENV") or "sandbox").strip().lower()
+    return "production" if raw in ("production", "prod") else "sandbox"
+
+
+def get_asaas_base_url(env: Optional[str] = None) -> str:
+    resolved = (env or get_asaas_env()).strip().lower()
+    if resolved in ("production", "prod"):
+        return ASAAS_BASE_URLS["production"]
+    return ASAAS_BASE_URLS["sandbox"]
+
+
+def get_asaas_api_key() -> str:
+    return (os.environ.get("ASAAS_API_KEY") or "").strip()
+
+
+def get_asaas_webhook_token() -> str:
+    return (os.environ.get("ASAAS_WEBHOOK_TOKEN") or "").strip()
+
+
+def is_asaas_nfse_enabled() -> bool:
+    return (os.environ.get("ASAAS_EMIT_NFSE") or "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_asaas_provider_info() -> dict[str, Any]:
+    env = get_asaas_env()
+    return {
+        "provider": "asaas",
+        "env": env,
+        "base_url": get_asaas_base_url(env),
+        "configured": bool(get_asaas_api_key()),
+        "webhook_configured": bool(get_asaas_webhook_token()),
+        "emit_nfse": is_asaas_nfse_enabled(),
+    }
+
+
+def verify_asaas_webhook_token(provided_token: Optional[str]) -> tuple[bool, int, str]:
+    """Valida o header asaas-access-token contra ASAAS_WEBHOOK_TOKEN.
+
+    Retorna (ok, http_status_if_failed, detail_message).
+    """
+    expected = get_asaas_webhook_token()
+    if not expected:
+        return False, 403, "Webhook Asaas não configurado no servidor (ASAAS_WEBHOOK_TOKEN ausente)."
+    provided = (provided_token or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        return False, 401, "Token de autenticação do webhook Asaas inválido ou ausente."
+    return True, 200, ""
+
+
+def list_billing_plans() -> list[dict[str, Any]]:
+    return [dict(BILLING_PLANS["posto_unico"]), dict(BILLING_PLANS["rede"])]
+
+
+def get_plan_charge_spec(plan_id: str, cycle: str = "monthly") -> dict[str, Any]:
+    plan = BILLING_PLANS.get(plan_id)
+    if not plan:
+        raise ValueError(f"Plano inválido: '{plan_id}'.")
+    cycle_norm = (cycle or "monthly").strip().lower()
+    if cycle_norm not in ALLOWED_BILLING_CYCLES:
+        raise ValueError(f"Ciclo de cobrança inválido: '{cycle}'.")
+    is_yearly = cycle_norm == "yearly"
+    value = float(plan["yearly_price"] if is_yearly else plan["monthly_price"])
+    asaas_cycle = "YEARLY" if is_yearly else "MONTHLY"
+    cycle_label = "Anual" if is_yearly else "Mensal"
+    return {
+        "plan_id": plan["id"],
+        "plan_name": plan["name"],
+        "max_stations": int(plan["max_stations"]),
+        "cycle": cycle_norm,
+        "asaas_cycle": asaas_cycle,
+        "value": value,
+        "description": f"Escala Legal — Plano {plan['name']} ({cycle_label})",
+    }
+
+
+def build_external_reference(org_id: int, plan_id: str = "", cycle: str = "") -> str:
+    parts = [f"org:{org_id}"]
+    if plan_id:
+        parts.append(f"plan:{plan_id}")
+    if cycle:
+        parts.append(f"cycle:{cycle}")
+    return ":".join(parts)
+
+
+def parse_external_reference(raw: Optional[str]) -> dict[str, Any]:
+    text = (raw or "").strip()
+    out: dict[str, Any] = {"org_id": None, "plan": "", "cycle": ""}
+    if not text:
+        return out
+    m_org = re.search(r"\borg:(\d+)\b", text)
+    if m_org:
+        out["org_id"] = int(m_org.group(1))
+    m_plan = re.search(r"\bplan:([a-z0-9_]+)\b", text)
+    if m_plan:
+        out["plan"] = m_plan.group(1)
+    m_cycle = re.search(r"\bcycle:(monthly|yearly)\b", text)
+    if m_cycle:
+        out["cycle"] = m_cycle.group(1)
+    return out
+
+
+def clean_cpf_cnpj(raw: Optional[str]) -> str:
+    return re.sub(r"\D+", "", raw or "")
+
+
+class AsaasClient:
+    """Cliente HTTP enxuto para a API v3 do Asaas (sandbox e produção)."""
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        env: Optional[str] = None,
+        emit_nfse: Optional[bool] = None,
+        timeout: int = 15,
+        opener: Optional[Callable[..., Any]] = None,
+    ):
+        self.api_key = get_asaas_api_key() if api_key is None else api_key.strip()
+        self.env = get_asaas_env() if env is None else ("production" if env.strip().lower() in ("production", "prod") else "sandbox")
+        self.base_url = get_asaas_base_url(self.env)
+        self.emit_nfse = is_asaas_nfse_enabled() if emit_nfse is None else bool(emit_nfse)
+        self.timeout = timeout
+        self._opener = opener or urllib.request.urlopen
+
+    def _require_configured(self) -> None:
+        if not self.api_key:
+            raise AsaasConfigError("Integração Asaas não configurada (defina ASAAS_API_KEY).")
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[dict[str, Any]] = None,
+        params: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        self._require_configured()
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        if params:
+            clean_params = {k: str(v) for k, v in params.items() if v is not None and str(v).strip() != ""}
+            if clean_params:
+                url = f"{url}?{urllib.parse.urlencode(clean_params)}"
+
+        data_bytes = None
+        if payload is not None:
+            data_bytes = json.dumps(payload).encode("utf-8")
+
+        headers = {
+            "access_token": self.api_key,
+            "Accept": "application/json",
+            "User-Agent": "EscalaLegal-Billing/1.0",
+        }
+        if data_bytes is not None:
+            headers["Content-Type"] = "application/json"
+
+        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
+        try:
+            with self._opener(req, timeout=self.timeout) as resp:
+                raw_body = resp.read().decode("utf-8", errors="replace").strip()
+                if not raw_body:
+                    return {}
+                return json.loads(raw_body)
+        except urllib.error.HTTPError as exc:
+            raw_err = ""
+            try:
+                raw_err = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            errors_list: list[dict[str, Any]] = []
+            detail = f"Asaas HTTP {exc.code}"
+            try:
+                parsed = json.loads(raw_err) if raw_err else {}
+                if isinstance(parsed, dict) and isinstance(parsed.get("errors"), list) and parsed["errors"]:
+                    errors_list = parsed["errors"]
+                    descriptions = [str(e.get("description") or e.get("code") or "").strip() for e in errors_list]
+                    joined = "; ".join(d for d in descriptions if d)
+                    if joined:
+                        detail = f"Asaas ({exc.code}): {joined}"
+            except Exception:
+                if raw_err:
+                    detail = f"Asaas ({exc.code}): {raw_err[:200]}"
+            logger.warning("Asaas API error %s %s -> %s", method, path, detail)
+            raise AsaasAPIError(detail, status_code=exc.code, errors=errors_list) from exc
+        except urllib.error.URLError as exc:
+            logger.warning("Asaas connection error %s %s -> %s", method, path, exc.reason)
+            raise AsaasAPIError(f"Falha de conexão com o Asaas: {exc.reason}", status_code=502) from exc
+        except json.JSONDecodeError as exc:
+            raise AsaasAPIError("Resposta JSON inválida recebida do Asaas.", status_code=502) from exc
+
+    def find_customer(
+        self,
+        *,
+        email: str = "",
+        cpf_cnpj: str = "",
+        external_reference: str = "",
+    ) -> Optional[dict[str, Any]]:
+        queries: list[dict[str, str]] = []
+        if external_reference.strip():
+            queries.append({"externalReference": external_reference.strip()})
+        digits = clean_cpf_cnpj(cpf_cnpj)
+        if digits:
+            queries.append({"cpfCnpj": digits})
+        if email.strip():
+            queries.append({"email": email.strip().lower()})
+
+        for q in queries:
+            res = self._request("GET", "/customers", params={**q, "limit": 1})
+            items = res.get("data") if isinstance(res, dict) else None
+            if isinstance(items, list) and items:
+                return items[0]
+        return None
+
+    def create_customer(
+        self,
+        *,
+        name: str,
+        email: str = "",
+        cpf_cnpj: str = "",
+        phone: str = "",
+        external_reference: str = "",
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "name": name.strip(),
+            "notificationDisabled": False,
+        }
+        if email.strip():
+            body["email"] = email.strip().lower()
+        digits = clean_cpf_cnpj(cpf_cnpj)
+        if digits:
+            body["cpfCnpj"] = digits
+        phone_digits = re.sub(r"\D+", "", phone or "")
+        if phone_digits:
+            body["mobilePhone"] = phone_digits
+        if external_reference.strip():
+            body["externalReference"] = external_reference.strip()
+        return self._request("POST", "/customers", payload=body)
+
+    def get_or_create_customer(
+        self,
+        *,
+        name: str,
+        email: str = "",
+        cpf_cnpj: str = "",
+        phone: str = "",
+        external_reference: str = "",
+        existing_customer_id: str = "",
+    ) -> dict[str, Any]:
+        if existing_customer_id.strip():
+            return {"id": existing_customer_id.strip()}
+        found = self.find_customer(
+            email=email,
+            cpf_cnpj=cpf_cnpj,
+            external_reference=external_reference,
+        )
+        if found and found.get("id"):
+            return found
+        return self.create_customer(
+            name=name,
+            email=email,
+            cpf_cnpj=cpf_cnpj,
+            phone=phone,
+            external_reference=external_reference,
+        )
+
+    def create_subscription(
+        self,
+        *,
+        customer_id: str,
+        billing_type: str,
+        value: float,
+        cycle: str,
+        next_due_date: str,
+        description: str,
+        external_reference: str = "",
+    ) -> dict[str, Any]:
+        bt = (billing_type or "PIX").strip().upper()
+        if bt not in ALLOWED_BILLING_TYPES:
+            raise ValueError(f"Forma de pagamento Asaas inválida: '{billing_type}'.")
+        body: dict[str, Any] = {
+            "customer": customer_id.strip(),
+            "billingType": bt,
+            "value": round(float(value), 2),
+            "nextDueDate": next_due_date.strip(),
+            "cycle": cycle.strip().upper(),
+            "description": description.strip(),
+        }
+        if external_reference.strip():
+            body["externalReference"] = external_reference.strip()
+        # NFS-e desativada por padrão (ASAAS_EMIT_NFSE=false): não aciona emissão automática de nota fiscal.
+        return self._request("POST", "/subscriptions", payload=body)
+
+    def get_subscription(self, subscription_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/subscriptions/{urllib.parse.quote(subscription_id.strip(), safe='')}")
+
+    def list_subscription_payments(self, subscription_id: str, limit: int = 5) -> list[dict[str, Any]]:
+        res = self._request(
+            "GET",
+            f"/subscriptions/{urllib.parse.quote(subscription_id.strip(), safe='')}/payments",
+            params={"limit": limit},
+        )
+        items = res.get("data") if isinstance(res, dict) else None
+        return items if isinstance(items, list) else []
+
+    def cancel_subscription(self, subscription_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/subscriptions/{urllib.parse.quote(subscription_id.strip(), safe='')}")
+
+
+def extract_payment_link(subscription: dict[str, Any], payments: list[dict[str, Any]]) -> tuple[str, str]:
+    """Extrai (invoice_url, bank_slip_url) da primeira cobrança ou da assinatura."""
+    for p in payments:
+        inv = str(p.get("invoiceUrl") or "").strip()
+        slip = str(p.get("bankSlipUrl") or "").strip()
+        if inv or slip:
+            return inv or slip, slip
+    inv = str(subscription.get("invoiceUrl") or "").strip()
+    slip = str(subscription.get("bankSlipUrl") or "").strip()
+    return inv or slip, slip
