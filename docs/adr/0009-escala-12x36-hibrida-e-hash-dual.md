@@ -1,6 +1,6 @@
 # ADR-0009: Escala 12x36 Híbrida (Art. 59-A CLT) e Hash Dual `v1`/`v2`
 
-- **Status:** Aceito (em implementação — plano aprovado em 14/12/2026)
+- **Status:** Aceito (entregue no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17))
 - **Data:** 2026-12-14
 - **Decisores:** PO, Mantenedor
 

@@ -1,6 +1,6 @@
 # ADR-0008: Backup Criptografado PostgreSQL → Cloudflare R2 (6h)
 
-- **Status:** Aceito (entregue no PR [#15](https://github.com/mrdanreal/escala-posto/pull/15); ativação final em andamento)
+- **Status:** Aceito (entregue no PR [#15](https://github.com/mrdanreal/escala-posto/pull/15) e PR [#20](https://github.com/mrdanreal/escala-posto/pull/20); ativo e validado ponta a ponta em produção em 15/12/2026)
 - **Data:** 2026-12-13
 - **Decisores:** PO, Mantenedor
 
@@ -24,4 +24,4 @@ Implementar uma rotina externa automatizada via **GitHub Actions** + **`scripts/
 - (+) Conformidade com LGPD ao criptografar antes do upload e nunca gravar dumps em artifacts públicos.
 - (−) A perda de `BACKUP_ENCRYPTION_KEY` torna os backups irrecuperáveis — exige guarda em cofre de senhas (risco **R-11**).
 - (−) Inclui a Cloudflare (DNS + R2) como sub-operador a formalizar no DPA ([LGPD](../gestao/LGPD.md), lacuna L-6).
-- **Estado em 14/12/2026:** PR [#15](https://github.com/mrdanreal/escala-posto/pull/15) mergeado em `main`, serviço PostgreSQL provisionado no Railway e bucket privado R2 criados; ativação final (`DATABASE_URL` no serviço web + cadastro dos 6 GitHub Secrets + 1º backup e ensaio de restauração) em andamento.
+- **Estado em 15/12/2026:** **ativo e validado ponta a ponta em produção** — workflows `Backup PostgreSQL -> Cloudflare R2 (6h)` e `Ensaio de Restauração (Backup R2)` executados **verdes** usando PostgreSQL no Railway (`airy-hope`) e bucket privado `escalaposto` no Cloudflare R2 em jurisdição EU (`<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`, via `R2_ACCOUNT_ID = <ACCOUNT_ID>.eu`), com melhoria de diagnóstico S3/R2 e `User-Agent` explícito em `scripts/backup_r2.py` (PR [#20](https://github.com/mrdanreal/escala-posto/pull/20)). Risco **R-05** mitigado.

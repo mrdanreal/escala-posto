@@ -1,6 +1,6 @@
 # Runbook de Produção, Suporte e Troubleshooting
 
-Este runbook cobre operação, backup/restore (PostgreSQL e SQLite), e-mail transacional, limitações conhecidas e resposta a incidentes do **Escala Legal 5x2** em produção no **Railway**.
+Este runbook cobre operação, backup/restore (PostgreSQL e SQLite), e-mail transacional, limitações conhecidas e resposta a incidentes do **Escala Legal** em produção no **Railway**.
 
 ---
 
@@ -65,8 +65,10 @@ Para atender **RPO = 6h** e **RTO = 6h** com cópia fora do Railway e conformida
 - **Fluxo:** detecta a versão principal do PostgreSQL no Railway → instala `pg_dump` compatível → valida o dump com `pg_restore --list` → criptografa com **AES-256-CBC (PBKDF2 200k iterações) + HMAC-SHA256** (`scripts/backup_r2.py`) → envia `.dump.enc` e `.meta.json` para bucket **privado** no Cloudflare R2 → aplica retenção de **30 dias** mantendo no mínimo os **8 backups mais recentes**.
 - **Ensaio trimestral de restauração (1 clique):** `.github/workflows/backup-verify-restore.yml` baixa o backup mais recente do R2, valida HMAC/SHA-256, sobe um PostgreSQL efêmero da mesma versão, executa `pg_restore` e valida tabelas essenciais + `integrity_valid` SHA-256 das escalas publicadas — **sem imprimir dados pessoais nos logs**.
 
+- **Status em produção (15/12/2026):** **ativo e validado ponta a ponta** com PostgreSQL no Railway (`airy-hope`) e bucket privado `escalaposto` no Cloudflare R2 (jurisdição **EU**, endpoint `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`). Ambos os workflows (`Backup PostgreSQL -> Cloudflare R2 (6h)` e `Ensaio de Restauração (Backup R2)`) foram executados com sucesso (**verdes**). O script `scripts/backup_r2.py` envia `User-Agent` explícito (`escala-posto-backup/1.0`) e extrai de forma segura o `<Code>` de erro S3/R2 ou bloqueio Cloudflare/WAF (PR [#20](https://github.com/mrdanreal/escala-posto/pull/20)).
+
 **Configuração única (Cloudflare R2 + GitHub Secrets):**
-1. No painel da **Cloudflare → R2**, crie um bucket **privado** (ex.: `escala-posto-backups`, sem domínio público).
+1. No painel da **Cloudflare → R2**, crie um bucket **privado** (em produção: `escalaposto`, sem domínio público).
 2. Em **R2 → Manage R2 API Tokens**, crie um token com permissão **Object Read & Write** restrito apenas a esse bucket. Anote `Account ID`, `Access Key ID` e `Secret Access Key`.
 3. No **Railway → serviço Postgres → Connect / Variables**, copie a **URL pública** (`DATABASE_PUBLIC_URL`, host `*.proxy.rlwy.net:PORTA`) — **não** use `postgres.railway.internal`, que só funciona dentro da rede interna do Railway.
 4. Gere uma chave forte de criptografia e **salve no seu cofre de senhas** (sem ela o backup é irrecuperável):
@@ -76,11 +78,11 @@ Para atender **RPO = 6h** e **RTO = 6h** com cópia fora do Railway e conformida
 5. No **GitHub → Settings → Secrets and variables → Actions → Repository secrets**, cadastre os 6 secrets:
    - `BACKUP_DATABASE_URL` (URL pública do Postgres no Railway)
    - `BACKUP_ENCRYPTION_KEY` (chave gerada no passo 4)
-   - `R2_ACCOUNT_ID`
-   - `R2_BUCKET`
+   - `R2_ACCOUNT_ID` — **atenção à jurisdição do bucket:** para buckets na jurisdição padrão informe `<ACCOUNT_ID>` (gera `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`); **para buckets na jurisdição EU (como `escalaposto` em produção), informe `<ACCOUNT_ID>.eu`** para que `scripts/backup_r2.py` monte `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com` (alternativamente, informe a URL completa via `R2_ENDPOINT`)
+   - `R2_BUCKET` (em produção: `escalaposto`)
    - `R2_ACCESS_KEY_ID`
    - `R2_SECRET_ACCESS_KEY`
-6. Em **GitHub → Actions → Backup PostgreSQL -> Cloudflare R2 (6h)**, clique em **Run workflow** e confirme que finalizou verde. Em seguida, rode **Ensaio de Restauração (Backup R2)** para validar o ciclo completo.
+6. Em **GitHub → Actions → Backup PostgreSQL -> Cloudflare R2 (6h)**, clique em **Run workflow** e confirme que finalizou verde. Em seguida, rode **Ensaio de Restauração (Backup R2)** para validar o ciclo completo (validado verde em produção em 15/12/2026).
 
 #### Restauração de emergência a partir do Cloudflare R2
 

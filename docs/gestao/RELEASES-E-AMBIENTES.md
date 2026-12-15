@@ -10,9 +10,9 @@
   - **PATCH:** correção sem mudança de comportamento esperado.
 - Enquanto a **Fase 3** (Landing Page `/` separada de `/app` + cobrança recorrente Asaas/Stripe integrada ao `billing_status`) não estiver em produção, o produto permanece em **`0.x`**.
 - **Versões independentes que também precisam ser registradas no [CHANGELOG](../../CHANGELOG.md):**
-  - `LEGAL_RULESET_VERSION` em `solver.py` (regras trabalhistas: hoje `CLT-EC141-2026.1`; evoluirá para `CLT-EC141-2026.2` na entrega da frente Escala 12x36).
-  - `DEFAULT_TERMS_VERSION` em `legal.py` / `app_settings.active_terms_version` (Marco Legal: hoje `2026.1`; evoluirá para `2026.2` na entrega da frente Escala 12x36, exigindo re-aceite via `HTTP 428`).
-  - `schema_version` do JSON de exportação (hoje `1.1`; evoluirá de forma aditiva para `1.2` com os campos de 12x36).
+  - `LEGAL_RULESET_VERSION` em `solver.py` (regras trabalhistas: **`CLT-EC141-2026.2`**, atualizada no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17) com suporte à escala `12x36`).
+  - `DEFAULT_TERMS_VERSION` em `legal.py` / `app_settings.active_terms_version` (Marco Legal: **`2026.2`**, atualizada no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), exigindo re-aceite via `HTTP 428`).
+  - `schema_version` do JSON de exportação (**`1.2`**, extensão aditiva no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17); `coverage_summary` / `days[].shift_coverage` adicionados no PR [#19](https://github.com/mrdanreal/escala-posto/pull/19) sem alterar o contrato nem o `legal_hash`).
 
 ## 2. Ambientes
 
@@ -21,7 +21,7 @@
 | **Local** | Desenvolvimento e testes | SQLite (`DATA_DIR=.`) | Branch de trabalho | Existe |
 | **CI** | Validação automática de cada PR e push na `main` | SQLite temporário dos testes | Branch do PR | Ativo (`.github/workflows/ci.yml`) |
 | **Staging (Homologação)** | Ensaiar migrações, PostgreSQL, e-mail e integrações antes de produção | PostgreSQL próprio (nunca o de produção) | Branch `main` antes do deploy de produção, ou branch de release | **A criar** no Railway (novo *environment* no mesmo projeto) |
-| **Produção** | Clientes reais — **`https://escalaposto.com.br/`** (HTTPS no Railway, DNS na Cloudflare) | Serviço **PostgreSQL provisionado** no Railway (ativação final via `DATABASE_URL` em andamento; transição a partir de SQLite em Volume `/data`) | `main` | Ativo (`https://escalaposto.com.br/`) |
+| **Produção** | Clientes reais — **`https://escalaposto.com.br/`** (HTTPS no Railway, DNS na Cloudflare) | **PostgreSQL ativo** no Railway (projeto `airy-hope`) com backup criptografado a cada 6h no Cloudflare R2 (bucket `escalaposto`, jurisdição EU) | `main` | Ativo (`https://escalaposto.com.br/`) |
 
 **Regras dos ambientes:**
 1. Staging usa segredos próprios (`APP_SECRET`, `ADMIN_INITIAL_PASSWORD`, chaves de e-mail de teste) — nunca reutilize os de produção.
@@ -56,10 +56,10 @@
 | **RPO** (perda máxima de dados aceitável) | **6 horas** | Backup criptografado automatizado a cada **6 horas** (`.github/workflows/backup.yml` + `scripts/backup_r2.py`, PR [#15](https://github.com/mrdanreal/escala-posto/pull/15)) enviado para bucket privado no **Cloudflare R2** (fora do Railway), com retenção de 30 dias (mín. 8 snapshots). |
 | **RTO** (tempo máximo para restabelecer o serviço) | **6 horas** | Restauração via `scripts/backup_r2.py restore` (ou fallback `openssl` + `pg_restore`) no [Runbook](../RUNBOOK.md) §3.1, ensaiada trimestralmente com `.github/workflows/backup-verify-restore.yml`. |
 
-> **Status em 14/12/2026 (risco R-05 / [ADR-0008](../adr/0008-backup-criptografado-postgres-cloudflare-r2.md)):**
-> - **Entregue:** PR [#15](https://github.com/mrdanreal/escala-posto/pull/15) mergeado em `main` (`scripts/backup_r2.py`, `.github/workflows/backup.yml` e `.github/workflows/backup-verify-restore.yml`).
-> - **Provisionado:** serviço **PostgreSQL** provisionado no Railway e bucket privado no **Cloudflare R2** criado.
-> - **Em andamento (ativação final):** ligar `DATABASE_URL` no serviço web do Railway, cadastrar os 6 secrets no GitHub Actions (`BACKUP_DATABASE_URL`, `BACKUP_ENCRYPTION_KEY`, `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`), executar o 1º backup manual e validar o 1º ensaio de restauração.
+> **Status em 15/12/2026 (risco R-05 mitigado / [ADR-0008](../adr/0008-backup-criptografado-postgres-cloudflare-r2.md)):**
+> - **Ativo e validado ponta a ponta em produção (15/12/2026):** workflow `Backup PostgreSQL -> Cloudflare R2 (6h)` (`.github/workflows/backup.yml`) e workflow `Ensaio de Restauração (Backup R2)` (`.github/workflows/backup-verify-restore.yml`) executados com sucesso (**verdes**), validando backup + descriptografia + restauração ponta a ponta usando PostgreSQL no Railway (`airy-hope`) e bucket privado `escalaposto` no Cloudflare R2 com jurisdição EU (`<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`, via `R2_ACCOUNT_ID = <ACCOUNT_ID>.eu`).
+> - **Diagnóstico e resiliência:** PR [#20](https://github.com/mrdanreal/escala-posto/pull/20) adicionou `User-Agent` explícito (`escala-posto-backup/1.0`) e extração segura de códigos de erro S3/R2 ou bloqueio Cloudflare/WAF em `scripts/backup_r2.py`.
+> - **Cadência contínua:** manter monitoramento de falhas do workflow agendado e repetir trimestralmente o ensaio de restauração via `.github/workflows/backup-verify-restore.yml` (§5.3).
 
 ### 5.2 Tipos de rollback
 
