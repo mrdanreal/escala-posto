@@ -277,6 +277,8 @@ class EmployeeConfig:
     cpf: str = ""
     work_regime: str = "5x2"
     prev_last_shift_end_offset_min: Optional[int] = None
+    prev_iso_week_days_worked: int = 0
+    prev_iso_week_units_worked: int = 0
 
     def __post_init__(self) -> None:
         reg = (self.work_regime or "5x2").strip().lower()
@@ -301,6 +303,108 @@ def resolve_12x36_prev_end_offset(
             return -1440 + max(end_mins_12)
         return 0
     return None
+
+
+def resolve_5x2_prev_boundary(
+    emp: EmployeeConfig,
+    shifts: list[ShiftConfig],
+    shift_by_name: dict[str, int],
+) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    """Resolve (days_ago, prev_end_offset_min, prev_shift_idx) para fronteira 5x2 (11h / 24h / Súmula 110).
+
+    Retorna (None, None, None) quando prev_last_shift_end_offset_min não foi informado.
+    """
+    if emp.prev_last_shift_end_offset_min is None:
+        return None, None, None
+    prev_end = int(emp.prev_last_shift_end_offset_min)
+    if emp.prev_consecutive_days >= 1:
+        days_ago = 1
+    elif prev_end >= -2340:
+        days_ago = 2
+    else:
+        days_ago = 3
+
+    target_end_min = prev_end + 1440 * days_ago
+    prev_shift_idx: Optional[int] = None
+    if emp.fixed_shift and emp.fixed_shift in shift_by_name:
+        cand = shift_by_name[emp.fixed_shift]
+        if shifts[cand].regime == "5x2" and shifts[cand].end_min == target_end_min:
+            prev_shift_idx = cand
+    if prev_shift_idx is None:
+        for idx, sh in enumerate(shifts):
+            if sh.regime == "5x2" and sh.end_min == target_end_min:
+                prev_shift_idx = idx
+                break
+    return days_ago, prev_end, prev_shift_idx
+
+
+def build_carryover_snapshot(
+    employees: list[EmployeeConfig],
+    source: str = "none",
+    source_schedule_id: Optional[int] = None,
+    source_status: Optional[str] = None,
+    source_end_date: Optional[str] = None,
+) -> dict:
+    """Constrói snapshot imutável dos parâmetros de fronteira usados ao gerar uma escala."""
+    by_employee: dict[str, dict] = {}
+    for emp in employees:
+        by_employee[emp.id] = {
+            "prev_sundays_streak": int(emp.prev_sundays_streak or 0),
+            "prev_consecutive_days": int(emp.prev_consecutive_days or 0),
+            "prev_last_shift_end_offset_min": (
+                int(emp.prev_last_shift_end_offset_min)
+                if emp.prev_last_shift_end_offset_min is not None
+                else None
+            ),
+            "prev_iso_week_days_worked": int(emp.prev_iso_week_days_worked or 0),
+            "prev_iso_week_units_worked": int(emp.prev_iso_week_units_worked or 0),
+        }
+    return {
+        "source": source,
+        "source_schedule_id": source_schedule_id,
+        "source_status": source_status,
+        "source_end_date": source_end_date,
+        "by_employee": by_employee,
+    }
+
+
+def apply_carryover_snapshot_to_employees(
+    employees: list[EmployeeConfig],
+    schedule_data: dict,
+) -> list[EmployeeConfig]:
+    """Sobrepõe os campos prev_* a partir de schedule_data['carryover_snapshot'], se existir.
+
+    Em escalas legadas (sem carryover_snapshot), preserva os EmployeeConfig recebidos (fallback retrocompatível).
+    """
+    snap = schedule_data.get("carryover_snapshot")
+    if not isinstance(snap, dict) or not isinstance(snap.get("by_employee"), dict):
+        return employees
+    by_emp = snap["by_employee"]
+    out: list[EmployeeConfig] = []
+    for emp in employees:
+        co = by_emp.get(emp.id) or {}
+        out.append(
+            EmployeeConfig(
+                id=emp.id,
+                name=emp.name,
+                gender=emp.gender,
+                fixed_shift=emp.fixed_shift,
+                prev_sundays_streak=int(co.get("prev_sundays_streak") or 0),
+                prev_consecutive_days=int(co.get("prev_consecutive_days") or 0),
+                absences=list(emp.absences),
+                registration_code=emp.registration_code,
+                cpf=emp.cpf,
+                work_regime=emp.work_regime,
+                prev_last_shift_end_offset_min=(
+                    int(co["prev_last_shift_end_offset_min"])
+                    if co.get("prev_last_shift_end_offset_min") is not None
+                    else None
+                ),
+                prev_iso_week_days_worked=int(co.get("prev_iso_week_days_worked") or 0),
+                prev_iso_week_units_worked=int(co.get("prev_iso_week_units_worked") or 0),
+            )
+        )
+    return out
 
 
 def _expand_absences(employees: list[EmployeeConfig], dates: list[date]) -> dict[tuple[int, int], str]:
@@ -602,9 +706,24 @@ def generate_schedule(
                     ) <= eff_weekly_limit_units
                 )
             else:
-                max_work = min(avail, max(0, 5 - u_af))
+                is_first_partial = week_days[0] == 0
+                prev_w_days = max(0, int(employees[e_idx].prev_iso_week_days_worked or 0)) if is_first_partial else 0
+                prev_w_units = max(0, int(employees[e_idx].prev_iso_week_units_worked or 0)) if is_first_partial else 0
+                max_work = min(avail, max(0, 5 - u_af - prev_w_days))
                 model.Add(sum(worked_day[e_idx, d] for d in week_days) <= max_work)
                 model.Add(sum(worked_day[e_idx, d] for d in week_days) >= max(0, min(max_work, len(week_days) - 2 - u_unavail)))
+                if is_first_partial and (prev_w_days > 0 or prev_w_units > 0):
+                    eff_weekly_limit_units = (
+                        int(weekly_limit_units * max(0, 5 - u_af) // 5) if u_af > 0 else weekly_limit_units
+                    )
+                    remaining_units = max(0, eff_weekly_limit_units - prev_w_units)
+                    model.Add(
+                        sum(
+                            work[e_idx, d, s_idx] * shift_metrics[s_idx]["units"]
+                            for d in week_days
+                            for s_idx in shifts_5x2_indices
+                        ) <= remaining_units
+                    )
 
     # 3. Máximo 6 dias seguidos (5x2 — OJ 410)
     for e_idx in emps_5x2_indices:
@@ -694,6 +813,37 @@ def generate_schedule(
                             - worked_day[e_idx, d + 2]
                             + work[e_idx, d + 3, s2_idx] <= 1
                         )
+
+    # 5b. Fronteira inicial 5x2: Interjornada 11h, Janela 24h e Súmula 110 (35h/59h)
+    for e_idx in emps_5x2_indices:
+        emp = employees[e_idx]
+        days_ago, prev_end, prev_s_idx = resolve_5x2_prev_boundary(emp, shifts, shift_by_name)
+        if prev_end is None or days_ago is None:
+            continue
+        for s2_idx in shifts_5x2_indices:
+            s2 = shifts[s2_idx]
+            m2 = shift_metrics[s2_idx]
+            if days_ago == 1:
+                if (s2.start_min - prev_end) < 660:
+                    model.Add(work[e_idx, 0, s2_idx] == 0)
+                elif prevent_24h_window_overtime and prev_s_idx is not None:
+                    s1 = shifts[prev_s_idx]
+                    m1 = shift_metrics[prev_s_idx]
+                    ov = overlap_units_in_24h(s1.start_min, s2.start_min, s2.end_min, m2["b_start"], m2["b_end"])
+                    if m1["units"] + ov > max_daily_units:
+                        model.Add(work[e_idx, 0, s2_idx] == 0)
+                if num_days >= 2 and (1440 + s2.start_min) - prev_end < 2100:
+                    model.Add(work[e_idx, 1, s2_idx] - worked_day[e_idx, 0] <= 0)
+                if num_days >= 3 and (2880 + s2.start_min) - prev_end < 3540:
+                    model.Add(work[e_idx, 2, s2_idx] - worked_day[e_idx, 0] - worked_day[e_idx, 1] <= 0)
+            elif days_ago == 2:
+                if (s2.start_min - prev_end) < 2100:
+                    model.Add(work[e_idx, 0, s2_idx] == 0)
+                if num_days >= 2 and (1440 + s2.start_min) - prev_end < 3540:
+                    model.Add(work[e_idx, 1, s2_idx] - worked_day[e_idx, 0] <= 0)
+            else:
+                if (s2.start_min - prev_end) < 3540:
+                    model.Add(work[e_idx, 0, s2_idx] == 0)
 
     # 6. Objetivos
     penalties = []
@@ -1484,6 +1634,14 @@ def audit_schedule_consistency(
         weeks.setdefault((iso_cal.year, iso_cal.week), []).append(d_idx)
 
     sundays = [d_idx for d_idx, dt in enumerate(dates) if dt.weekday() == 6]
+    co_snap = schedule_data.get("carryover_snapshot")
+    co_by_emp = (
+        co_snap.get("by_employee")
+        if isinstance(co_snap, dict) and isinstance(co_snap.get("by_employee"), dict)
+        else None
+    )
+    shift_list_all = list(shift_defs.values())
+    shift_idx_all = {s.name: idx for idx, s in enumerate(shift_list_all)}
 
     missing_employees: list[dict] = []
     emp_summary: list[dict] = []
@@ -1492,11 +1650,12 @@ def audit_schedule_consistency(
     for r in roster:
         eid = r["id"]
         is_12x36 = r["work_regime"] == "12x36"
+        emp_co = co_by_emp.get(eid) if (co_by_emp is not None and isinstance(co_by_emp.get(eid), dict)) else None
         total_days = sundays_w = holidays_w = night_min = switches = abs_days = 0
         night_prorog_min = 0.0
         night_ficta_min = 0.0
         indemnified_min = 0.0
-        consec = 0
+        consec = max(0, int(emp_co.get("prev_consecutive_days") or 0)) if (emp_co and not is_12x36) else 0
         max_consec = 0
         last_shift = None
         consec_flagged_streak = False
@@ -1625,6 +1784,60 @@ def audit_schedule_consistency(
             })
 
         if r["active"] and is_12x36:
+            # 12x36: fronteira inicial com carryover_snapshot (quando presente)
+            if emp_co is not None and num_days > 0:
+                co_consec_12 = max(0, int(emp_co.get("prev_consecutive_days") or 0))
+                co_prev_end_raw = emp_co.get("prev_last_shift_end_offset_min")
+                co_emp_tmp = EmployeeConfig(
+                    id=eid,
+                    name=r["name"],
+                    gender=r["gender"],
+                    fixed_shift=r["fixed_shift"] if r["fixed_shift"] != "Variável" else None,
+                    prev_consecutive_days=co_consec_12,
+                    work_regime="12x36",
+                    prev_last_shift_end_offset_min=int(co_prev_end_raw) if co_prev_end_raw is not None else None,
+                )
+                co_prev_end_12 = resolve_12x36_prev_end_offset(co_emp_tmp, shift_list_all, shift_idx_all)
+                v0 = rebuilt_days[0]["assignments"].get(eid, "FOLGA")
+                d0_consec_err = False
+                if co_consec_12 >= 1 and v0 not in non_work_set:
+                    d0_consec_err = True
+                    issues.append({
+                        "severity": "error",
+                        "code": "CONSECUTIVE_12X36",
+                        "date": rebuilt_days[0]["date"],
+                        "date_br": rebuilt_days[0]["date_br"],
+                        "employee_id": eid,
+                        "employee_name": r["name"],
+                        "shift": v0,
+                        "message": (
+                            f"{r['name']} (12x36) trabalhou no último dia da escala anterior e foi escalado(a) em "
+                            f"{rebuilt_days[0]['date_br']} ('{v0}') — viola 36h ininterruptas (Art. 59-A CLT)."
+                        ),
+                    })
+                if co_prev_end_12 is not None:
+                    for d_bound in range(min(2, num_days)):
+                        if d_bound == 0 and d0_consec_err:
+                            continue
+                        vb = rebuilt_days[d_bound]["assignments"].get(eid, "FOLGA")
+                        if vb in shift_defs:
+                            rest_bound = (1440 * d_bound + shift_defs[vb].start_min) - co_prev_end_12
+                            if rest_bound < REST_12X36_MIN:
+                                issues.append({
+                                    "severity": "error",
+                                    "code": "REST_36H_VIOLATION",
+                                    "date": rebuilt_days[d_bound]["date"],
+                                    "date_br": rebuilt_days[d_bound]["date_br"],
+                                    "employee_id": eid,
+                                    "employee_name": r["name"],
+                                    "shift": vb,
+                                    "message": (
+                                        f"{r['name']} (12x36) tem apenas {round(rest_bound / 60, 1)}h de descanso desde o "
+                                        f"último plantão anterior até {rebuilt_days[d_bound]['date_br']} ('{vb}') "
+                                        "— mínimo legal: 36h ininterruptas (Art. 59-A CLT)."
+                                    ),
+                                })
+
             # 12x36: nunca 2 dias seguidos + descanso >= 36h ininterruptas
             for d_idx in range(num_days - 1):
                 v1 = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
@@ -1668,7 +1881,7 @@ def audit_schedule_consistency(
                         })
 
             # Domingos na 12x36: Mulheres 1x1 rígido (Art. 386 CLT); Homens aviso se quebrar paridade
-            sun_streak = 0
+            sun_streak = max(0, int(emp_co.get("prev_sundays_streak") or 0)) if (emp_co and r["gender"] == "F") else 0
             for d_idx in sundays:
                 val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
                 if val not in non_work_set:
@@ -1700,9 +1913,9 @@ def audit_schedule_consistency(
                     sun_streak = 0
 
         elif r["active"]:
-            # 5x2: Sunday streak check
+            # 5x2: Sunday streak check (inclui carryover_snapshot quando presente)
             max_sun_streak = 1 if r["gender"] == "F" else 2
-            sun_streak = 0
+            sun_streak = max(0, int(emp_co.get("prev_sundays_streak") or 0)) if emp_co else 0
             for d_idx in sundays:
                 val = rebuilt_days[d_idx]["assignments"].get(eid, "FOLGA")
                 if val not in non_work_set:
@@ -1721,6 +1934,79 @@ def audit_schedule_consistency(
                         })
                 else:
                     sun_streak = 0
+
+            # 5x2: Fronteira inicial de interjornada 11h, janela 24h e Súmula 110 (35h/59h) com carryover_snapshot
+            if emp_co is not None and emp_co.get("prev_last_shift_end_offset_min") is not None and num_days > 0:
+                co_emp_5 = EmployeeConfig(
+                    id=eid,
+                    name=r["name"],
+                    gender=r["gender"],
+                    fixed_shift=r["fixed_shift"] if r["fixed_shift"] != "Variável" else None,
+                    prev_consecutive_days=max(0, int(emp_co.get("prev_consecutive_days") or 0)),
+                    work_regime="5x2",
+                    prev_last_shift_end_offset_min=int(emp_co["prev_last_shift_end_offset_min"]),
+                )
+                days_ago_5, prev_end_5, prev_s_idx_5 = resolve_5x2_prev_boundary(co_emp_5, shift_list_all, shift_idx_all)
+                if days_ago_5 is not None and prev_end_5 is not None:
+                    first_d = next(
+                        (d_b for d_b in range(min(3, num_days)) if rebuilt_days[d_b]["assignments"].get(eid, "FOLGA") in shift_defs),
+                        None,
+                    )
+                    if first_d is not None:
+                        off_between = (days_ago_5 - 1) + first_d
+                        v_first = rebuilt_days[first_d]["assignments"].get(eid, "FOLGA")
+                        s2 = shift_defs[v_first]
+                        rest_bound = (1440 * first_d + s2.start_min) - prev_end_5
+                        if off_between == 0:
+                            if rest_bound < 660:
+                                issues.append({
+                                    "severity": "error",
+                                    "code": "INTERJORNADA_11H",
+                                    "date": rebuilt_days[first_d]["date"],
+                                    "date_br": rebuilt_days[first_d]["date_br"],
+                                    "employee_id": eid,
+                                    "employee_name": r["name"],
+                                    "shift": v_first,
+                                    "message": f"{r['name']} tem apenas {round(rest_bound / 60, 1)}h de descanso desde o último turno anterior até '{v_first}' ({rebuilt_days[first_d]['date_br']}) — mínimo 11h (Art. 66 CLT).",
+                                })
+                            elif prev_s_idx_5 is not None:
+                                s1 = shift_list_all[prev_s_idx_5]
+                                if s1.name != s2.name and s1.name in shift_metrics_map and v_first in shift_metrics_map:
+                                    m2 = shift_metrics_map[v_first]
+                                    overlap_u = overlap_units_in_24h(s1.start_min, s2.start_min, s2.end_min, m2["b_start"], m2["b_end"])
+                                    if overlap_u > 0 and shift_metrics_map[s1.name]["units"] + overlap_u > max_daily_units:
+                                        issues.append({
+                                            "severity": "warning",
+                                            "code": "WINDOW_24H",
+                                            "date": rebuilt_days[first_d]["date"],
+                                            "date_br": rebuilt_days[first_d]["date_br"],
+                                            "employee_id": eid,
+                                            "employee_name": r["name"],
+                                            "shift": v_first,
+                                            "message": f"{r['name']} troca de '{s1.name}' (escala anterior) para '{v_first}' em {rebuilt_days[first_d]['date_br']} excedendo o limite diário em janela móvel de 24h (risco de hora extra).",
+                                        })
+                        elif off_between == 1 and rest_bound < 2100:
+                            issues.append({
+                                "severity": "error",
+                                "code": "SUMULA_110",
+                                "date": rebuilt_days[first_d]["date"],
+                                "date_br": rebuilt_days[first_d]["date_br"],
+                                "employee_id": eid,
+                                "employee_name": r["name"],
+                                "shift": v_first,
+                                "message": f"{r['name']} tem apenas {round(rest_bound / 60, 1)}h de descanso no DSR desde o último turno anterior até {rebuilt_days[first_d]['date_br']} ('{v_first}') — mínimo 35h (Súmula 110 TST).",
+                            })
+                        elif off_between == 2 and rest_bound < 3540:
+                            issues.append({
+                                "severity": "error",
+                                "code": "SUMULA_110",
+                                "date": rebuilt_days[first_d]["date"],
+                                "date_br": rebuilt_days[first_d]["date_br"],
+                                "employee_id": eid,
+                                "employee_name": r["name"],
+                                "shift": v_first,
+                                "message": f"{r['name']} tem apenas {round(rest_bound / 60, 1)}h de descanso após 2 folgas desde o último turno anterior até {rebuilt_days[first_d]['date_br']} ('{v_first}') — mínimo 59h (Súmula 110 TST).",
+                            })
 
             # Interjornada 11h + 24h rolling window on consecutive worked days
             for d_idx in range(num_days - 1):
@@ -1804,9 +2090,14 @@ def audit_schedule_consistency(
             if r["active"]:
                 w_start_br = rebuilt_days[week_days[0]]["date_br"]
                 w_end_br = rebuilt_days[week_days[-1]]["date_br"]
-                if len(week_days) == 7:
+                is_first_partial = week_days[0] == 0 and len(week_days) < 7
+                prev_w_days = max(0, int(emp_co.get("prev_iso_week_days_worked") or 0)) if (emp_co and is_first_partial) else 0
+                prev_w_units = max(0, int(emp_co.get("prev_iso_week_units_worked") or 0)) if (emp_co and is_first_partial) else 0
+                eff_w_worked = w_worked + prev_w_days
+                eff_w_hours = round((w_units + prev_w_units) / (60 * 7), 2) if prev_w_units > 0 else w_hours
+                if len(week_days) == 7 or (is_first_partial and prev_w_days > 0):
                     max_allowed_days = max(0, 5 - w_abated)
-                    if w_abated > 0 and w_worked > 0 and (w_worked + w_abated) >= 7:
+                    if len(week_days) == 7 and w_abated > 0 and w_worked > 0 and (w_worked + w_abated) >= 7:
                         issues.append({
                             "severity": "error",
                             "code": "NO_WEEKLY_DSR",
@@ -1817,7 +2108,8 @@ def audit_schedule_consistency(
                             "shift": None,
                             "message": f"{r['name']} fica sem nenhum dia de folga/DSR na semana de {w_start_br} a {w_end_br} ({w_worked} trabalhado(s) + {w_abated} férias/atestado — Art. 67 CLT / Lei 605/49).",
                         })
-                    elif w_worked > max_allowed_days:
+                    elif eff_w_worked > max_allowed_days:
+                        prev_note = f" (+ {prev_w_days} dia(s) da escala anterior na mesma semana)" if prev_w_days > 0 else ""
                         if w_abated > 0:
                             issues.append({
                                 "severity": "error" if w_ferias > 0 else "warning",
@@ -1827,7 +2119,7 @@ def audit_schedule_consistency(
                                 "employee_id": eid,
                                 "employee_name": r["name"],
                                 "shift": None,
-                                "message": f"{r['name']} trabalha {w_worked} dia(s) com {w_abated} dia(s) de férias/atestado na semana de {w_start_br} a {w_end_br} — acima do limite abatido ({max_allowed_days} dia(s) no regime 5x2).",
+                                "message": f"{r['name']} trabalha {eff_w_worked} dia(s){prev_note} com {w_abated} dia(s) de férias/atestado na semana de {w_start_br} a {w_end_br} — acima do limite abatido ({max_allowed_days} dia(s) no regime 5x2).",
                             })
                         else:
                             issues.append({
@@ -1838,11 +2130,12 @@ def audit_schedule_consistency(
                                 "employee_id": eid,
                                 "employee_name": r["name"],
                                 "shift": None,
-                                "message": f"{r['name']} trabalha {w_worked} dias na semana de {w_start_br} a {w_end_br} — excede a escala 5x2 (máx. 5 dias).",
+                                "message": f"{r['name']} trabalha {eff_w_worked} dias{prev_note} na semana de {w_start_br} a {w_end_br} — excede a escala 5x2 (máx. 5 dias).",
                             })
-                eff_weekly_cap = round(weekly_cap * max(0, 5 - w_abated) / 5.0, 2) if (len(week_days) == 7 and w_abated > 0) else weekly_cap
-                if w_hours > eff_weekly_cap + 0.05:
+                eff_weekly_cap = round(weekly_cap * max(0, 5 - w_abated) / 5.0, 2) if ((len(week_days) == 7 or is_first_partial) and w_abated > 0) else weekly_cap
+                if eff_w_hours > eff_weekly_cap + 0.05:
                     cap_note = f"{eff_weekly_cap}h/sem abatido por férias/atestado" if w_abated > 0 else f"{weekly_cap}h/sem"
+                    prev_h_note = " (somando horas anteriores na mesma semana)" if prev_w_units > 0 else ""
                     issues.append({
                         "severity": "error" if (w_abated == 0 or w_ferias > 0 or (w_worked + w_abated) >= 7) else "warning",
                         "code": "WEEKLY_HOURS_CAP",
@@ -1851,7 +2144,7 @@ def audit_schedule_consistency(
                         "employee_id": eid,
                         "employee_name": r["name"],
                         "shift": None,
-                        "message": f"{r['name']} soma {w_hours}h na semana de {w_start_br} a {w_end_br} — acima do teto EC 141 ({cap_note}).",
+                        "message": f"{r['name']} soma {eff_w_hours}h{prev_h_note} na semana de {w_start_br} a {w_end_br} — acima do teto EC 141 ({cap_note}).",
                     })
 
         if is_12x36 and not pay_hol_100_12x36:

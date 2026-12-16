@@ -63,8 +63,11 @@ from solver import (
     WEEKDAY_LABELS_PT,
     EmployeeConfig,
     ShiftConfig,
+    apply_carryover_snapshot_to_employees,
     audit_schedule_consistency,
+    build_carryover_snapshot,
     compute_schedule_legal_hash,
+    compute_shift_metrics,
     generate_schedule,
     normalize_weekday_staff_map,
     verify_schedule_legal_hash,
@@ -818,27 +821,39 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
             (station_id,),
         ).fetchall()
         scheds = conn.execute(
-            "SELECT id, start_date, num_days, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 15",
+            "SELECT id, start_date, num_days, status, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 15",
             (station_id,),
         ).fetchall()
 
     prev_day_iso = (target_start_date - timedelta(days=1)).isoformat()
     target_iso = target_start_date.isoformat()
 
+    # Prioriza a escala publicada mais recente que encerra em target_start_date - 1; fallback para draft mais recente
     chosen_sched = None
     days_before: list[dict] = []
+    draft_fallback = None
     for sc in scheds:
         res = json.loads(sc["result_json"])
         db_days = [d for d in res.get("days", []) if d["date"] < target_iso]
         if db_days and db_days[-1]["date"] == prev_day_iso:
-            chosen_sched = (sc, res)
-            days_before = db_days
-            break
+            sc_status = (sc["status"] or "draft").strip().lower()
+            if sc_status == "published":
+                chosen_sched = (sc, res)
+                days_before = db_days
+                break
+            if draft_fallback is None:
+                draft_fallback = (sc, res, db_days)
+
+    if not chosen_sched and draft_fallback is not None:
+        chosen_sched = (draft_fallback[0], draft_fallback[1])
+        days_before = draft_fallback[2]
 
     if not chosen_sched:
         return {"found": False, "carryover": {}}
 
-    _, res = chosen_sched
+    chosen_row, res = chosen_sched
+    source_status = (chosen_row["status"] or "draft").strip().lower()
+    apply_reduced_prorog = bool(res.get("apply_reduced_hour_on_prorogation", True))
     shift_defs: dict[str, ShiftConfig] = {}
     for sr in cur_shifts_rows:
         try:
@@ -864,11 +879,40 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
         except Exception:
             pass
 
+    shift_units_map: dict[str, int] = {}
+    for s_name, sc_obj in shift_defs.items():
+        try:
+            shift_units_map[s_name] = int(
+                compute_shift_metrics(
+                    sc_obj.start_min,
+                    sc_obj.end_min,
+                    sc_obj.break_minutes,
+                    regime=sc_obj.regime,
+                    intrajornada_mode=sc_obj.intrajornada_mode,
+                    apply_reduced_hour_on_prorogation=apply_reduced_prorog,
+                )["units"]
+            )
+        except Exception:
+            pass
+
     summary_list = res.get("employee_summary", [])
     cpf_to_old_id = {s["cpf"]: s["id"] for s in summary_list if s.get("cpf")}
     reg_to_old_id = {s["registration_code"]: s["id"] for s in summary_list if s.get("registration_code")}
     name_to_old_id = {s["name"]: s["id"] for s in summary_list}
     sundays_before = [d for d in days_before if d.get("is_sunday")]
+
+    target_iso_cal = target_start_date.isocalendar()
+    target_iso_week_key = (target_iso_cal.year, target_iso_cal.week)
+    same_iso_week_days = (
+        [
+            d for d in days_before
+            if date.fromisoformat(d["date"]).isocalendar()[:2] == target_iso_week_key
+        ]
+        if target_start_date.weekday() != 0
+        else []
+    )
+    days_by_iso = {d["date"]: d for d in days_before}
+    prev_6_isos = [(target_start_date - timedelta(days=offset)).isoformat() for offset in range(6, 0, -1)]
 
     carryover = {}
     for emp in emps:
@@ -905,15 +949,17 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
                     if s2_val not in NON_WORK_LABELS:
                         streak = 2
 
-        # Carryover preciso para 12x36 (inspeciona os últimos 3 dias para capturar plantão noturno terminando às 07h)
+        # Carryover preciso (inspeciona os últimos 3 dias para capturar interjornada 11h, Súmula 110 e plantão noturno 12x36)
         prev_worked_last_day = False
         prev_last_shift_name = ""
         prev_last_shift_end_offset_min: Optional[int] = None
+        prev_last_work_days_ago = 0
         tail_days = days_before[-3:]
         for rev_idx, d in enumerate(reversed(tail_days)):
             val = d.get("assignments", {}).get(lookup_id, "FOLGA")
             if val not in NON_WORK_LABELS:
                 days_ago = rev_idx + 1  # 1 = prev_day_iso (day -1), 2 = day -2, 3 = day -3
+                prev_last_work_days_ago = days_ago
                 prev_worked_last_day = (days_ago == 1)
                 prev_last_shift_name = val
                 sh_obj = shift_defs.get(val)
@@ -921,17 +967,35 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
                     prev_last_shift_end_offset_min = -1440 * days_ago + sh_obj.end_min
                 break
 
+        prev_iso_week_days_worked = 0
+        prev_iso_week_units_worked = 0
+        for wd in same_iso_week_days:
+            w_val = wd.get("assignments", {}).get(lookup_id, "FOLGA")
+            if w_val not in NON_WORK_LABELS:
+                prev_iso_week_days_worked += 1
+                prev_iso_week_units_worked += shift_units_map.get(w_val, 0)
+
+        prev_6_days_worked = [
+            (days_by_iso.get(iso, {}).get("assignments", {}).get(lookup_id, "FOLGA") not in NON_WORK_LABELS)
+            for iso in prev_6_isos
+        ]
+
         carryover[emp_id] = {
             "prev_consecutive_days": consec,
             "prev_sundays_streak": streak,
             "prev_worked_last_day": prev_worked_last_day,
             "prev_last_shift_name": prev_last_shift_name,
             "prev_last_shift_end_offset_min": prev_last_shift_end_offset_min,
+            "prev_last_work_days_ago": prev_last_work_days_ago,
+            "prev_iso_week_days_worked": prev_iso_week_days_worked,
+            "prev_iso_week_units_worked": prev_iso_week_units_worked,
+            "prev_6_days_worked": prev_6_days_worked,
         }
 
     return {
         "found": True,
-        "source_schedule_id": chosen_sched[0]["id"],
+        "source_schedule_id": chosen_row["id"],
+        "source_status": source_status,
         "source_end_date": prev_day_iso,
         "carryover": carryover,
     }
@@ -1148,6 +1212,8 @@ class EmployeePayload(BaseModel):
     prev_sundays_streak: int = Field(0, ge=0, le=2)
     prev_consecutive_days: int = Field(0, ge=0, le=6)
     prev_last_shift_end_offset_min: Optional[int] = Field(None, ge=-4320, le=1440)
+    prev_iso_week_days_worked: int = Field(0, ge=0, le=6)
+    prev_iso_week_units_worked: int = Field(0, ge=0, le=50000)
     absences: list[AbsencePayload] = []
     registration_code: str = Field("", max_length=40)
     cpf: str = Field("", max_length=20)
@@ -1215,6 +1281,10 @@ class GenerateRequest(BaseModel):
     pay_holidays_100_in_12x36_cct: bool = False
     apply_reduced_hour_on_prorogation: bool = True
     save_to_history: bool = True
+    carryover_source: Optional[str] = Field(None, pattern="^(internal_schedule|external_manual|none)$")
+    carryover_source_schedule_id: Optional[int] = None
+    carryover_source_status: Optional[str] = None
+    carryover_source_end_date: Optional[str] = None
 
 
 def _build_app_url(request: Request) -> str:
@@ -2652,6 +2722,8 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
                 prev_sundays_streak=e.prev_sundays_streak,
                 prev_consecutive_days=e.prev_consecutive_days,
                 prev_last_shift_end_offset_min=e.prev_last_shift_end_offset_min,
+                prev_iso_week_days_worked=e.prev_iso_week_days_worked,
+                prev_iso_week_units_worked=e.prev_iso_week_units_worked,
                 absences=[
                     {"start": a.start.isoformat(), "end": a.end.isoformat(), "type": a.type, "note": a.note}
                     for a in e.absences
@@ -2683,6 +2755,25 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    has_any_carryover = any(
+        (
+            e.prev_sundays_streak > 0
+            or e.prev_consecutive_days > 0
+            or e.prev_last_shift_end_offset_min is not None
+            or e.prev_iso_week_days_worked > 0
+            or e.prev_iso_week_units_worked > 0
+        )
+        for e in employees
+    )
+    resolved_co_source = req.carryover_source or ("external_manual" if has_any_carryover else "none")
+    result["carryover_snapshot"] = build_carryover_snapshot(
+        employees,
+        source=resolved_co_source,
+        source_schedule_id=req.carryover_source_schedule_id,
+        source_status=req.carryover_source_status,
+        source_end_date=req.carryover_source_end_date,
+    )
 
     saved_row = None
     if req.save_to_history:
@@ -3251,10 +3342,11 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
     published = (row["status"] or "draft") == "published"
     schedule_data = json.loads(row["result_json"])
+    repair_emps = apply_carryover_snapshot_to_employees(domain_emps, schedule_data)
     base_days = _days_from_result_json(row["result_json"])
     draft = _merge_draft_days(base_days, payload.days)
     cutoff = _resolve_cutoff(row, payload.cutoff_date, published)
-    _assert_past_locked(base_days, draft, cutoff, domain_emps)
+    _assert_past_locked(base_days, draft, cutoff, repair_emps)
 
     cut_iso = cutoff.isoformat()
     schedule_data["effective_from"] = cut_iso
@@ -3277,7 +3369,7 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
     for mode in modes:
         try:
             plan = plan_schedule_repair(
-                draft, domain_shifts, domain_emps, cutoff, mode=mode, pinned=pinned, baseline_days=base_days,
+                draft, domain_shifts, repair_emps, cutoff, mode=mode, pinned=pinned, baseline_days=base_days,
                 closed_dates=closed_dates_in_sched,
                 allow_8h_revezamento_cct=bool(schedule_data.get("allow_8h_revezamento_cct")),
                 max_12x36_shift_minutes=int(schedule_data.get("max_12x36_shift_minutes") or DEFAULT_MAX_12X36_SHIFT_MIN),
@@ -3288,7 +3380,7 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
         if not plan["feasible"]:
             attempts.append({"mode": mode, "label": REPAIR_MODE_LABELS[mode], "feasible": False, "timed_out": plan["timed_out"]})
             continue
-        audited = audit_schedule_consistency(schedule_data, domain_shifts, domain_emps, override_days=plan["days"])
+        audited = audit_schedule_consistency(schedule_data, domain_shifts, repair_emps, override_days=plan["days"])
         attempts.append({
             "mode": mode,
             "label": REPAIR_MODE_LABELS[mode],

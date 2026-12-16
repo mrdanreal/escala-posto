@@ -30,6 +30,7 @@ from solver import (
     compute_shift_metrics,
     legal_weekly_hours_for_date,
     overlap_units_in_24h,
+    resolve_5x2_prev_boundary,
     resolve_12x36_prev_end_offset,
 )
 
@@ -321,8 +322,20 @@ def plan_schedule_repair(
                     eff_cap,
                 )
             else:
-                add_le(wd_terms(e, week_days), max_work)
-                add_ge(wd_terms(e, week_days), max(0, min(max_work, len(week_days) - 2 - u_unavail)), soft=True)
+                is_first_partial = week_days[0] == 0
+                prev_w_days = max(0, int(emp.prev_iso_week_days_worked or 0)) if is_first_partial else 0
+                prev_w_units = max(0, int(emp.prev_iso_week_units_worked or 0)) if is_first_partial else 0
+                max_work_partial = min(avail, max(0, 5 - u_af - prev_w_days))
+                add_le(wd_terms(e, week_days), max_work_partial)
+                add_ge(wd_terms(e, week_days), max(0, min(max_work_partial, len(week_days) - 2 - u_unavail)), soft=True)
+                if is_first_partial and (prev_w_days > 0 or prev_w_units > 0):
+                    cap_units = int(legal_weekly_hours_for_date(dates[week_days[-1]]) * 60 * 7)
+                    eff_cap = int(cap_units * max(0, 5 - u_af) // 5) if u_af > 0 else cap_units
+                    remaining_units = max(0, eff_cap - prev_w_units)
+                    add_le(
+                        [(metrics[s]["units"], work[e, d, s]) for d in week_days for s in range(S)],
+                        remaining_units,
+                    )
 
     # 3. Máximo 6 dias seguidos (OJ 410 — exclusivo 5x2) + penalidade soft para blocos de 6 dias seguidos
     run6_vars: list[cp_model.IntVar] = []
@@ -399,6 +412,39 @@ def plan_schedule_repair(
                             [(1, work[e, d, s1])] + wd_terms(e, [d + 1, d + 2], -1) + [(1, work[e, d + 3, s2])],
                             1,
                         )
+
+    # 5a-bound. Fronteira inicial 5x2 (11h / 24h / Súmula 110) com carryover
+    if cut_idx <= 2:
+        for e, emp in enumerate(employees):
+            if emp.work_regime != "5x2":
+                continue
+            days_ago, prev_end, prev_s_idx = resolve_5x2_prev_boundary(emp, shifts, shift_idx)
+            if prev_end is None or days_ago is None:
+                continue
+            for s2, sh2 in enumerate(shifts):
+                if sh2.regime != "5x2":
+                    continue
+                if days_ago == 1:
+                    if cut_idx <= 0 and num_days > 0:
+                        if (sh2.start_min - prev_end) < 660:
+                            add_le([(1, work[e, 0, s2])], 0)
+                        elif prevent_24h_window_overtime and prev_s_idx is not None:
+                            sh1 = shifts[prev_s_idx]
+                            ov = overlap_units_in_24h(sh1.start_min, sh2.start_min, sh2.end_min, metrics[s2]["b_start"], metrics[s2]["b_end"])
+                            if metrics[prev_s_idx]["units"] + ov > max_daily_units:
+                                add_le([(1, work[e, 0, s2])], 0)
+                    if cut_idx <= 1 and num_days >= 2 and (1440 + sh2.start_min) - prev_end < 2100:
+                        add_le([(1, work[e, 1, s2])] + wd_terms(e, [0], -1), 0)
+                    if cut_idx <= 2 and num_days >= 3 and (2880 + sh2.start_min) - prev_end < 3540:
+                        add_le([(1, work[e, 2, s2])] + wd_terms(e, [0, 1], -1), 0)
+                elif days_ago == 2:
+                    if cut_idx <= 0 and num_days > 0 and (sh2.start_min - prev_end) < 2100:
+                        add_le([(1, work[e, 0, s2])], 0)
+                    if cut_idx <= 1 and num_days >= 2 and (1440 + sh2.start_min) - prev_end < 3540:
+                        add_le([(1, work[e, 1, s2])] + wd_terms(e, [0], -1), 0)
+                else:
+                    if cut_idx <= 0 and num_days > 0 and (sh2.start_min - prev_end) < 3540:
+                        add_le([(1, work[e, 0, s2])], 0)
 
     # 5b. Regime 12x36: nunca 2 dias seguidos + 36h ininterruptas + virada de mês (Art. 59-A CLT)
     first_12x36_pair = max(0, cut_idx - 2)
