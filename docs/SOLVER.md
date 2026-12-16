@@ -35,14 +35,14 @@ Aplicada **por frentista em turno variável** (`ignore_fixed_shift=True` ou `fix
 - **Restrições rígidas:**
   1. **Cobertura mínima (por turno e dia da semana):** `sum_e work[e, d, s] >= s.min_staff_for_weekday(dates[d].weekday())` para todo `(d, s)`. Suporta tanto `min_staff` uniforme quanto overrides individualizados `min_staff_by_weekday` (`seg`..`dom`).
   2. **Ausências (`absences_json`):** bloqueiam `worked_day[e, d] == 0`. `FÉRIAS` e `ATESTADO` abatem proporcionalmente o teto semanal de dias (`max_work = min(avail, max(0, 5 - u_af))`) e de horas (`eff_cap = cap_units * max(0, 5 - u_af) // 5`), preservando o DSR. `FOLGA SOLIC.` consome folga semanal normalmente.
-  3. **Regime 5x2 + Teto Semanal EC 141:** por semana ISO (`isocalendar`), respeita `max_work`, piso semanal e teto de horas computadas. Com `compensate_holidays_in_scale=True`, trabalho em feriado reduz proporcionalmente os dias devidos na semana.
+  3. **Regime 5x2 + Teto Semanal EC 141 (incluindo semana ISO parcial na fronteira):** por semana ISO (`isocalendar`), respeita `max_work`, piso semanal e teto de horas computadas. Quando `start_date` cai no meio de uma semana ISO (`week_days[0] == 0` e `< 7` dias), desconta `prev_iso_week_days_worked` e `prev_iso_week_units_worked` do teto da 1ª semana parcial (PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)). Com `compensate_holidays_in_scale=True`, trabalho em feriado reduz proporcionalmente os dias devidos na semana.
   4. **Máximo 6 dias consecutivos (OJ 410):** qualquer janela de 7 dias soma `≤ 6`, considerando `prev_consecutive_days` (0–6) na borda inicial.
   5. **Rodízio de domingos:** `F` (`1x1`: janela de 2 domingos `≤ 1`) e `M` (`2x1`: janela de 3 domingos `≤ 2`), respeitando `prev_sundays_streak` (0–2).
-  6. **Interjornada, Súmula 110 e Janela 24h:**
-     - `11h` (`660 min`) entre dias consecutivos (`d` → `d+1`).
-     - `35h` (`2100 min`) com 1 dia de folga (`d` → `d+2`).
-     - `59h` (`3540 min`) com 2 dias de folga (`d` → `d+3`).
-     - Janela móvel de 24h quando `prevent_24h_window_overtime=True`.
+  6. **Interjornada, Súmula 110 e Janela 24h (incluindo fronteira inicial via `resolve_5x2_prev_boundary`):**
+     - `11h` (`660 min`) entre dias consecutivos (`d` → `d+1` e fronteira `day -1` → `day 0`).
+     - `35h` (`2100 min`) com 1 dia de folga (`d` → `d+2` e fronteira `day -1`/`-2` → `day 0`/`1`).
+     - `59h` (`3540 min`) com 2 dias de folga (`d` → `d+3` e fronteira `day -1`/`-2`/`-3` → `day 0`/`1`/`2`).
+     - Janela móvel de 24h quando `prevent_24h_window_overtime=True` (também validada na transição do último turno anterior para `day 0`, PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)).
 - **Função Objetivo (minimização de penalidades):**
   - **Equidade de domingos por gênero (`peso 20`):** minimiza `max_sundays - min_sundays` dentro de `M` e dentro de `F` (por regime).
   - **Equidade de plantões na 12x36 (`peso 15`):** minimiza `max_worked - min_worked` entre frentistas 12x36 do mesmo grupo sem ausências.
@@ -68,7 +68,7 @@ O sistema suporta postos **100% 5x2**, **100% 12x36** ou **mistos (5x2 + 12x36)*
 - **Descanso ininterrupto de 36h (`REST_12X36_MIN = 2160`):**
   - Nunca trabalha 2 dias consecutivos (`worked_day[e, d] + worked_day[e, d+1] <= 1`).
   - Transições `d -> d+2` respeitam `(2880 + s2.start_min) - s1.end_min >= 2160` (bloqueando saltos noturno→diurno com apenas 24h de descanso).
-  - Virada de mês usa `prev_last_shift_end_offset_min` relativo a `start_date 00:00` (ex.: noturno `19:00–07:00` no último dia do mês anterior produz offset `+420 min`).
+  - Virada de mês usa `prev_last_shift_end_offset_min` relativo a `start_date 00:00` (ex.: noturno `19:00–07:00` no último dia do mês anterior produz offset `+420 min`, e no anteontem produz `-1020 min`, bloqueando turno diurno `07:00–19:00` no dia 0 por `< 36h` tanto no solver quanto na auditoria via `carryover_snapshot`, PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)).
 - **Domingos na 12x36:** mulheres (`F`) têm restrição rígida `1x1` (Art. 386 CLT); homens seguem a alternância natural da 12x36.
 - **Intrajornada (`intrajornada_mode`):** suporta `granted` (concedido) e `indemnified` (indenizado +50%, Art. 59-A / Art. 71 §4º CLT, apurado em `indemnified_break_hours`).
 - **Prorrogação noturna pós-05h (Súmula 60 II TST / Art. 73 §5º CLT):** turnos noturnos que atravessam `05:00` (ex.: `19:00–07:00`) apuram separadamente `night_hours` (`22h–05h`), `night_prorogation_hours` (`05h–07h`) e `night_ficta_extra_hours` (configurável via `apply_reduced_hour_on_prorogation=True`).
@@ -96,6 +96,11 @@ A auditoria valida escalas geradas ou editadas manualmente, gerando `consistency
 
 Issues adicionais fora do laudo legal: `FIXED_SHIFT_VIOLATION` e `EMPLOYEE_OFFBOARDED` (frentista presente na escala mas removido do cadastro atual).
 
+### 4.1 Continuidade de Fronteira e `carryover_snapshot` (PR [#36](https://github.com/mrdanreal/escala-posto/pull/36))
+Ao gerar uma escala (`POST /api/stations/{id}/generate`), `build_carryover_snapshot()` grava em `schedules.result_json["carryover_snapshot"]` um snapshot imutável com `source` (`"internal_schedule"` | `"external_manual"` | `"none"`), metadados da escala de origem e `by_employee` (`prev_sundays_streak`, `prev_consecutive_days`, `prev_last_shift_end_offset_min`, `prev_iso_week_days_worked`, `prev_iso_week_units_worked`).
+- **Auditoria consciente da fronteira:** quando `carryover_snapshot` está presente, `audit_schedule_consistency()` (e, por extensão, `coverage_candidates()`) valida a continuidade nos primeiros dias: dias seguidos (OJ 410), domingos seguidos (`5x2` e mulheres `12x36`), interjornada `11h` / janela `24h` / Súmula 110 (`35h`/`59h`) na `5x2`, `CONSECUTIVE_12X36` / `REST_36H_VIOLATION` na `12x36` e semana ISO parcial (`WEEKLY_5X2` / `WEEKLY_HOURS_CAP`).
+- **Retrocompatibilidade:** escalas antigas sem `carryover_snapshot` mantêm a auditoria original e preservam 100% os hashes `escala-legal-hash-v1` / `escala-legal-hash-v2`.
+
 ---
 
 ## 4. Reparo Mid-Month e Cobertura (`repair.py`)
@@ -111,6 +116,7 @@ Quando a API recebe `mode: "auto"`, testa sequencialmente a `REPAIR_LADDER` até
 
 ### 4.2 Detalhes Críticos de Implementação do Reparo
 - **Passado imutável + exceção de fato documentado:** dias `< cutoff` viram constantes no modelo, exceto ausências registradas em `employees.absences_json` (ex.: atestado retroativo), que prevalecem até no passado.
+- **Isolamento de carryover no reparo (`carryover_snapshot`, PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)):** antes de rodar `plan_schedule_repair()`, o endpoint aplica `apply_carryover_snapshot_to_employees()` a partir de `schedule_data["carryover_snapshot"]`, garantindo que o reparo de uma escala anterior não seja contaminado por atualizações posteriores em `employees.prev_*` no banco. Quando `cut_idx <= 2`, o reparo aplica as mesmas travas de fronteira inicial 5x2 (`resolve_5x2_prev_boundary`: 11h, janela 24h e Súmula 110 35h/59h) e o abatimento da semana ISO parcial (`prev_iso_week_days_worked`/`prev_iso_week_units_worked`).
 - **Tolerância a violações passadas (`add_le` / `add_ge`):** se o passado já violou uma restrição, o futuro absorve apenas o limite restante em vez de tornar o modelo inviável; o piso semanal de dias trabalhados vira variável soft (`underwork_vars`, `peso 250`) para não travar a busca.
 - **Parâmetros CP-SAT:** `max_time_in_seconds = 10.0`, `num_search_workers = 8`.
 - **Assistente pontual (`coverage_candidates`):** simula trocar cada frentista ativo para `(target_iso, target_shift)`, roda `audit_schedule_consistency` e compara o conjunto de issues antes × depois, ordenando quem entra sem gerar novos erros (`folga_para_turno` antes de `troca_de_turno`, menor `days_worked`).
