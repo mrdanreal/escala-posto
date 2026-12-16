@@ -55,6 +55,7 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
   - `ASAAS_ENV`: `sandbox` (padrão) ou `production`.
   - `ASAAS_WEBHOOK_TOKEN`: segredo configurado no webhook do Asaas e enviado no header `asaas-access-token` para `POST /api/billing/asaas/webhook` (retorna `403` se ausente no servidor e `401` se divergente).
   - `ASAAS_EMIT_NFSE`: `false` por padrão (não aciona emissão automática de NFS-e).
+  - Desde o PR [#30](https://github.com/mrdanreal/escala-posto/pull/30), a UI e as mensagens de erro da API ao cliente não citam o provedor ("provedor de pagamento", "Assinatura Ativa"); para diagnóstico, procure `Asaas API error` nos logs do Railway. Após o pagamento, `GET /api/billing/status` traz `payment_pending` e a SPA revalida o status a cada 5s (e ao voltar o foco para a aba) até liberar sozinha, sem F5; se não liberar, conferir a chegada do webhook (§5.8).
 
 ---
 

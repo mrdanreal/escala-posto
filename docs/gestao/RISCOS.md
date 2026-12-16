@@ -3,7 +3,7 @@
 Escala de **Probabilidade (P)** e **Impacto (I)** de 1 (muito baixo) a 5 (muito alto). **Exposição = P × I**: 1–6 baixa · 8–12 média · 15–25 **alta**.
 Revisão quinzenal (ver [Governança](GOVERNANCA.md) §4). Ao fechar um risco, mantenha a linha com status "Encerrado" e a data.
 
-**Última revisão:** 16/12/2026 (após merge dos PRs [#27](https://github.com/mrdanreal/escala-posto/pull/27)–[#29](https://github.com/mrdanreal/escala-posto/pull/29) — postos novos zerados com checklist *Configuração Inicial do Posto* real, *Posto fechado* em feriados/datas com cobertura zerada e hash retrocompatível ([ADR-0011](../adr/0011-posto-fechado-em-datas-especificas.md)) e remoção de CTAs redundantes; novo risco **R-18**; 102/102 testes verdes).
+**Última revisão:** 16/12/2026 (após merge dos PRs [#27](https://github.com/mrdanreal/escala-posto/pull/27)–[#30](https://github.com/mrdanreal/escala-posto/pull/30) — postos novos zerados com checklist *Configuração Inicial do Posto* real, *Posto fechado* em feriados/datas com cobertura zerada e hash retrocompatível ([ADR-0011](../adr/0011-posto-fechado-em-datas-especificas.md)) remoção de CTAs redundantes e assinatura sem menção visível ao provedor com status atualizado sem F5; novo risco **R-18**; 104/104 testes verdes).
 
 ---
 

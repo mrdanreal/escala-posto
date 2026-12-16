@@ -24,7 +24,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
 | **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
 | **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 6h (alinhado ao RTO) | Revisões pós-incidente |
-| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **102 testes** cobrindo solver/soft constraints, posto fechado (`CLOSED_DAY_WORK`), reparo, onboarding de posto zerado, CTAs da SPA, Landing/roteamento `/app` e cobrança Asaas/Beta) | 100% | `tests/test_solver.py` + suíte `tests/` |
+| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **104 testes** cobrindo solver/soft constraints, posto fechado (`CLOSED_DAY_WORK`), reparo, onboarding de posto zerado, CTAs da SPA, Landing/roteamento `/app`, cobrança Asaas/Beta e `payment_pending`) | 100% | `tests/test_solver.py` + suíte `tests/` |
 
 ## 3. Operação
 
