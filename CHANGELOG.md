@@ -46,6 +46,11 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 - ADRs [0008](docs/adr/0008-backup-criptografado-postgres-cloudflare-r2.md) (backup criptografado PostgreSQL → Cloudflare R2) e [0009](docs/adr/0009-escala-12x36-hibrida-e-hash-dual.md) (Escala 12x36 híbrida Art. 59-A CLT e hash dual `v1`/`v2`) ([#16](https://github.com/mrdanreal/escala-posto/pull/16)).
 
 ### Corrigido
+- **Remoção de botões/CTAs redundantes nas telas da SPA (`/app`)** (`static/index.html`, `static/app.js`, `tests/test_ui_ctas.py`):
+  - **Escala & Mural (`#view-schedule`)**: removido o botão duplicado `+ Próximo Período` (`#btnNextFromSchedule`) da barra de controles (mantendo o CTA único no cabeçalho `#topbarActions` e o empty state `#scheduleEmptyCta`); removido o botão duplicado `Exportar JSON (RH / Folha)` na seção de laudo da sub-aba *Auditoria Legal / Folha* (mantendo `JSON (RH / API)` na barra de exportação e `Imprimir Laudo & Auditoria` no laudo); evitada duplicação de `Resolver Automaticamente` no banner de consistência quando a barra de edição manual (`#manualEditBar`) ou o banner de escala publicada (`#frozenScheduleBanner`) já exibe a mesma ação.
+  - **Início & Fluxo (`#view-overview`)**: suprimido o CTA `+ Próximo Período` / `+ Nova Escala` no `#topbarActions` para não duplicar o botão principal do card Hero logo abaixo (`Gerar Próximo Período` / `Criar Primeira Escala`).
+  - **Equipe & Turnos (`#view-team`)**: removido o botão redundante `Ir para Nova Escala →` da barra de ações (já atendido pelo CTA no `#topbarActions`).
+  - **Histórico (`#view-history`)**: removido o botão redundante `+ Nova Escala Consecutiva` (`#btnNewFromHistory`) do cabeçalho do card (mantendo `#topbarActions` e o botão contextual `Continuar (DD/MM/AAAA)` por linha da tabela), além de sincronizar `#topbarActions` ao excluir escalas e preservar a sugestão automática de feriados em viradas consecutivas.
 - Chamada indefinida `shift_units_in_window` em `solver.audit_schedule_consistency` substituída por `overlap_units_in_24h` na auditoria de janela móvel de 24h (5x2) ([#17](https://github.com/mrdanreal/escala-posto/pull/17)).
 
 ### Segurança

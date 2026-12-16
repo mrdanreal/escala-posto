@@ -450,6 +450,22 @@ function toggleMobileSidebar(open) {
   }
 }
 
+function renderTopbarActions(view = currentView) {
+  const actionsEl = document.getElementById("topbarActions");
+  if (!actionsEl) return;
+  const viewsWithoutTopbarNewCta = new Set(["overview", "wizard", "admin", "superadmin"]);
+  if (canEditCurrent() && !viewsWithoutTopbarNewCta.has(view)) {
+    const mode = stationHistory.length ? "continue" : "fresh";
+    actionsEl.innerHTML = `
+      <button onclick="abrirWizardNovaEscala('${mode}')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer">
+        ${stationHistory.length ? "+ Próximo Período" : "+ Nova Escala"}
+      </button>
+    `;
+  } else {
+    actionsEl.innerHTML = "";
+  }
+}
+
 function navigateTo(view) {
   if ((view === "wizard" || view === "team" || view === "absences") && !canEditCurrent()) view = "schedule";
   if (view === "admin" && !isAdminUser()) view = "overview";
@@ -485,16 +501,7 @@ function navigateTo(view) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSubtitle").textContent = sub;
 
-  const actionsEl = document.getElementById("topbarActions");
-  if (canEditCurrent() && view !== "wizard" && view !== "admin" && view !== "superadmin") {
-    actionsEl.innerHTML = `
-      <button onclick="abrirWizardNovaEscala('auto')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer">
-        ${stationHistory.length ? "+ Próximo Período" : "+ Nova Escala"}
-      </button>
-    `;
-  } else {
-    actionsEl.innerHTML = "";
-  }
+  renderTopbarActions(view);
 
   if (view === "overview") renderOverview();
   if (view === "absences") {
@@ -991,10 +998,8 @@ async function init() {
   document.getElementById("nav-team").classList.toggle("hidden", !canEdit);
   document.getElementById("navAdminSection").classList.toggle("hidden", !isAdmin);
   document.getElementById("navSuperadminSection")?.classList.toggle("hidden", !isSuper);
-  document.getElementById("btnNextFromSchedule").classList.toggle("hidden", !canEdit);
   document.getElementById("btnQuickMedicalLeave")?.classList.toggle("hidden", !canEdit);
   document.getElementById("btnToggleManualEdit").classList.toggle("hidden", !canEdit);
-  document.getElementById("btnNewFromHistory").classList.toggle("hidden", !canEdit);
   const ovManageBtn = document.getElementById("ovManageTeamBtn");
   if (ovManageBtn) ovManageBtn.classList.toggle("hidden", !canEdit);
 
@@ -1596,7 +1601,7 @@ async function abrirWizardNovaEscala(mode = "auto", customStartISO = null) {
   await aplicarViradaAutomatica(false);
 
   // Em virada consecutiva, sugere feriados nacionais se não houver nenhum marcado dentro da janela
-  if ((mode === "continue" || customStartISO) && countHolidaysInCurrentPeriod() === 0) {
+  if ((mode === "continue" || (mode === "auto" && latest) || customStartISO) && countHolidaysInCurrentPeriod() === 0) {
     await sugerirFeriadosPeriodo(false);
   }
 
@@ -3167,10 +3172,11 @@ function renderConsistencyBanner(data) {
       ? `<button type="button" onclick="toggleConsistencyPanel()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 cursor-pointer">${consistencyPanelOpen ? "Ocultar Detalhes" : `Ver Inconsistências (${errC + warnC})`}</button>`
       : "";
 
+  const showBannerRepairBtn = !manualEditMode && !isCurrentSchedulePublished();
   const quickEditBtn =
     canEditCurrent() && errC > 0 && activeScheduleId
       ? `${!manualEditMode ? `<button type="button" onclick="alternarEdicaoManual()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-red-50 border border-red-300 text-red-800 cursor-pointer">Corrigir Manualmente</button>` : ""}
-         <button type="button" onclick="abrirModalReparo()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Resolver Automaticamente</button>`
+         ${showBannerRepairBtn ? `<button type="button" onclick="abrirModalReparo()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Resolver Automaticamente</button>` : ""}`
       : "";
 
   el.innerHTML = `
@@ -3800,9 +3806,6 @@ function renderLegalReport(data) {
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2 no-print shrink-0">
-        <button type="button" onclick="exportarJSONIntegracao()" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer">
-          Exportar JSON (RH / Folha)
-        </button>
         <button type="button" onclick="imprimirLaudoLegal()" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
           Imprimir Laudo &amp; Auditoria
         </button>
@@ -5717,6 +5720,7 @@ function confirmarExcluirEscala(id, startLabel) {
       renderSchedulePicker();
       renderHistoryTable();
       renderOverview();
+      renderTopbarActions();
       showToast("Escala removida do histórico.", "success");
     },
   });
