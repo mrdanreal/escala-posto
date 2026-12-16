@@ -232,6 +232,8 @@ function showToast(message, type = "info") {
 }
 
 function openGenericModal({ title, bodyHtml, footerHtml, wide = false }) {
+  billingActiveModalMode = null;
+  billingIntegrationsStationId = null;
   const box = document.querySelector("#genericModal > div");
   if (box) {
     box.classList.toggle("max-w-md", !wide);
@@ -247,6 +249,8 @@ function openGenericModal({ title, bodyHtml, footerHtml, wide = false }) {
 }
 
 function closeGenericModal() {
+  billingActiveModalMode = null;
+  billingIntegrationsStationId = null;
   document.getElementById("genericModal").classList.add("hidden");
 }
 
@@ -879,7 +883,7 @@ function renderSidebarOrgCard() {
         ? "bg-amber-500/20 text-amber-200 border-amber-400/40"
         : "bg-indigo-500/25 text-indigo-200 border-indigo-400/40",
     },
-    asaas_active: { text: "Ativo • Asaas", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" },
+    asaas_active: { text: "Assinatura Ativa", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" },
     active: { text: "Ativo", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" },
     complimentary_expired: { text: "Cortesia expirada", cls: "bg-amber-500/20 text-amber-200 border-amber-400/30" },
     trial: {
@@ -960,6 +964,7 @@ async function init() {
 
   const res = await fetch("/api/me", noCache);
   if (!res.ok) {
+    stopBillingStatusPolling();
     currentUser = null;
     document.getElementById("loginView").classList.remove("hidden");
     document.getElementById("appShell").classList.add("hidden");
@@ -1026,7 +1031,13 @@ async function init() {
   if (ovManageBtn) ovManageBtn.classList.toggle("hidden", !canEdit);
 
   await carregarPostos();
-  if (isAdmin) await carregarAdminDados();
+  if (isAdmin) {
+    await carregarAdminDados();
+  } else if (isBillingPendingConfirmation(currentUser.organization)) {
+    startBillingStatusPolling({ awaitingConfirmation: true });
+  } else {
+    stopBillingStatusPolling();
+  }
   navigateTo(canEdit ? "overview" : "schedule");
 }
 
@@ -1069,6 +1080,7 @@ async function fazerLogin() {
 }
 
 async function fazerLogout() {
+  stopBillingStatusPolling();
   await fetch("/api/logout", { method: "POST" });
   if (location.hash || location.search || (location.pathname && location.pathname !== "/app")) {
     location.href = "/app";
@@ -5883,12 +5895,15 @@ async function selecionarPostoEInicio(stationId) {
   await trocarPosto();
 }
 
-async function carregarAdminDados() {
+async function carregarAdminDados(options = {}) {
   if (!isAdminUser()) return;
+  const skipBillingFetch = !!options.skipBillingFetch;
   const [stRes, uRes] = await Promise.all([fetch("/api/stations", noCache), fetch("/api/users", noCache)]);
   if (stRes.ok) stations = await stRes.json();
   if (uRes.ok) adminUsers = await uRes.json();
-  carregarBillingStatus();
+  if (!skipBillingFetch) {
+    carregarBillingStatus();
+  }
 
   const quotaBadge = document.getElementById("adminStationQuotaBadge");
   if (quotaBadge && currentUser?.organization) {
@@ -6294,7 +6309,7 @@ async function abrirModalIntegracoesPosto(stationId) {
           <div id="intPaidGateNotice" class="${isPaid ? "hidden" : ""} rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950 space-y-2">
             <div><strong>Recurso exclusivo de posto pagante:</strong> assine um plano para habilitar envio automático de webhooks, e-mails e consumo por API Token (HTTP 402 enquanto não pagante).</div>
             <button type="button" onclick="closeGenericModal(); abrirModalAssinatura();" class="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold cursor-pointer">
-              Assinar Plano via Asaas &rarr;
+              Assinar Plano &rarr;
             </button>
           </div>
 
@@ -6348,6 +6363,8 @@ async function abrirModalIntegracoesPosto(stationId) {
         <button type="button" id="btnSaveStationInt" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Integrações</button>
       `,
     });
+    billingActiveModalMode = "integrations";
+    billingIntegrationsStationId = stationId;
 
     const billSel = document.getElementById("intBillingStatus");
     const syncPaidToggle = () => {
@@ -7003,10 +7020,21 @@ async function tratarAusenciaEmEscalaPublicada(data, empName, start, end, typeLa
   return true;
 }
 
-/* ===================== ASSINATURA / PLANO (ASAAS & CORTESIA BETA) ===================== */
+/* ===================== ASSINATURA / PLANO (COBRANÇA & CORTESIA BETA) ===================== */
+
+const BILLING_POLL_INTERVAL_MS = 5000;
 
 let billingStatusCache = null;
 let billingSelectedCycle = "monthly";
+let billingPollTimer = null;
+let billingPollInFlight = false;
+let billingPollingEnabled = false;
+let billingAwaitingConfirmation = false;
+let billingJustActivated = false;
+let billingLastRenderSignature = "";
+let billingActiveModalMode = null;
+let billingIntegrationsStationId = null;
+let billingFocusListenersBound = false;
 
 function _copyTextWithToast(text, label = "Copiado!") {
   const val = String(text || "");
@@ -7026,16 +7054,286 @@ function _formatBRL(v) {
   return `R$ ${n.toFixed(2).replace(".", ",")}`;
 }
 
-async function carregarBillingStatus() {
+function _formatPaymentMethodLabel(method) {
+  const key = String(method || "").trim().toUpperCase();
+  const labels = {
+    PIX: "Pix",
+    BOLETO: "Boleto Bancário",
+    CREDIT_CARD: "Cartão de Crédito",
+    UNDEFINED: "Cobrança recorrente",
+  };
+  return labels[key] || "Cobrança recorrente";
+}
+
+function _extractBillingSnapshot(bsOrOrg) {
+  if (!bsOrOrg) return null;
+  const org = bsOrOrg.organization || bsOrOrg;
+  const provider = bsOrOrg.asaas || {};
+  const mode = bsOrOrg.billing_mode || org.billing_mode || org.status || "";
+  const status = org.status || "";
+  const subscriptionId = provider.subscription_id ?? org.billing_subscription_id ?? "";
+  const invoiceUrl = provider.invoice_url ?? org.billing_invoice_url ?? "";
+  const pendingPlan = provider.pending_plan ?? org.billing_pending_plan ?? "";
+  const lastEvent = String(provider.last_event ?? org.billing_last_event ?? "").trim().toUpperCase();
+  return { mode, status, subscriptionId, invoiceUrl, pendingPlan, lastEvent };
+}
+
+function isPaidSubscriptionActive(bsOrOrg) {
+  const snap = _extractBillingSnapshot(bsOrOrg);
+  if (!snap) return false;
+  return snap.mode === "asaas_active" || snap.mode === "active";
+}
+
+function isBillingPendingConfirmation(bsOrOrg) {
+  const snap = _extractBillingSnapshot(bsOrOrg);
+  if (!snap) return false;
+  if (isPaidSubscriptionActive(bsOrOrg)) return false;
+  if (typeof bsOrOrg?.payment_pending === "boolean") {
+    return bsOrOrg.payment_pending;
+  }
+  if (
+    snap.lastEvent === "SUBSCRIPTION_CANCELED" ||
+    snap.lastEvent === "SUBSCRIPTION_DELETED" ||
+    snap.lastEvent === "PAYMENT_REFUNDED"
+  ) {
+    return false;
+  }
+  return (
+    Boolean(snap.pendingPlan) ||
+    snap.lastEvent === "SUBSCRIPTION_CREATED" ||
+    Boolean(snap.invoiceUrl) ||
+    (snap.mode === "past_due" && Boolean(snap.subscriptionId))
+  );
+}
+
+function _computeBillingRenderSignature(bs) {
+  if (!bs) return "";
+  const org = bs.organization || {};
+  const provider = bs.asaas || {};
+  const comp = bs.complimentary || {};
+  return JSON.stringify([
+    bs.billing_mode || "",
+    org.status || "",
+    org.plan || "",
+    org.max_stations || 0,
+    bs.station_count || 0,
+    isBillingPendingConfirmation(bs),
+    provider.subscription_id || "",
+    provider.invoice_url || "",
+    provider.payment_method || "",
+    provider.cycle || "",
+    provider.last_event || "",
+    !!comp.active,
+    !!comp.expired,
+    comp.until || "",
+    billingJustActivated,
+  ]);
+}
+
+function _pauseBillingPollTimer() {
+  if (billingPollTimer !== null) {
+    if (typeof clearInterval === "function") clearInterval(billingPollTimer);
+    billingPollTimer = null;
+  }
+}
+
+function _scheduleBillingPollInterval() {
+  if (!billingPollingEnabled) return;
+  if (typeof document !== "undefined" && document.hidden) {
+    _pauseBillingPollTimer();
+    return;
+  }
+  if (billingPollTimer !== null) return;
+  if (typeof setInterval === "function") {
+    billingPollTimer = setInterval(() => pollBillingStatusOnce("interval"), BILLING_POLL_INTERVAL_MS);
+  }
+}
+
+function _onBillingVisibilityChange() {
+  if (typeof document === "undefined") return;
+  if (document.hidden) {
+    _pauseBillingPollTimer();
+    return;
+  }
+  if (!currentUser) return;
+  if (
+    billingPollingEnabled ||
+    billingAwaitingConfirmation ||
+    isBillingPendingConfirmation(billingStatusCache || currentUser.organization)
+  ) {
+    billingPollingEnabled = true;
+    _scheduleBillingPollInterval();
+    pollBillingStatusOnce("visibilitychange");
+  }
+}
+
+function _onBillingWindowFocus() {
+  if (!currentUser) return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  if (
+    billingPollingEnabled ||
+    billingAwaitingConfirmation ||
+    isBillingPendingConfirmation(billingStatusCache || currentUser.organization)
+  ) {
+    billingPollingEnabled = true;
+    _scheduleBillingPollInterval();
+    pollBillingStatusOnce("focus");
+  }
+}
+
+function _onBillingPageUnload() {
+  stopBillingStatusPolling({ resetAwaiting: false });
+}
+
+function _bindBillingFocusListeners() {
+  if (billingFocusListenersBound) return;
+  billingFocusListenersBound = true;
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", _onBillingVisibilityChange);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("focus", _onBillingWindowFocus);
+    window.addEventListener("beforeunload", _onBillingPageUnload);
+    window.addEventListener("pagehide", _onBillingPageUnload);
+  }
+}
+
+function startBillingStatusPolling(options = {}) {
+  const awaitingConfirmation = options.awaitingConfirmation !== false;
+  billingPollingEnabled = true;
+  if (awaitingConfirmation) {
+    billingAwaitingConfirmation = true;
+  }
+  _bindBillingFocusListeners();
+  if (typeof document !== "undefined" && document.hidden) {
+    _pauseBillingPollTimer();
+    return;
+  }
+  _scheduleBillingPollInterval();
+}
+
+function stopBillingStatusPolling(options = {}) {
+  const resetAwaiting = options.resetAwaiting !== false;
+  _pauseBillingPollTimer();
+  billingPollingEnabled = false;
+  if (resetAwaiting) {
+    billingAwaitingConfirmation = false;
+  }
+}
+
+async function pollBillingStatusOnce(reason = "interval") {
+  if (!currentUser) {
+    stopBillingStatusPolling();
+    return null;
+  }
+  if (reason === "interval" && typeof document !== "undefined" && document.hidden) {
+    _pauseBillingPollTimer();
+    return null;
+  }
+  if (billingPollInFlight) return null;
+  billingPollInFlight = true;
   try {
+    return await carregarBillingStatus({ fromPoll: true, pollReason: reason });
+  } finally {
+    billingPollInFlight = false;
+  }
+}
+
+function _syncStationsBillingFromStatus(bs) {
+  if (!bs) return;
+  if (Array.isArray(bs.stations) && Array.isArray(stations)) {
+    const byId = new Map(bs.stations.map((s) => [s.id, s]));
+    for (const st of stations) {
+      const updated = byId.get(st.id);
+      if (updated) {
+        st.billing_status = updated.billing_status;
+        if (updated.integration_auto_send !== undefined) {
+          st.integration_auto_send = updated.integration_auto_send;
+        }
+      }
+    }
+  }
+  const quotaBadge = document.getElementById("adminStationQuotaBadge");
+  if (quotaBadge && bs.organization) {
+    const maxSt = bs.organization.max_stations || 1;
+    const count = bs.station_count ?? (Array.isArray(stations) ? stations.length : 0);
+    quotaBadge.textContent = `${count} / ${maxSt} posto(s)`;
+  }
+}
+
+function _onBillingSubscriptionActivated(bs) {
+  stopBillingStatusPolling();
+  billingJustActivated = true;
+  billingLastRenderSignature = _computeBillingRenderSignature(bs);
+  renderSidebarOrgCard();
+  renderBillingPanel("adminBillingBody");
+
+  if (!isSuperadminUser() && bs.organization?.status !== "suspended") {
+    document.getElementById("suspendedView")?.classList.add("hidden");
+  }
+
+  const modalEl = document.getElementById("genericModal");
+  const modalOpen = !!(modalEl && !modalEl.classList.contains("hidden"));
+  if (modalOpen && (billingActiveModalMode === "status" || billingActiveModalMode === "checkout")) {
+    renderBillingModalContent(false);
+  } else if (modalOpen && billingActiveModalMode === "integrations" && billingIntegrationsStationId) {
+    abrirModalIntegracoesPosto(billingIntegrationsStationId);
+  }
+
+  if (isAdminUser()) {
+    carregarAdminDados({ skipBillingFetch: true });
+  }
+
+  showToast("Assinatura ativada com sucesso! Todos os recursos e postos do seu plano já estão liberados.", "success", 7000);
+}
+
+async function carregarBillingStatus(options = {}) {
+  try {
+    const prevSource = billingStatusCache || currentUser?.organization || null;
+    const wasActivePaid = isPaidSubscriptionActive(prevSource);
+    const wasPending = billingAwaitingConfirmation || isBillingPendingConfirmation(prevSource);
+
     const res = await fetch("/api/billing/status", noCache);
-    if (!res.ok) return null;
-    billingStatusCache = await res.json();
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        stopBillingStatusPolling();
+      }
+      return null;
+    }
+
+    const nextBs = await res.json();
+    billingStatusCache = nextBs;
     if (currentUser && billingStatusCache.organization) {
       currentUser.organization = billingStatusCache.organization;
       renderSidebarOrgCard();
     }
-    renderBillingPanel("adminBillingBody");
+    _syncStationsBillingFromStatus(nextBs);
+
+    const nowActivePaid = isPaidSubscriptionActive(nextBs);
+    const nowPending = isBillingPendingConfirmation(nextBs);
+    if (wasPending && !wasActivePaid && nowActivePaid) {
+      _onBillingSubscriptionActivated(nextBs);
+      return nextBs;
+    }
+
+    if (nowPending || options.forceAwaitConfirmation) {
+      startBillingStatusPolling({ awaitingConfirmation: true });
+    } else {
+      stopBillingStatusPolling();
+    }
+
+    const nextSig = _computeBillingRenderSignature(nextBs);
+    const changed = nextSig !== billingLastRenderSignature;
+    billingLastRenderSignature = nextSig;
+
+    if (!options.fromPoll || changed) {
+      renderBillingPanel("adminBillingBody");
+      const modalEl = document.getElementById("genericModal");
+      const modalOpen = !!(modalEl && !modalEl.classList.contains("hidden"));
+      if (modalOpen && billingActiveModalMode === "status" && changed) {
+        renderBillingModalContent(false);
+      }
+    }
     return billingStatusCache;
   } catch {
     return null;
@@ -7055,12 +7353,12 @@ function _buildBillingPlansHtml(bs, options = {}) {
       ${
         isMigrate
           ? `<div class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-[11px] text-indigo-950">
-              <strong>Transição sem interrupção:</strong> sua Cortesia Beta permanece ativa até a confirmação do pagamento no Asaas. Assim que o pagamento for confirmado, sua conta passa automaticamente para assinante regular.
+              <strong>Transição sem interrupção:</strong> sua Cortesia Beta permanece ativa até a confirmação do pagamento. Assim que o pagamento for confirmado, sua conta passa automaticamente para assinante regular.
             </div>`
           : ""
       }
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="text-xs font-bold text-slate-800">${isMigrate ? "Escolha o plano para migrar via Asaas" : "Escolha seu plano — Pix, Boleto ou Cartão"}</div>
+        <div class="text-xs font-bold text-slate-800">${isMigrate ? "Escolha o plano para migrar" : "Escolha seu plano — Pix, Boleto ou Cartão"}</div>
         <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-semibold">
           <button type="button" onclick="setBillingCycle('monthly', '${targetContainer}', ${isMigrate})"
             class="px-2.5 py-1 rounded-md cursor-pointer ${cycle === "monthly" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}">
@@ -7119,7 +7417,7 @@ function _buildBillingPlansHtml(bs, options = {}) {
       ${
         !asaas.configured
           ? `<div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-              Gateway Asaas ainda não configurado neste ambiente (<code>ASAAS_API_KEY</code> pendente).
+              Cobrança online temporariamente indisponível neste ambiente.
             </div>`
           : ""
       }
@@ -7144,10 +7442,11 @@ function _buildBillingStatusHtml(bs, options = {}) {
   const canManage = !!bs.can_manage_billing;
   const containerId = options.containerId || "adminBillingBody";
   const showMigrationPlans = !!options.showMigrationPlans;
+  const isPending = isBillingPendingConfirmation(bs);
 
   const badgeMap = {
     complimentary: { cls: "bg-indigo-100 text-indigo-900 border-indigo-200", label: "Cortesia Beta" },
-    asaas_active: { cls: "bg-emerald-100 text-emerald-900 border-emerald-200", label: "Ativo via Asaas" },
+    asaas_active: { cls: "bg-emerald-100 text-emerald-900 border-emerald-200", label: "Assinatura Ativa" },
     active: { cls: "bg-emerald-100 text-emerald-900 border-emerald-200", label: "Ativo" },
     past_due: { cls: "bg-amber-100 text-amber-900 border-amber-200", label: "Inadimplente" },
     complimentary_expired: { cls: "bg-amber-100 text-amber-900 border-amber-200", label: "Cortesia Beta Expirada" },
@@ -7155,6 +7454,20 @@ function _buildBillingStatusHtml(bs, options = {}) {
     suspended: { cls: "bg-red-100 text-red-900 border-red-200", label: "Suspenso" },
   };
   const b = badgeMap[mode] || badgeMap.trial;
+
+  const pendingBannerHtml = isPending
+    ? `<div data-billing-pending-banner="true" class="rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-[11px] text-teal-900 flex items-center gap-2">
+        <span class="inline-block w-2 h-2 rounded-full bg-teal-600 animate-pulse shrink-0"></span>
+        <span>Aguardando confirmação do pagamento. O status será atualizado automaticamente assim que o pagamento for confirmado.</span>
+      </div>`
+    : "";
+
+  const activatedBannerHtml =
+    billingJustActivated && isPaidSubscriptionActive(bs)
+      ? `<div data-billing-activated-banner="true" class="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-950 font-semibold">
+          Pagamento confirmado! Sua assinatura foi ativada automaticamente e todos os recursos do plano já estão liberados.
+        </div>`
+      : "";
 
   let detailBlock = "";
   if (mode === "complimentary") {
@@ -7176,7 +7489,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
             canManage && !showMigrationPlans
               ? `<button type="button" onclick="abrirMigracaoCortesiaParaAsaas('${containerId}')"
                   class="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-900 text-xs font-semibold cursor-pointer shrink-0">
-                  Migrar para plano pago (Asaas)
+                  Migrar para plano pago
                 </button>`
               : ""
           }
@@ -7189,7 +7502,17 @@ function _buildBillingStatusHtml(bs, options = {}) {
         ${
           comp.expiring_soon
             ? `<div class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
-                <strong>Aviso de vencimento próximo:</strong> sua Cortesia Beta expira em <strong>${comp.days_remaining} dia(s)</strong> (${esc(untilFmt)}). Você pode migrar antecipadamente para o plano pago via Asaas para manter suas integrações ativas sem interrupção.
+                <strong>Aviso de vencimento próximo:</strong> sua Cortesia Beta expira em <strong>${comp.days_remaining} dia(s)</strong> (${esc(untilFmt)}). Você pode migrar antecipadamente para o plano pago para manter suas integrações ativas sem interrupção.
+              </div>`
+            : ""
+        }
+        ${
+          isPending && asaas.invoice_url
+            ? `<div class="pt-1">
+                <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold">
+                  Abrir Fatura Pendente &rarr;
+                </a>
               </div>`
             : ""
         }
@@ -7200,9 +7523,9 @@ function _buildBillingStatusHtml(bs, options = {}) {
     detailBlock = `
       <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
         <div class="space-y-1">
-          <div class="text-xs font-bold text-emerald-950">Assinatura Recorrente Ativa via Asaas</div>
+          <div class="text-xs font-bold text-emerald-950">Assinatura Recorrente Ativa</div>
           <div class="text-[11px] text-emerald-900">
-            Plano <strong class="uppercase">${esc(org.plan)}</strong> (${esc(cycleLabel)}) • Forma de pagamento: <strong>${esc(asaas.payment_method || "Asaas")}</strong> • Postos: <strong>${bs.station_count} / ${org.max_stations}</strong>
+            Plano <strong class="uppercase">${esc(org.plan)}</strong> (${esc(cycleLabel)}) • Forma de pagamento: <strong>${esc(_formatPaymentMethodLabel(asaas.payment_method))}</strong> • Postos: <strong>${bs.station_count} / ${org.max_stations}</strong>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -7210,7 +7533,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
             asaas.invoice_url
               ? `<a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
                   class="px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-semibold">
-                  Ver Fatura no Asaas &rarr;
+                  Ver Fatura &rarr;
                 </a>`
               : ""
           }
@@ -7231,14 +7554,14 @@ function _buildBillingStatusHtml(bs, options = {}) {
           ${mode === "complimentary_expired" ? "Sua Cortesia Beta expirou" : "Assinatura inadimplente ou suspensa"}
         </div>
         <div class="text-[11px] text-amber-900">
-          Suas escalas publicadas e histórico jurídico continuam preservados, mas as integrações automatizadas (webhooks, API Pull e envio automático) retornam <code>HTTP 402</code> até a ativação de um plano pago no Asaas.
+          Suas escalas publicadas e histórico jurídico continuam preservados, mas as integrações automatizadas (webhooks, API Pull e envio automático) retornam <code>HTTP 402</code> até a ativação de um plano pago.
         </div>
         ${
           asaas.invoice_url
             ? `<div class="pt-1">
                 <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
                   class="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold">
-                  Abrir Fatura Pendente no Asaas &rarr;
+                  Abrir Fatura Pendente &rarr;
                 </a>
               </div>`
             : ""
@@ -7262,7 +7585,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
             ? `<div class="pt-1">
                 <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
                   class="inline-flex items-center px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold">
-                  Abrir Fatura Gerada no Asaas &rarr;
+                  Abrir Fatura Gerada &rarr;
                 </a>
               </div>`
             : ""
@@ -7281,6 +7604,8 @@ function _buildBillingStatusHtml(bs, options = {}) {
         <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold uppercase text-[10px]">Plano: ${esc(org.plan || "trial")}</span>
         <span class="text-slate-500 text-[11px]">Postos: <strong>${bs.station_count} / ${org.max_stations}</strong></span>
       </div>
+      ${activatedBannerHtml}
+      ${pendingBannerHtml}
       ${detailBlock}
       ${shouldShowPlans ? _buildBillingPlansHtml(bs, { isMigration: mode === "complimentary", containerId }) : ""}
       ${!canManage && bs.show_subscribe_cta ? `<div class="text-[11px] text-slate-500">Solicite ao Administrador da organização para concluir a assinatura do plano.</div>` : ""}
@@ -7314,6 +7639,7 @@ function renderBillingModalContent(showMigrationPlans = false) {
       <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>
     `,
   });
+  billingActiveModalMode = "status";
 }
 
 async function abrirModalAssinatura(showMigrationPlans = false) {
@@ -7329,6 +7655,7 @@ function abrirCheckoutAsaas(planId, cycle) {
   const bs = billingStatusCache;
   const planObj = (bs?.plans || []).find((p) => p.id === planId);
   if (!planObj) return;
+  billingJustActivated = false;
   const isYearly = cycle === "yearly";
   const value = isYearly ? planObj.yearly_price : planObj.monthly_price;
   const orgName = bs?.organization?.name || "";
@@ -7343,7 +7670,7 @@ function abrirCheckoutAsaas(planId, cycle) {
           <div class="mt-0.5">Valor da cobrança recorrente: <strong>${esc(_formatBRL(value))}</strong>${isYearly ? ` (equivale a ${_formatBRL(planObj.yearly_monthly_equivalent)}/mês)` : "/mês"}</div>
         </div>
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">Forma de pagamento (Asaas) *</label>
+          <label class="block font-semibold text-slate-700 mb-1">Forma de pagamento *</label>
           <select id="asaasPayMethod" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600 font-semibold">
             <option value="PIX">Pix Recorrente (compensação imediata)</option>
             <option value="BOLETO">Boleto Bancário</option>
@@ -7369,9 +7696,10 @@ function abrirCheckoutAsaas(planId, cycle) {
     `,
     footerHtml: `
       <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>
-      <button type="button" id="btnConfirmAsaasSub" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Gerar Assinatura no Asaas</button>
+      <button type="button" id="btnConfirmAsaasSub" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Gerar Assinatura</button>
     `,
   });
+  billingActiveModalMode = "checkout";
 
   document.getElementById("btnConfirmAsaasSub").onclick = async () => {
     const btn = document.getElementById("btnConfirmAsaasSub");
@@ -7393,22 +7721,22 @@ function abrirCheckoutAsaas(planId, cycle) {
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
-        showToast(extractApiError(data, "Não foi possível iniciar a assinatura no Asaas."), "error", 6000);
+        showToast(extractApiError(data, "Não foi possível iniciar a assinatura."), "error", 6000);
         return;
       }
-      await carregarBillingStatus();
-      showToast("Assinatura criada no Asaas! Acesse o link da fatura para concluir o pagamento.", "success", 6000);
+      await carregarBillingStatus({ forceAwaitConfirmation: true });
+      showToast("Assinatura criada com sucesso! Acesse o link da fatura para concluir o pagamento.", "success", 6000);
       if (resBox) {
         resBox.classList.remove("hidden");
         resBox.innerHTML = `
-          <div class="font-bold">Assinatura criada (${esc(data.subscription_id)})!</div>
-          <div>Assim que o pagamento for confirmado pelo Asaas, todos os postos são liberados automaticamente.</div>
+          <div class="font-bold">Assinatura criada com sucesso!</div>
+          <div>Assim que o pagamento for confirmado, todos os postos serão liberados automaticamente. Esta tela atualiza o status sozinha — não é preciso recarregar a página.</div>
           ${
             data.invoice_url
               ? `<div class="pt-1 flex flex-wrap gap-2">
                   <a href="${esc(data.invoice_url)}" target="_blank" rel="noopener noreferrer"
                     class="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
-                    Abrir Fatura / Pagar no Asaas &rarr;
+                    Abrir Fatura / Pagar &rarr;
                   </a>
                   <button type="button" onclick="_copyTextWithToast('${esc(data.invoice_url)}', 'Link da fatura copiado!')"
                     class="px-3 py-2 rounded-lg bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold cursor-pointer">
@@ -7422,7 +7750,7 @@ function abrirCheckoutAsaas(planId, cycle) {
       btn.classList.add("hidden");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Gerar Assinatura no Asaas";
+      btn.textContent = "Gerar Assinatura";
     }
   };
 }
@@ -7432,7 +7760,7 @@ async function cancelarAssinaturaAsaas() {
     title: "Cancelar Assinatura Recorrente",
     bodyHtml: `
       <p class="text-xs text-slate-600">
-        Ao cancelar a assinatura no Asaas, futuras cobranças recorrentes serão interrompidas e as integrações automatizadas (webhooks e API Pull) passarão a retornar <code>HTTP 402</code>. Suas escalas publicadas continuam preservadas.
+        Ao cancelar a assinatura, futuras cobranças recorrentes serão interrompidas e as integrações automatizadas (webhooks e API Pull) passarão a retornar <code>HTTP 402</code>. Suas escalas publicadas continuam preservadas.
       </p>
     `,
     footerHtml: `
@@ -7447,10 +7775,12 @@ async function cancelarAssinaturaAsaas() {
       showToast(extractApiError(data, "Erro ao cancelar assinatura."), "error");
       return;
     }
+    billingJustActivated = false;
+    stopBillingStatusPolling();
     closeGenericModal();
     await carregarBillingStatus();
-    await carregarAdminDados();
-    showToast("Assinatura Asaas cancelada.", "warning");
+    await carregarAdminDados({ skipBillingFetch: true });
+    showToast("Assinatura cancelada.", "warning");
   };
 }
 
@@ -7559,7 +7889,7 @@ function renderSuperadminOrgs() {
             <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold uppercase">${esc(o.plan)}</span>
             ${o.complimentary_active ? `<span class="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">Cortesia Beta</span>` : ""}
             ${o.complimentary_expired ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">Cortesia Expirada</span>` : ""}
-            ${o.billing_provider === "asaas" ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">Asaas (${esc(o.billing_cycle || "monthly")})</span>` : ""}
+            ${o.billing_provider === "asaas" ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">Assinatura (${esc(o.billing_cycle === "yearly" ? "anual" : "mensal")})</span>` : ""}
             ${o.promo_code ? `<span class="px-2 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-bold">Cupom: ${esc(o.promo_code)}</span>` : ""}
             ${o.is_platform_org ? `<span class="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold">Plataforma</span>` : ""}
           </div>
@@ -7610,7 +7940,7 @@ function abrirModalCortesiaOrg(orgId) {
     bodyHtml: `
       <div class="space-y-3 text-xs">
         <p class="text-slate-600">
-          Libera todos os postos da organização como <strong>pagantes ativos</strong> (sem gate HTTP 402 e protegidos contra rebaixamento por webhooks do Asaas) durante o período de cortesia.
+          Libera todos os postos da organização como <strong>pagantes ativos</strong> (sem gate HTTP 402 e protegidos contra rebaixamento por webhooks de cobrança) durante o período de cortesia.
         </p>
         <div class="grid grid-cols-2 gap-2.5">
           <div>
@@ -8046,7 +8376,7 @@ function renderSuperadminSettings() {
     infra.innerHTML = `
       <div><strong>Banco de dados ativo:</strong> <code>${esc(s.db_backend || "sqlite")}</code></div>
       <div><strong>Provedor de e-mail transacional:</strong> <code>${esc(ep.provider || "log_fallback")}</code> (${ep.configured ? "configurado" : "fallback log/dev"}) • Remetente: <code>${esc(ep.mail_from || "")}</code></div>
-      <div><strong>Gateway Asaas:</strong> <code>${esc(asaas.env || "sandbox")}</code> (${asaas.configured ? "API Key OK" : "sem ASAAS_API_KEY"} • Webhook: ${asaas.webhook_configured ? "configurado" : "não configurado"} • NFS-e: ${asaas.emit_nfse ? "ativa" : "desativada"})</div>
+      <div><strong>Provedor de pagamento:</strong> <code>${esc(asaas.env || "sandbox")}</code> (${asaas.configured ? "Chave de API OK" : "chave de API pendente"} • Webhook: ${asaas.webhook_configured ? "configurado" : "não configurado"} • NFS-e: ${asaas.emit_nfse ? "ativa" : "desativada"})</div>
     `;
   }
 }

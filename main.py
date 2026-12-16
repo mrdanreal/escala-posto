@@ -428,7 +428,7 @@ def _format_org_summary(org_row) -> Optional[dict]:
         billing_label = "Cortesia Beta"
     elif status == "active" and billing_provider == "asaas":
         billing_mode = "asaas_active"
-        billing_label = "Ativo via Asaas"
+        billing_label = "Assinatura Ativa"
     elif status == "active":
         billing_mode = "active"
         billing_label = "Ativo"
@@ -4758,11 +4758,24 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
     billing_mode = org_summary["billing_mode"]
     show_subscribe_cta = billing_mode in ("trial", "past_due", "complimentary_expired")
     show_migrate_cta = billing_mode == "complimentary"
+    last_event = (org_summary["billing_last_event"] or "").strip().upper()
+    terminal_non_pending_events = {"SUBSCRIPTION_CANCELED", "SUBSCRIPTION_DELETED", "PAYMENT_REFUNDED"}
+    payment_pending = (
+        billing_mode not in ("asaas_active", "active")
+        and last_event not in terminal_non_pending_events
+        and (
+            bool(org_summary["billing_pending_plan"])
+            or last_event == "SUBSCRIPTION_CREATED"
+            or bool(org_summary["billing_invoice_url"])
+            or (billing_mode == "past_due" and bool(org_summary["billing_subscription_id"]))
+        )
+    )
 
     return {
         "organization": org_summary,
         "billing_mode": billing_mode,
         "billing_label": org_summary["billing_label"],
+        "payment_pending": payment_pending,
         "can_manage_billing": can_manage,
         "show_subscribe_cta": show_subscribe_cta,
         "show_migrate_from_complimentary_cta": show_migrate_cta,
@@ -4849,7 +4862,7 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
         )
         customer_id = str(customer.get("id") or "").strip()
         if not customer_id:
-            raise AsaasAPIError("Asaas não retornou o identificador do cliente (customer.id).", status_code=502)
+            raise AsaasAPIError("O provedor de pagamento não retornou o identificador do cliente.", status_code=502)
 
         if existing_subscription_id:
             try:
@@ -4871,7 +4884,7 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
         )
         sub_id = str(sub.get("id") or "").strip()
         if not sub_id:
-            raise AsaasAPIError("Asaas não retornou o identificador da assinatura (subscription.id).", status_code=502)
+            raise AsaasAPIError("O provedor de pagamento não retornou o identificador da assinatura.", status_code=502)
 
         payments = client.list_subscription_payments(sub_id, limit=5)
         invoice_url, bank_slip_url = extract_payment_link(sub, payments)
@@ -4940,7 +4953,7 @@ def billing_asaas_cancel(user: dict = Depends(require_admin)):
         org_row = _sync_expired_complimentary_if_needed(conn, org_row)
         sub_id = (org_row["billing_subscription_id"] or "").strip()
         if not sub_id:
-            raise HTTPException(status_code=400, detail="Não há assinatura Asaas ativa vinculada a esta organização.")
+            raise HTTPException(status_code=400, detail="Não há assinatura recorrente ativa vinculada a esta organização.")
 
     client = _get_asaas_client()
     try:
@@ -4996,13 +5009,13 @@ async def billing_asaas_webhook(request: Request):
     try:
         payload = await request.json()
     except Exception:
-        raise HTTPException(status_code=400, detail="Payload JSON inválido no webhook Asaas.")
+        raise HTTPException(status_code=400, detail="Payload JSON inválido no webhook de pagamento.")
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="Payload JSON inválido no webhook Asaas.")
+        raise HTTPException(status_code=400, detail="Payload JSON inválido no webhook de pagamento.")
 
     event = str(payload.get("event") or "").strip().upper()
     if not event:
-        raise HTTPException(status_code=400, detail="Campo 'event' ausente no webhook Asaas.")
+        raise HTTPException(status_code=400, detail="Campo 'event' ausente no webhook de pagamento.")
 
     payment = payload.get("payment") if isinstance(payload.get("payment"), dict) else {}
     subscription = payload.get("subscription") if isinstance(payload.get("subscription"), dict) else {}

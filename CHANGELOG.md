@@ -11,6 +11,11 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 
 ## [Não lançado]
 
+### Alterado
+- **Fluxo de assinatura mais limpo e reativo (sem expor provedor externo nem exigir F5)**:
+  - Removidas todas as menções visíveis ao nome "Asaas" no frontend (`static/index.html`, `static/app.js`) e nas mensagens/labels voltadas ao cliente na API (`main.py`, `billing.py`), substituindo por termos neutros ("Assinatura Ativa", "Assinatura criada com sucesso", "provedor de pagamento", "fatura"), preservando intactos identificadores técnicos, variáveis `ASAAS_*` e rota de webhook.
+  - Adicionado campo `payment_pending` em `GET /api/billing/status` e atualização automática de status no frontend (`static/app.js`) com polling leve a cada 5s (pausado com aba oculta e limpo ao sair/ativar) + revalidação imediata em `visibilitychange`/`focus`, liberando automaticamente painel de assinatura, sidebar, modais abertos, cota de postos e integrações assim que o pagamento é confirmado.
+
 ### Corrigido
 - **Posto recém-criado inicia zerado (0 turnos e 0 frentistas)**: removida a pré-inserção automática de 2 turnos padrão em `POST /api/signup` e `POST /api/stations` (mantendo opcional `shifts` explícito em `POST /api/stations` e preservando o posto seed inicial de demonstração em `database.py`). No frontend (`static/app.js`), o checklist colapsável **Configuração Inicial do Posto** exibe a etapa de Turnos como pendente com 0 turnos e só a marca como concluída após o salvamento efetivo no banco, enquanto a Etapa 2 do **Assistente de Configuração** e **Equipe & Turnos** oferecem carregamento rápido do modelo sugerido (Manhã + Tarde) como rascunho editável antes de salvar.
 
