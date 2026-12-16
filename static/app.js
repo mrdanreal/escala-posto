@@ -3,6 +3,7 @@ let stations = [];
 let adminUsers = [];
 let currentStationId = null;
 let shifts = [];
+let persistedShifts = null;
 let employees = [];
 let stationHistory = [];
 let latestScheduleRoster = null;
@@ -471,6 +472,22 @@ function toggleMobileSidebar(open) {
   }
 }
 
+function renderTopbarActions(view = currentView) {
+  const actionsEl = document.getElementById("topbarActions");
+  if (!actionsEl) return;
+  const viewsWithoutTopbarNewCta = new Set(["overview", "wizard", "admin", "superadmin"]);
+  if (canEditCurrent() && !viewsWithoutTopbarNewCta.has(view)) {
+    const mode = stationHistory.length ? "continue" : "fresh";
+    actionsEl.innerHTML = `
+      <button onclick="abrirWizardNovaEscala('${mode}')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer">
+        ${stationHistory.length ? "+ Próximo Período" : "+ Nova Escala"}
+      </button>
+    `;
+  } else {
+    actionsEl.innerHTML = "";
+  }
+}
+
 function navigateTo(view) {
   if ((view === "wizard" || view === "team" || view === "absences") && !canEditCurrent()) view = "schedule";
   if (view === "admin" && !isAdminUser()) view = "overview";
@@ -506,16 +523,7 @@ function navigateTo(view) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSubtitle").textContent = sub;
 
-  const actionsEl = document.getElementById("topbarActions");
-  if (canEditCurrent() && view !== "wizard" && view !== "admin" && view !== "superadmin") {
-    actionsEl.innerHTML = `
-      <button onclick="abrirWizardNovaEscala('auto')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer">
-        ${stationHistory.length ? "+ Próximo Período" : "+ Nova Escala"}
-      </button>
-    `;
-  } else {
-    actionsEl.innerHTML = "";
-  }
+  renderTopbarActions(view);
 
   if (view === "overview") renderOverview();
   if (view === "absences") {
@@ -1012,10 +1020,8 @@ async function init() {
   document.getElementById("nav-team").classList.toggle("hidden", !canEdit);
   document.getElementById("navAdminSection").classList.toggle("hidden", !isAdmin);
   document.getElementById("navSuperadminSection")?.classList.toggle("hidden", !isSuper);
-  document.getElementById("btnNextFromSchedule").classList.toggle("hidden", !canEdit);
   document.getElementById("btnQuickMedicalLeave")?.classList.toggle("hidden", !canEdit);
   document.getElementById("btnToggleManualEdit").classList.toggle("hidden", !canEdit);
-  document.getElementById("btnNewFromHistory").classList.toggle("hidden", !canEdit);
   const ovManageBtn = document.getElementById("ovManageTeamBtn");
   if (ovManageBtn) ovManageBtn.classList.toggle("hidden", !canEdit);
 
@@ -1157,6 +1163,7 @@ async function trocarPosto() {
   const data = await res.json();
 
   shifts = (data.shifts || []).map(normalizeShiftObj);
+  persistedShifts = shifts.map((s) => ({ ...s }));
   expandedShiftCapacitySet.clear();
   employees = (data.employees || []).map((e) => ({
     ...e,
@@ -1220,8 +1227,14 @@ function getLatestScheduleMeta() {
 
 /* ===================== VIEW: INÍCIO & FLUXO (OVERVIEW) ===================== */
 
+function getPersistedShiftsForOverview() {
+  if (persistedShifts !== null) return persistedShifts;
+  return teamDirty ? [] : shifts;
+}
+
 function isStationSetupComplete() {
-  return shifts.length > 0 && employees.length > 0 && stationHistory.length > 0;
+  const savedShifts = getPersistedShiftsForOverview();
+  return savedShifts.length > 0 && employees.length > 0 && stationHistory.length > 0;
 }
 
 function syncOverviewSetupCardUI(isExpanded, isSetupComplete) {
@@ -1262,6 +1275,9 @@ function renderOverview() {
   if (!stObj) return;
 
   const latest = getLatestScheduleMeta();
+  const savedShifts = getPersistedShiftsForOverview();
+  const savedCap = computeTeamCapacityAnalysis(savedShifts);
+  const hasUnsavedDraftShifts = teamDirty && shifts.length > 0 && savedShifts.length === 0;
   const menCount = employees.filter((e) => e.gender === "M").length;
   const womenCount = employees.filter((e) => e.gender === "F").length;
   const totalAbsences = employees.reduce((acc, e) => acc + (e.absences?.length || 0), 0);
@@ -1270,7 +1286,9 @@ function renderOverview() {
   document.getElementById("ovStationName").textContent = stObj.name;
   document.getElementById("ovStatusText").textContent = latest
     ? `Última escala cobre ${formatBR(latest.start_date)} a ${formatBR(latest.end_date)} (${latest.num_days} dias). Pronto para virada automática a partir de ${formatBR(latest.next_start_date)}.`
-    : "Este posto ainda não possui escala gerada. Siga o passo a passo abaixo para revisar turnos, equipe e gerar a primeira escala 5x2.";
+    : savedShifts.length
+      ? "Este posto ainda não possui escala gerada. Siga o passo a passo abaixo para revisar turnos, equipe e gerar a primeira escala 5x2."
+      : "Este posto ainda não possui turnos nem escala configurados. Siga o passo a passo abaixo ou abra o assistente para cadastrar turnos, equipe e gerar a primeira escala 5x2.";
 
   const heroActions = document.getElementById("ovHeroActions");
   if (canEditCurrent()) {
@@ -1307,8 +1325,14 @@ function renderOverview() {
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Turnos Ativos</div>
-      <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${shifts.length} <span class="text-xs font-medium text-slate-500">turnos/dia</span></div>
-      <div class="text-xs text-slate-500 mt-1">Mín. diário (pico): ${computeTeamCapacityAnalysis().totalDailyStaff} frentistas/dia${shifts.some(shiftHasCustomCapacity) ? " • Reforço ativo" : ""}</div>
+      <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${savedShifts.length} <span class="text-xs font-medium text-slate-500">turnos/dia</span></div>
+      <div class="text-xs text-slate-500 mt-1">${
+        savedShifts.length
+          ? `Mín. diário (pico): ${savedCap.totalDailyStaff} frentistas/dia${savedShifts.some(shiftHasCustomCapacity) ? " • Reforço ativo" : ""}`
+          : hasUnsavedDraftShifts
+            ? `${shifts.length} rascunho(s) não salvo(s)`
+            : "Nenhum turno cadastrado ainda"
+      }</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Feriados &amp; Ausências</div>
@@ -1435,14 +1459,18 @@ function renderOverview() {
       action: () => navigateTo("admin"),
     },
     {
-      done: shifts.length > 0 && shifts.every((s) => computeShiftPreview(s).valid),
+      done: savedShifts.length > 0 && savedShifts.every((s) => computeShiftPreview(s).valid),
       title: "2. Turnos de trabalho definidos",
-      desc: shifts.length ? `${shifts.length} turno(s) ativo(s): ${shifts.map((s) => `${s.name} (${s.start_hhmm}-${s.end_hhmm})`).join(", ")}.` : "Cadastre ao menos 1 turno com horários e mínimo de frentistas.",
-      actionLabel: canEditCurrent() ? "Ajustar turnos" : null,
+      desc: savedShifts.length
+        ? `${savedShifts.length} turno(s) ativo(s): ${savedShifts.map((s) => `${s.name} (${s.start_hhmm}-${s.end_hhmm})`).join(", ")}.`
+        : hasUnsavedDraftShifts
+          ? "Turnos em rascunho aguardando salvamento. Salve em Equipe & Turnos ou pelo assistente para concluir esta etapa."
+          : "Cadastre ao menos 1 turno com horários e mínimo de frentistas (manualmente ou pelo assistente).",
+      actionLabel: canEditCurrent() ? (savedShifts.length ? "Ajustar turnos" : "Cadastrar turnos") : null,
       action: () => navigateTo("team"),
     },
     {
-      done: employees.length >= Math.max(2, computeTeamCapacityAnalysis().totalDailyStaff),
+      done: employees.length >= Math.max(2, savedCap.totalDailyStaff),
       title: "3. Equipe de frentistas pronta",
       desc: `${employees.length} frentista(s) cadastrado(s) (${menCount}H / ${womenCount}M).`,
       actionLabel: canEditCurrent() ? "Gerenciar equipe" : null,
@@ -1545,9 +1573,11 @@ function renderOverview() {
 
   // Resumo de Turnos
   const shiftsSummaryEl = document.getElementById("ovShiftsSummary");
-  shiftsSummaryEl.innerHTML = !shifts.length
-    ? `<p class="text-slate-400">Nenhum turno cadastrado.</p>`
-    : shifts
+  shiftsSummaryEl.innerHTML = !savedShifts.length
+    ? hasUnsavedDraftShifts
+      ? `<p class="text-amber-700">Turnos em rascunho não salvos. Salve em Equipe &amp; Turnos ou no assistente.</p>`
+      : `<p class="text-slate-400">Nenhum turno cadastrado.</p>`
+    : savedShifts
         .map((s) => {
           const prev = computeShiftPreview(s);
           const countFixed = employees.filter((e) => e.fixed_shift === s.name).length;
@@ -1593,7 +1623,7 @@ async function abrirWizardNovaEscala(mode = "auto", customStartISO = null) {
   await aplicarViradaAutomatica(false);
 
   // Em virada consecutiva, sugere feriados nacionais se não houver nenhum marcado dentro da janela
-  if ((mode === "continue" || customStartISO) && countHolidaysInCurrentPeriod() === 0) {
+  if ((mode === "continue" || (mode === "auto" && latest) || customStartISO) && countHolidaysInCurrentPeriod() === 0) {
     await sugerirFeriadosPeriodo(false);
   }
 
@@ -1647,8 +1677,8 @@ function goWizardStep(step) {
   }
 }
 
-function computeTeamCapacityAnalysis() {
-  const shiftStats = shifts.map((s) => {
+function computeTeamCapacityAnalysis(shiftList = shifts) {
+  const shiftStats = (shiftList || []).map((s) => {
     const regime = s.regime || "5x2";
     const minStaff = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
     const wdMins = WEEKDAY_SPECS.map((w) => getShiftMinForWeekday(s, w.key));
@@ -1710,7 +1740,7 @@ function computeTeamCapacityAnalysis() {
   const shortfallTotal = shortfall5 + shortfall12;
   const highMinStaffShifts = shiftStats.filter((s) => s.isHighMinStaff);
   const isHighDemandAnomaly =
-    highMinStaffShifts.length > 0 || totalDailyStaff > 12 || shifts.length > 4;
+    highMinStaffShifts.length > 0 || totalDailyStaff > 12 || (shiftList || []).length > 4;
 
   return {
     shiftStats,
@@ -1949,6 +1979,29 @@ function buildTeamStatusBannerHtml() {
           </div>
         </div>
         ${extraList}
+      </div>
+    `;
+  }
+
+  if (!shifts.length) {
+    return `
+      <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="space-y-1 text-xs text-amber-950">
+          <div class="font-bold uppercase tracking-wider text-amber-900">Primeiro passo: defina os turnos do posto</div>
+          <div>Nenhum turno cadastrado ainda. Carregue o modelo sugerido (<strong>Manhã 05:00–13:00</strong> e <strong>Tarde 13:00–22:00</strong>, editável antes de salvar) ou adicione turnos manualmente.</div>
+          <div class="text-amber-800">Nada é gravado no banco antes de você clicar em <strong>Salvar Turnos e Equipe</strong> ou avançar no assistente.</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onclick="confirmarRestaurarTurnosPadrao()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer">
+            Sugerir Turnos Padrão (Manhã + Tarde)
+          </button>
+          <button type="button" onclick="addShift()" class="bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg transition cursor-pointer">
+            + Turno Manual
+          </button>
+          <button type="button" onclick="addShift12x36Preset()" class="bg-white hover:bg-indigo-50 border border-indigo-300 text-indigo-900 text-xs font-semibold px-3 py-2 rounded-lg transition cursor-pointer">
+            + 12x36
+          </button>
+        </div>
       </div>
     `;
   }
@@ -2605,6 +2658,12 @@ async function gerarEscala() {
     updateTeamDirtyUI();
 
     const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
+    if (Array.isArray(cfg.shifts)) {
+      shifts = cfg.shifts.map(normalizeShiftObj);
+      persistedShifts = shifts.map((s) => ({ ...s }));
+    } else {
+      persistedShifts = shifts.map((s) => ({ ...s }));
+    }
     if (Array.isArray(cfg.employees)) {
       employees = cfg.employees.map((e) => ({ ...e, absences: e.absences || [] }));
     }
@@ -3189,10 +3248,11 @@ function renderConsistencyBanner(data) {
       ? `<button type="button" onclick="toggleConsistencyPanel()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 cursor-pointer">${consistencyPanelOpen ? "Ocultar Detalhes" : `Ver Inconsistências (${errC + warnC})`}</button>`
       : "";
 
+  const showBannerRepairBtn = !manualEditMode && !isCurrentSchedulePublished();
   const quickEditBtn =
     canEditCurrent() && errC > 0 && activeScheduleId
       ? `${!manualEditMode ? `<button type="button" onclick="alternarEdicaoManual()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-red-50 border border-red-300 text-red-800 cursor-pointer">Corrigir Manualmente</button>` : ""}
-         <button type="button" onclick="abrirModalReparo()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Resolver Automaticamente</button>`
+         ${showBannerRepairBtn ? `<button type="button" onclick="abrirModalReparo()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer">Resolver Automaticamente</button>` : ""}`
       : "";
 
   el.innerHTML = `
@@ -3842,9 +3902,6 @@ function renderLegalReport(data) {
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2 no-print shrink-0">
-        <button type="button" onclick="exportarJSONIntegracao()" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer">
-          Exportar JSON (RH / Folha)
-        </button>
         <button type="button" onclick="imprimirLaudoLegal()" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
           Imprimir Laudo &amp; Auditoria
         </button>
@@ -4126,6 +4183,7 @@ async function restaurarTurnosPadrao(autoSave = false) {
     }
   }
   markTeamDirty();
+  syncWizard12x36Section();
   renderShifts();
   renderEmployees();
   if (autoSave) {
@@ -4134,11 +4192,15 @@ async function restaurarTurnosPadrao(autoSave = false) {
       showToast("Turnos restaurados para o padrão (Manhã 2/dia + Tarde 2/dia) e salvos!", "success");
     }
   } else {
-    showToast("Turnos restaurados para o padrão (Manhã 2/dia + Tarde 2/dia). Clique em Salvar para persistir.", "info");
+    showToast("Modelo padrão carregado (Manhã 2/dia + Tarde 2/dia). Edite se desejar e clique em Salvar para persistir.", "info");
   }
 }
 
 function confirmarRestaurarTurnosPadrao() {
+  if (!shifts.length) {
+    restaurarTurnosPadrao(false);
+    return;
+  }
   openConfirmModal({
     title: "Restaurar turnos padrão?",
     message:
@@ -4225,7 +4287,12 @@ function setEmployeeShiftMode(idx, mode) {
   if (mode === "variable") {
     emp.fixed_shift = null;
   } else {
-    emp.fixed_shift = emp.fixed_shift && compat.some((s) => s.name === emp.fixed_shift) ? emp.fixed_shift : compat[0]?.name || null;
+    if (!compat.length) {
+      emp.fixed_shift = null;
+      showToast(`Cadastre ao menos 1 turno em regime ${reg} antes de fixar um frentista.`, "info");
+    } else {
+      emp.fixed_shift = emp.fixed_shift && compat.some((s) => s.name === emp.fixed_shift) ? emp.fixed_shift : compat[0]?.name || null;
+    }
   }
   markTeamDirty();
   renderEmployees();
@@ -4242,7 +4309,23 @@ function updateEmpConsecutive(idx, rawVal) {
 
 function buildShiftCardsHtml() {
   if (!shifts.length) {
-    return `<div class="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">Nenhum turno cadastrado. Clique em "+ Turno", "+ 12x36" ou "Padrão".</div>`;
+    return `
+      <div class="p-4 rounded-xl border border-dashed border-slate-300 bg-white text-center space-y-2.5">
+        <div class="text-xs font-semibold text-slate-700">Nenhum turno cadastrado ainda</div>
+        <p class="text-[11px] text-slate-500">Carregue o modelo sugerido (Manhã e Tarde, editável antes de salvar) ou adicione turnos manualmente.</p>
+        <div class="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+          <button type="button" onclick="confirmarRestaurarTurnosPadrao()" class="text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+            Sugerir turnos padrão (Manhã + Tarde)
+          </button>
+          <button type="button" onclick="addShift()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+            + Turno manual
+          </button>
+          <button type="button" onclick="addShift12x36Preset()" class="text-xs bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+            + 12x36
+          </button>
+        </div>
+      </div>
+    `;
   }
   return shifts
     .map((s, idx) => {
@@ -4585,7 +4668,13 @@ function confirmarRemoverFrentista(idx) {
 function addShift() {
   let n = shifts.length + 1;
   while (shifts.some((s) => s.name.trim().toLowerCase() === `turno ${n}`)) n++;
-  shifts.push(normalizeShiftObj({ name: `Turno ${n}`, start_hhmm: "22:00", end_hhmm: "30:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" }));
+  const defaultHours =
+    shifts.length === 0
+      ? ["06:00", "14:00"]
+      : shifts.length === 1
+        ? ["14:00", "22:00"]
+        : ["22:00", "30:00"];
+  shifts.push(normalizeShiftObj({ name: `Turno ${n}`, start_hhmm: defaultHours[0], end_hhmm: defaultHours[1], break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" }));
   markTeamDirty();
   syncWizard12x36Section();
   renderShifts();
@@ -4759,7 +4848,15 @@ async function salvarCadastroPosto(silentSuccessToast = false) {
   const cfgRes = await fetch(`/api/stations/${currentStationId}/config`, noCache);
   if (cfgRes.ok) {
     const cfg = await cfgRes.json();
+    if (Array.isArray(cfg.shifts)) {
+      shifts = cfg.shifts.map(normalizeShiftObj);
+      persistedShifts = shifts.map((s) => ({ ...s }));
+    } else {
+      persistedShifts = shifts.map((s) => ({ ...s }));
+    }
     latestScheduleRoster = cfg.latest_schedule_roster || null;
+  } else {
+    persistedShifts = shifts.map((s) => ({ ...s }));
   }
   if (activeScheduleId) {
     await abrirEscalaSalva(activeScheduleId, false);
@@ -4888,6 +4985,7 @@ async function refreshStationConfigKeepView() {
   if (!res.ok) return;
   const data = await res.json();
   shifts = (data.shifts || []).map(normalizeShiftObj);
+  persistedShifts = shifts.map((s) => ({ ...s }));
   employees = (data.employees || []).map((e) => ({
     ...e,
     work_regime: e.work_regime || "5x2",
@@ -5725,6 +5823,7 @@ function confirmarExcluirEscala(id, startLabel) {
       renderSchedulePicker();
       renderHistoryTable();
       renderOverview();
+      renderTopbarActions();
       showToast("Escala removida do histórico.", "success");
     },
   });

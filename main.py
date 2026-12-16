@@ -1112,6 +1112,10 @@ class StationConfigPayload(BaseModel):
     employees: list[EmployeePayload]
 
 
+class StationCreatePayload(StationPayload):
+    shifts: Optional[list[ShiftPayload]] = None
+
+
 class ManualDayAssignmentsPayload(BaseModel):
     date: str
     assignments: dict[str, str]
@@ -1573,14 +1577,6 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
             station_name = fallback_name
         st_id = cur_st.lastrowid
 
-        conn.executemany(
-            "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (st_id, "Manhã", "05:00", "13:00", 60, 2),
-                (st_id, "Tarde", "13:00", "22:00", 60, 2),
-            ],
-        )
-
         cur_u = conn.execute(
             """
             INSERT INTO users (username, email, password_hash, role, organization_id, station_id, must_change_password, created_at)
@@ -2029,8 +2025,32 @@ def list_stations(user: dict = Depends(get_operational_user)):
     return out
 
 
+def _insert_station_shifts(conn, station_id: int, shifts: list[ShiftPayload]) -> None:
+    if not shifts:
+        return
+    conn.executemany(
+        "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                station_id,
+                s.name,
+                s.start_hhmm,
+                s.end_hhmm,
+                s.break_minutes,
+                s.min_staff,
+                s.desired_staff,
+                json.dumps(s.min_staff_by_weekday),
+                json.dumps(s.desired_staff_by_weekday),
+                s.regime,
+                s.intrajornada_mode,
+            )
+            for s in shifts
+        ],
+    )
+
+
 @app.post("/api/stations")
-def create_station(payload: StationPayload, user: dict = Depends(require_admin)):
+def create_station(payload: StationCreatePayload, user: dict = Depends(require_admin)):
     org_id = user["organization_id"]
     name_clean = payload.name.strip()
     code_clean = payload.code.strip()
@@ -2068,10 +2088,8 @@ def create_station(payload: StationPayload, user: dict = Depends(require_admin))
                 (org_id, name_clean, code_clean, initial_billing, datetime.now(timezone.utc).isoformat()),
             )
             st_id = cur.lastrowid
-            conn.executemany(
-                "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff) VALUES (?, ?, ?, ?, ?, ?)",
-                [(st_id, "Manhã", "05:00", "13:00", 60, 2), (st_id, "Tarde", "13:00", "22:00", 60, 2)],
-            )
+            if payload.shifts:
+                _insert_station_shifts(conn, st_id, payload.shifts)
         except DB_INTEGRITY_ERRORS:
             raise HTTPException(status_code=400, detail="Já existe um posto com esse nome.")
     return {"id": st_id, "organization_id": org_id, "name": name_clean, "code": code_clean, "billing_status": initial_billing}
@@ -2296,29 +2314,12 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
     with get_conn() as conn:
         conn.execute("DELETE FROM shifts WHERE station_id = ?", (station_id,))
         conn.execute("DELETE FROM employees WHERE station_id = ?", (station_id,))
-        conn.executemany(
-            "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    station_id,
-                    s.name,
-                    s.start_hhmm,
-                    s.end_hhmm,
-                    s.break_minutes,
-                    s.min_staff,
-                    s.desired_staff,
-                    json.dumps(s.min_staff_by_weekday),
-                    json.dumps(s.desired_staff_by_weekday),
-                    s.regime,
-                    s.intrajornada_mode,
-                )
-                for s in payload.shifts
-            ],
-        )
-        conn.executemany(
-            "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            normalized_emps,
-        )
+        _insert_station_shifts(conn, station_id, payload.shifts)
+        if normalized_emps:
+            conn.executemany(
+                "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                normalized_emps,
+            )
     return {"ok": True}
 
 
@@ -2542,6 +2543,8 @@ def delete_station_absence(
 @app.post("/api/stations/{station_id}/generate")
 def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
+    if not req.shifts or not req.employees:
+        raise HTTPException(status_code=400, detail="Cadastre ao menos 1 turno e 1 funcionário.")
     save_station_config(station_id, StationConfigPayload(shifts=req.shifts, employees=req.employees), user)
     normalized_hols = _normalize_holidays_payload(req.holidays, req.closed_dates)
     with get_conn() as conn:

@@ -45,7 +45,7 @@ O **Escala Legal 5x2** é um monolito SaaS multi-tenant servido por um processo 
    - Organizações criadas no seed/migração de bancos legados recebem `"Organização Principal"` (`plan = 'corporativo'`, `status = 'active'`, `max_stations = 999`) e o usuário `admin` legado é promovido a `superadmin`.
 2. **Signup Público (`POST /api/signup`):**
    - Controlado por `app_settings.public_signup_enabled`.
-   - Exige aceite explícito da `active_terms_version` vigente (`accepted_terms = true`), cria organização em `trial` (`default_trial_days` + `extra_trial_days` do cupom promocional, se válido), 1º posto com turnos padrão, usuário `admin`, registra `legal_acceptances`, autentica via cookie e envia e-mail de boas-vindas (`mailer.send_welcome_email`).
+   - Exige aceite explícito da `active_terms_version` vigente (`accepted_terms = true`), cria organização em `trial` (`default_trial_days` + `extra_trial_days` do cupom promocional, se válido), 1º posto zerado (0 turnos e 0 frentistas), usuário `admin`, registra `legal_acceptances`, autentica via cookie e envia e-mail de boas-vindas (`mailer.send_welcome_email`).
 3. **Gate de Suspensão (`403`) e Marco Legal (`428`):**
    - Toda rota operacional (`get_operational_user`, `require_admin`, `check_station_access`) executa duas travas (isentando `superadmin`):
      1. `_assert_org_not_suspended()` → `HTTP 403` imediato se `organization.status == 'suspended'`.

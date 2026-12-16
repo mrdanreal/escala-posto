@@ -63,7 +63,10 @@ function makeElement(id, initialClasses = []) {
     dataset: {},
     setAttribute(k, v) { attrs[k] = String(v); },
     getAttribute(k) { return attrs[k] ?? null; },
+    querySelector() { return makeElement("child"); },
     querySelectorAll() { return []; },
+    appendChild() {},
+    remove() {},
     addEventListener() {},
   };
 }
@@ -104,6 +107,9 @@ const doc = {
   getElementById(id) {
     if (!elements[id]) elements[id] = makeElement(id);
     return elements[id];
+  },
+  createElement(tag) {
+    return makeElement(tag);
   },
   addEventListener() {},
 };
@@ -152,17 +158,29 @@ function snapshot() {
     setupBadgeClass: elements.ovProgressBadge.className,
     setupSubtitle: elements.ovSetupSubtitle.textContent,
     checklistHtml: elements.ovChecklist.innerHTML,
+    kpiGridHtml: elements.ovKpiGrid.innerHTML,
+    shiftsSummaryHtml: elements.ovShiftsSummary.innerHTML,
     nextCycleHidden: elements.ovNextCycleCard.classList.contains("hidden"),
     nextCycleHtml: elements.ovNextCycleCard.innerHTML,
     heroActionsHtml: elements.ovHeroActions.innerHTML,
+    wizTeamStatusBannerHtml: doc.getElementById("wizTeamStatusBanner").innerHTML,
+    wizShiftsContainerHtml: doc.getElementById("wizShiftsContainer").innerHTML,
+    teamCapacityBannerHtml: doc.getElementById("teamCapacityBanner").innerHTML,
+    shiftsContainerHtml: doc.getElementById("shiftsContainer").innerHTML,
+    teamDirty: vm.runInContext("teamDirty", ctx),
+    shiftsCount: vm.runInContext("shifts.length", ctx),
+    persistedShiftsCount: vm.runInContext("getPersistedShiftsForOverview().length", ctx),
   };
 }
 
-const result = (function runScenario() {
+(async function runScenario() {
 """ + script_body + r"""
-})();
-
-process.stdout.write(JSON.stringify(result));
+})().then((result) => {
+  process.stdout.write(JSON.stringify(result), () => process.exit(0));
+}).catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 """
 
     proc = subprocess.run(
@@ -431,3 +449,170 @@ def test_overview_perfil_usuario_somente_leitura_sem_botoes_edicao():
     assert res["nextCycleHidden"] is False
     assert "Iniciar Virada" not in res["nextCycleHtml"]
     assert "Ajustar turnos" not in res["checklistHtml"]
+
+
+@pytest.mark.parametrize("role", ["admin", "gerente"])
+def test_overview_posto_novo_zerado_passo_turnos_pendente_e_progresso_real(role):
+    res = _run_overview_harness(f"""
+  // Aguarda microtasks de boot inicial (fetch /api/me) antes de configurar o cenário
+  await new Promise((r) => setTimeout(r, 10));
+  let putCalls = 0;
+  sandbox.fetch = async (url, opts = {{}}) => {{
+    if (url === "/api/stations/1/config" && opts.method === "PUT") {{
+      putCalls += 1;
+      const body = JSON.parse(opts.body);
+      return {{ ok: true, status: 200, json: async () => ({{ ok: true, saved: body }}) }};
+    }}
+    if (url === "/api/stations/1/config") {{
+      const curShifts = vm.runInContext("shifts", ctx);
+      const curEmps = vm.runInContext("employees", ctx);
+      return {{
+        ok: true,
+        status: 200,
+        json: async () => ({{
+          shifts: curShifts,
+          employees: curEmps,
+          history: [],
+          latest_schedule_roster: null,
+        }}),
+      }};
+    }}
+    if (url === "/api/stations" || url === "/api/users") {{
+      return {{ ok: true, status: 200, json: async () => ([]) }};
+    }}
+    return {{ ok: true, status: 200, json: async () => ({{}}) }};
+  }};
+
+  vm.runInContext(`
+    currentUser = {{ username: "{role}_user", role: "{role}" }};
+    stations = [{{ id: 1, name: "Posto Novo Zero", code: "PNZ" }}];
+    adminUsers = [];
+    currentStationId = 1;
+    shifts = [];
+    persistedShifts = [];
+    employees = [];
+    stationHistory = [];
+    latestScheduleRoster = null;
+    teamDirty = false;
+    ovSetupExpandedOverride = null;
+    ovSetupLastCompleteState = null;
+    renderOverview();
+    goWizardStep(2);
+  `, ctx);
+  const initialZero = snapshot();
+
+  // Usuário aplica o modelo sugerido no assistente (rascunho em memória, SEM gravar no banco)
+  vm.runInContext(`
+    confirmarRestaurarTurnosPadrao();
+    renderOverview();
+  `, ctx);
+  const afterTemplateDraft = snapshot();
+  const putCallsAfterTemplate = putCalls;
+
+  // Usuário edita um turno sugerido e clica em Salvar (persiste no banco)
+  await vm.runInContext(`
+    shifts[0].name = "Manhã Editada";
+    salvarCadastroPosto(true);
+  `, ctx);
+  const afterSaveShifts = snapshot();
+
+  return {{ initialZero, afterTemplateDraft, putCallsAfterTemplate, afterSaveShifts, putCalls }};
+""")
+
+    z = res["initialZero"]
+    assert z["setupComplete"] is False
+    assert z["setupBodyHidden"] is False
+    assert z["shiftsCount"] == 0
+    assert z["persistedShiftsCount"] == 0
+    # Com 0 turnos e 0 frentistas, apenas passo 1 (Posto cadastrado) está concluído
+    if role == "admin":
+        assert "1/5 concluídas" in z["setupBadgeText"]
+    else:
+        assert "1/4 concluídas" in z["setupBadgeText"]
+    assert "Cadastre ao menos 1 turno" in z["checklistHtml"]
+    assert "Cadastrar turnos" in z["checklistHtml"]
+    assert "Nenhum turno cadastrado." in z["shiftsSummaryHtml"]
+    assert "0 <span" in z["kpiGridHtml"]
+    # Etapa 2 do wizard facilita cadastro rápido de turnos sem pré-gravar
+    assert "Primeiro passo: defina os turnos do posto" in z["wizTeamStatusBannerHtml"]
+    assert "Sugerir Turnos Padrão (Manhã + Tarde)" in z["wizTeamStatusBannerHtml"]
+    assert "Nenhum turno cadastrado ainda" in z["wizShiftsContainerHtml"]
+
+    # Após aplicar sugestão padrão (rascunho): NÃO grava no banco e passo 2 continua pendente
+    d = res["afterTemplateDraft"]
+    assert res["putCallsAfterTemplate"] == 0
+    assert d["shiftsCount"] == 2
+    assert d["persistedShiftsCount"] == 0
+    assert d["teamDirty"] is True
+    if role == "admin":
+        assert "1/5 concluídas" in d["setupBadgeText"]
+    else:
+        assert "1/4 concluídas" in d["setupBadgeText"]
+    assert "aguardando salvamento" in d["checklistHtml"]
+
+    # Somente após salvar, o passo 2 é marcado como concluído
+    s = res["afterSaveShifts"]
+    assert res["putCalls"] == 1
+    assert s["teamDirty"] is False
+    assert s["persistedShiftsCount"] == 2
+    if role == "admin":
+        assert "2/5 concluídas" in s["setupBadgeText"]
+    else:
+        assert "2/4 concluídas" in s["setupBadgeText"]
+    assert "Manhã Editada" in s["checklistHtml"]
+    assert "Ajustar turnos" in s["checklistHtml"]
+
+
+def test_wizard_e_equipe_com_zero_turnos_nao_quebram():
+    res = _run_overview_harness("""
+  vm.runInContext(`
+    currentUser = { username: "admin_zero", role: "admin" };
+    stations = [{ id: 1, name: "Posto Vazio", code: "PV" }];
+    adminUsers = [];
+    currentStationId = 1;
+    shifts = [];
+    persistedShifts = [];
+    employees = [];
+    stationHistory = [];
+    latestScheduleRoster = null;
+    teamDirty = false;
+    docStart = document.getElementById("startDate");
+    docStart.value = "2026-12-21";
+    document.getElementById("numDays").value = "35";
+    renderOverview();
+    renderShifts();
+    renderEmployees();
+    renderWizardReview();
+  `, ctx);
+
+  const validationZero = vm.runInContext("validateTeamSetup(false)", ctx);
+  const btnGenDisabledZero = doc.getElementById("btnGenerate").disabled;
+
+  // Adicionar 1 frentista antes de cadastrar turnos não quebra e mantém Turno Variável
+  vm.runInContext(`
+    addEmployee();
+    setEmployeeShiftMode(0, "fixed");
+    renderEmployees();
+  `, ctx);
+  const empFixedAfterZero = vm.runInContext("employees[0].fixed_shift", ctx);
+
+  // Adicionar 1º turno manual cria horário diurno (06:00-14:00) em vez de madrugada
+  vm.runInContext("addShift();", ctx);
+  const firstManualShift = vm.runInContext("shifts[0]", ctx);
+
+  return {
+    validationErrors: validationZero.errors,
+    btnGenDisabledZero,
+    empFixedAfterZero,
+    firstManualShift,
+  };
+""")
+
+    assert any("ao menos 1 turno" in e for e in res["validationErrors"])
+    assert any("ao menos 1 frentista" in e for e in res["validationErrors"])
+    assert res["btnGenDisabledZero"] is True
+    assert res["empFixedAfterZero"] is None
+    assert res["firstManualShift"]["name"] == "Turno 1"
+    assert res["firstManualShift"]["start_hhmm"] == "06:00"
+    assert res["firstManualShift"]["end_hhmm"] == "14:00"
+

@@ -902,9 +902,6 @@
               <button id="btnToggleManualEdit" onclick="alternarEdicaoManual()" disabled class="hidden bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
                 Editar Escala
               </button>
-              <button id="btnNextFromSchedule" onclick="abrirWizardNovaEscala('continue')" class="hidden bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
-                + Próximo Período
-              </button>
               <button id="btnPrint" onclick="imprimirMural()" disabled class="bg-slate-900 disabled:bg-slate-300 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
                 Imprimir Mural
               </button>
@@ -1072,9 +1069,6 @@
               </button>
               <button onclick="abrirModalAppEquipe()" title="Links pessoais para cada frentista ver a escala, receber avisos e fazer solicitações" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
                 App da Equipe
-              </button>
-              <button onclick="abrirWizardNovaEscala('auto')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
-                Ir para Nova Escala &rarr;
               </button>
             </div>
           </div>
@@ -1309,9 +1303,6 @@
                 <h2 class="font-display text-base font-bold text-slate-900">Escalas Salvas deste Posto</h2>
                 <p class="text-xs text-slate-500">Clique em uma escala para abrir o mural, ou continue diretamente a partir dela para o próximo mês.</p>
               </div>
-              <button id="btnNewFromHistory" onclick="abrirWizardNovaEscala('continue')" class="hidden bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
-                + Nova Escala Consecutiva
-              </button>
             </div>
             <div id="historyTableWrap" class="overflow-x-auto thin-scroll"></div>
           </div>
@@ -1718,6 +1709,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>
