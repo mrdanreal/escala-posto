@@ -308,7 +308,7 @@ def test_overview_setup_concluido_colapsado_por_padrao_e_expansivel_sob_demanda(
       {{ id: "E6", name: "Gil", gender: "M", fixed_shift: "Tarde", work_regime: "5x2", absences: [] }},
     ];
     stationHistory = [
-      {{ id: 42, start_date: "2026-12-01", num_days: 31, created_by: "{role}_user" }},
+      {{ id: 42, start_date: "2026-12-01", num_days: 31, created_by: "{role}_user", status: "published" }},
     ];
     latestScheduleRoster = {{
       schedule_id: 42,
@@ -349,9 +349,10 @@ def test_overview_setup_concluido_colapsado_por_padrao_e_expansivel_sob_demanda(
     assert "Gerar próximo mês" in initial["checklistHtml"]
     # Card de Virada de Mês e alerta de consistência continuam funcionando quando há escala salva
     assert initial["nextCycleHidden"] is False
-    assert "Criação Consecutiva (Virada de Mês)" in initial["nextCycleHtml"]
+    assert "Próximo período" in initial["nextCycleHtml"]
     assert "abrirEscalaComRevisao(42)" in initial["nextCycleHtml"]
-    assert "Iniciar Virada para" in initial["nextCycleHtml"]
+    assert "Gerar escala a partir de 01/01/2027" in initial["nextCycleHtml"]
+    assert "Virada" not in initial["nextCycleHtml"]
     assert "Primeiro Ciclo" not in initial["nextCycleHtml"]
 
     # Usuário pode expandir sob demanda e recolher novamente
@@ -447,7 +448,7 @@ def test_overview_perfil_usuario_somente_leitura_sem_botoes_edicao():
     assert res["setupComplete"] is True
     assert res["setupBodyHidden"] is True
     assert res["nextCycleHidden"] is False
-    assert "Iniciar Virada" not in res["nextCycleHtml"]
+    assert "Gerar escala a partir de" not in res["nextCycleHtml"]
     assert "Ajustar turnos" not in res["checklistHtml"]
 
 

@@ -23,6 +23,7 @@ let consistencyPanelOpen = false;
 let manualValidateTimer = null;
 let ovSetupExpandedOverride = null;
 let ovSetupLastCompleteState = null;
+let crewAccessSummary = null;
 
 let selectedHolidays = new Map();
 let calYear = 2026;
@@ -250,10 +251,14 @@ function closeGenericModal() {
   document.getElementById("genericModal").classList.add("hidden");
 }
 
-function openConfirmModal({ title, message, confirmLabel = "Confirmar", danger = false, onConfirm }) {
+function legalDetailsHtml(summary, innerHtml) {
+  return `<details class="legal-details"><summary>${esc(summary)}</summary><div class="legal-details-body">${innerHtml}</div></details>`;
+}
+
+function openConfirmModal({ title, message, confirmLabel = "Confirmar", danger = false, onConfirm, detailsHtml = "" }) {
   openGenericModal({
     title,
-    bodyHtml: `<p class="text-slate-600 leading-relaxed">${esc(message)}</p>`,
+    bodyHtml: `<p class="text-slate-600 leading-relaxed">${esc(message)}</p>${detailsHtml ? `<div class="mt-3">${detailsHtml}</div>` : ""}`,
     footerHtml: `
       <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">Cancelar</button>
       <button type="button" id="genericConfirmBtn" class="px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer ${danger ? "bg-red-600 hover:bg-red-700" : "bg-teal-700 hover:bg-teal-800"}">${esc(confirmLabel)}</button>
@@ -418,6 +423,62 @@ function getAllKnownHolidaysMap(years) {
   return merged;
 }
 
+// Corpus Christi é ponto facultativo nacional (feriado só onde lei municipal define): nunca pré-marcar.
+function isOfficialNationalHolidayLabel(label) {
+  return !/sugest/i.test(String(label || ""));
+}
+
+function holidayDismissStorageKey() {
+  return `escala_feriados_desmarcados_${currentStationId || 0}`;
+}
+
+function getDismissedHolidaySet() {
+  try {
+    const raw = localStorage.getItem(holidayDismissStorageKey());
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDismissedHolidaySet(set) {
+  try {
+    localStorage.setItem(holidayDismissStorageKey(), JSON.stringify(Array.from(set).sort()));
+  } catch {
+    /* localStorage indisponível: desmarcação vale só nesta sessão */
+  }
+}
+
+function setHolidayDismissed(iso, dismissed) {
+  const set = getDismissedHolidaySet();
+  if (dismissed) set.add(iso);
+  else set.delete(iso);
+  saveDismissedHolidaySet(set);
+}
+
+function getNationalHolidaysInPeriod() {
+  const { startIso, endIso } = getCurrentPeriodBounds();
+  if (!startIso) return [];
+  const known = getAllKnownHolidaysMap([parseISODateLocal(startIso).getFullYear(), parseISODateLocal(endIso).getFullYear()]);
+  return Array.from(known.entries())
+    .filter(([iso]) => iso >= startIso && iso <= endIso)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([iso, name]) => ({ iso, name, official: isOfficialNationalHolidayLabel(name), marked: selectedHolidays.has(iso) }));
+}
+
+function preMarcarFeriadosNacionais() {
+  const dismissed = getDismissedHolidaySet();
+  const added = [];
+  for (const h of getNationalHolidaysInPeriod()) {
+    if (h.official && !h.marked && !dismissed.has(h.iso)) {
+      setHolidayEntry(h.iso, h.name, false);
+      added.push(h.iso);
+    }
+  }
+  return added;
+}
+
 function getHolidayEntry(iso) {
   const v = selectedHolidays.get(iso);
   if (v == null) return null;
@@ -472,20 +533,193 @@ function toggleMobileSidebar(open) {
   }
 }
 
-function renderTopbarActions(view = currentView) {
-  const actionsEl = document.getElementById("topbarActions");
-  if (!actionsEl) return;
-  const viewsWithoutTopbarNewCta = new Set(["overview", "wizard", "admin", "superadmin"]);
-  if (canEditCurrent() && !viewsWithoutTopbarNewCta.has(view)) {
-    const mode = stationHistory.length ? "continue" : "fresh";
-    actionsEl.innerHTML = `
-      <button onclick="abrirWizardNovaEscala('${mode}')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer">
-        ${stationHistory.length ? "+ Próximo Período" : "+ Nova Escala"}
-      </button>
-    `;
-  } else {
-    actionsEl.innerHTML = "";
+/* ===================== PRÓXIMO PASSO (FLUXO GUIADO) ===================== */
+
+const JOURNEY_STEPS = ["Turnos", "Equipe", "Gerar", "Publicar", "Enviar à equipe", "Acompanhar"];
+
+function isLatestSchedulePublished() {
+  return (stationHistory[0]?.status || "draft") === "published";
+}
+
+function hasAnyPublishedSchedule() {
+  return stationHistory.some((h) => h.status === "published");
+}
+
+function daysUntilISO(iso) {
+  const today = toISODateLocal(new Date());
+  return Math.round((parseISODateLocal(iso) - parseISODateLocal(today)) / 86400000);
+}
+
+function computeNextAction() {
+  if (!currentStationId || !canEditCurrent()) return null;
+  const savedShifts = getPersistedShiftsForOverview();
+  const savedCap = computeTeamCapacityAnalysis(savedShifts);
+  const latest = getLatestScheduleMeta();
+
+  if (!savedShifts.length) {
+    return {
+      key: "shifts",
+      step: 1,
+      title: "Cadastre os turnos do posto",
+      desc: "Diga os horários de trabalho (ex.: Manhã e Tarde) e quantas pessoas cada turno precisa.",
+      label: "Cadastrar turnos",
+      action: "abrirAssistenteNaEtapa(2)",
+      tone: "primary",
+    };
   }
+  if (employees.length < Math.max(2, savedCap.totalDailyStaff)) {
+    return {
+      key: "team",
+      step: 2,
+      title: "Cadastre os frentistas",
+      desc: `Hoje há ${employees.length} frentista(s). Cadastre a equipe para o sistema montar as folgas.`,
+      label: "Cadastrar equipe",
+      action: "abrirAssistenteNaEtapa(2)",
+      tone: "primary",
+    };
+  }
+  if (!latest) {
+    return {
+      key: "generate",
+      step: 3,
+      title: "Gere a primeira escala",
+      desc: "O assistente monta a escala do mês respeitando as regras da CLT.",
+      label: "Gerar escala",
+      action: "abrirWizardNovaEscala('fresh')",
+      tone: "primary",
+    };
+  }
+  if (latest.status !== "published") {
+    return {
+      key: "publish",
+      step: 4,
+      title: "Publique a escala para a equipe ver",
+      desc: `A escala de ${formatBR(latest.start_date)} a ${formatBR(latest.end_date)} ainda é rascunho: os frentistas não a enxergam.`,
+      label: "Publicar escala",
+      action: `irParaPublicarEscala(${latest.id})`,
+      tone: "urgent",
+    };
+  }
+  if (crewAccessSummary) {
+    const crew = crewAccessSummary.employees || [];
+    const noLink = crew.filter((e) => !e.has_link).length;
+    if (crew.length && noLink > 0) {
+      return {
+        key: "links",
+        step: 5,
+        title: "Envie a escala para o celular da equipe",
+        desc: `${noLink} de ${crew.length} frentista(s) ainda não receberam o link pessoal (pode mandar pelo WhatsApp).`,
+        label: "Enviar links",
+        action: "abrirModalAppEquipe()",
+        tone: "urgent",
+      };
+    }
+    const pendingRequests = +crewAccessSummary.pending_requests || 0;
+    if (pendingRequests > 0) {
+      return {
+        key: "requests",
+        step: 6,
+        title: `Responda ${pendingRequests} pedido(s) da equipe`,
+        desc: "Frentistas pediram folga, troca ou férias pelo celular.",
+        label: "Ver pedidos",
+        action: "abrirSolicitacoesEquipe()",
+        tone: "urgent",
+      };
+    }
+    const pendingAcks = crew.filter((e) => e.has_link && (+e.pending_acknowledgements || 0) > 0).length;
+    if (pendingAcks > 0) {
+      return {
+        key: "acks",
+        step: 6,
+        title: "Acompanhe quem já viu a escala",
+        desc: `${pendingAcks} frentista(s) ainda não confirmaram que viram a escala publicada.`,
+        label: "Ver confirmações",
+        action: "abrirModalAppEquipe()",
+        tone: "calm",
+      };
+    }
+  }
+  const daysLeft = daysUntilISO(latest.end_date);
+  const soon = daysLeft <= 10;
+  return {
+    key: "next",
+    step: 6,
+    title: soon ? "Gere a escala do próximo período" : "Tudo em dia",
+    desc: soon
+      ? `A escala atual termina em ${formatBR(latest.end_date)}. A próxima começa em ${formatBR(latest.next_start_date)}.`
+      : `Escala publicada até ${formatBR(latest.end_date)}. Volte perto dessa data para gerar a próxima.`,
+    label: "Gerar próximo período",
+    action: "abrirWizardNovaEscala('continue')",
+    tone: soon ? "primary" : "calm",
+  };
+}
+
+function renderNextActionBar(view = currentView) {
+  const bar = document.getElementById("nextActionBar");
+  if (!bar) return;
+  const na = view === "wizard" || view === "superadmin" ? null : computeNextAction();
+  if (!na) {
+    bar.classList.add("hidden");
+    bar.classList.remove("flex");
+    bar.innerHTML = "";
+    return;
+  }
+  const toneCls = {
+    urgent: { box: "border-amber-300 bg-amber-50", label: "text-amber-800", btn: "bg-amber-600 hover:bg-amber-700 text-white" },
+    primary: { box: "border-teal-300 bg-teal-50", label: "text-teal-800", btn: "bg-teal-700 hover:bg-teal-800 text-white" },
+    calm: { box: "border-slate-200 bg-slate-50", label: "text-slate-600", btn: "bg-white hover:bg-slate-100 border border-slate-300 text-slate-800" },
+  }[na.tone || "primary"];
+  const dots = JOURNEY_STEPS.map((name, i) => {
+    const n = i + 1;
+    const cls = n < na.step ? "bg-emerald-500" : n === na.step ? "bg-amber-500" : "bg-slate-300";
+    return `<span class="h-1.5 w-4 rounded-full ${cls}" title="${n}. ${esc(name)}"></span>`;
+  }).join("");
+  bar.dataset.nextAction = na.key;
+  bar.className = `flex items-center gap-3 rounded-xl border px-3 py-1.5 min-w-0 max-w-full ${toneCls.box}`;
+  bar.innerHTML = `
+    <div class="min-w-0 hidden md:block" title="${esc(na.desc)}">
+      <div class="flex items-center gap-2">
+        <span class="text-[11px] font-bold uppercase tracking-wide ${toneCls.label}">Próximo passo · ${na.step} de ${JOURNEY_STEPS.length}</span>
+        <span class="hidden xl:inline-flex items-center gap-1" aria-hidden="true">${dots}</span>
+      </div>
+      <div id="nextActionTitle" class="text-sm font-semibold text-slate-900 truncate">${esc(na.title)}</div>
+    </div>
+    <button type="button" id="nextActionBtn" onclick="${na.action}" class="shrink-0 ${toneCls.btn} text-sm font-semibold px-4 py-2 rounded-lg shadow-xs transition cursor-pointer whitespace-nowrap">${esc(na.label)} &rarr;</button>
+  `;
+}
+
+async function abrirAssistenteNaEtapa(step) {
+  await abrirWizardNovaEscala(stationHistory.length ? "auto" : "fresh");
+  goWizardStep(step);
+}
+
+async function irParaPublicarEscala(scheduleId) {
+  await abrirEscalaSalva(scheduleId, true);
+  const pubBtn = document.getElementById("btnPublishSchedule");
+  if (pubBtn && !pubBtn.disabled && !pubBtn.classList.contains("hidden")) {
+    publicarEscalaAtual();
+  } else {
+    showToast("Antes de publicar, corrija os problemas apontados no mural.", "warning", 6000);
+  }
+}
+
+function abrirSolicitacoesEquipe() {
+  navigateTo("absences");
+  if (typeof switchAbsencesTab === "function") switchAbsencesTab("requests");
+}
+
+async function carregarResumoAcessosEquipe() {
+  if (!currentStationId || !canEditCurrent()) {
+    crewAccessSummary = null;
+    return;
+  }
+  try {
+    const res = await fetch(`/api/stations/${currentStationId}/crew`, noCache);
+    crewAccessSummary = res.ok ? await res.json() : null;
+  } catch {
+    crewAccessSummary = null;
+  }
+  renderNextActionBar();
 }
 
 function navigateTo(view) {
@@ -523,7 +757,7 @@ function navigateTo(view) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSubtitle").textContent = sub;
 
-  renderTopbarActions(view);
+  renderNextActionBar(view);
 
   if (view === "overview") renderOverview();
   if (view === "absences") {
@@ -1146,6 +1380,7 @@ async function trocarPosto() {
   consistencyPanelOpen = false;
   ovSetupExpandedOverride = null;
   ovSetupLastCompleteState = null;
+  crewAccessSummary = null;
   closeCellEditPopover();
   clearWizardError();
   ["vacFilterEmp", "vacStart", "vacEnd", "medStart", "medEnd"].forEach((id) => {
@@ -1207,6 +1442,7 @@ async function trocarPosto() {
 
   renderOverview();
   renderHistoryTable();
+  carregarResumoAcessosEquipe();
   const stObj = stations.find((s) => s.id === currentStationId);
   if (stObj && currentView) {
     if (currentView === "wizard" && canEditCurrent()) {
@@ -1284,31 +1520,22 @@ function renderOverview() {
 
   document.getElementById("ovStationCode").textContent = stObj.code ? `Posto ${stObj.code}` : "Posto Ativo";
   document.getElementById("ovStationName").textContent = stObj.name;
+  const nextAction = computeNextAction();
+  const latestIsDraft = !!latest && latest.status !== "published";
   document.getElementById("ovStatusText").textContent = latest
-    ? `Última escala cobre ${formatBR(latest.start_date)} a ${formatBR(latest.end_date)} (${latest.num_days} dias). Pronto para virada automática a partir de ${formatBR(latest.next_start_date)}.`
+    ? latestIsDraft
+      ? `A escala de ${formatBR(latest.start_date)} a ${formatBR(latest.end_date)} foi gerada, mas ainda é rascunho: a equipe só vê depois de publicar.`
+      : `Escala publicada de ${formatBR(latest.start_date)} a ${formatBR(latest.end_date)} (${latest.num_days} dias). A próxima começa em ${formatBR(latest.next_start_date)}.`
     : savedShifts.length
-      ? "Este posto ainda não possui escala gerada. Siga o passo a passo abaixo para revisar turnos, equipe e gerar a primeira escala 5x2."
-      : "Este posto ainda não possui turnos nem escala configurados. Siga o passo a passo abaixo ou abra o assistente para cadastrar turnos, equipe e gerar a primeira escala 5x2.";
+      ? "Este posto ainda não tem escala. Siga o botão “Próximo passo” no topo da tela."
+      : "Este posto ainda não tem turnos nem escala. Siga o botão “Próximo passo” no topo da tela: ele mostra sempre o que fazer agora.";
 
   const heroActions = document.getElementById("ovHeroActions");
   if (canEditCurrent()) {
-    heroActions.innerHTML = latest
-      ? `
-        <button onclick="abrirWizardNovaEscala('continue')" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm px-5 py-2.5 rounded-xl shadow-sm transition cursor-pointer">
-          Gerar Próximo Período (${formatBR(latest.next_start_date)})
-        </button>
-        <button onclick="navigateTo('schedule')" class="bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-sm px-4 py-2.5 rounded-xl transition cursor-pointer">
-          Ver Mural Atual
-        </button>
-      `
-      : `
-        <button onclick="abrirWizardNovaEscala('fresh')" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm px-5 py-2.5 rounded-xl shadow-sm transition cursor-pointer">
-          Criar Primeira Escala
-        </button>
-        <button onclick="navigateTo('team')" class="bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-sm px-4 py-2.5 rounded-xl transition cursor-pointer">
-          Revisar Turnos &amp; Equipe
-        </button>
-      `;
+    heroActions.innerHTML =
+      latest && nextAction?.key !== "publish"
+        ? `<button onclick="navigateTo('schedule')" class="bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-sm px-4 py-2.5 rounded-xl transition cursor-pointer">Ver Mural Atual</button>`
+        : "";
   } else {
     heroActions.innerHTML = `
       <button onclick="navigateTo('schedule')" class="bg-white text-slate-900 font-bold text-sm px-5 py-2.5 rounded-xl cursor-pointer">
@@ -1321,7 +1548,7 @@ function renderOverview() {
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Equipe Cadastrada</div>
       <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${employees.length} <span class="text-xs font-medium text-slate-500">frentistas</span></div>
-      <div class="text-xs text-slate-500 mt-1">${menCount}H (dom. 2x1) • ${womenCount}M (dom. 1x1)</div>
+      <div class="text-xs text-slate-500 mt-1">${menCount} homem(ns) • ${womenCount} mulher(es)</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Turnos Ativos</div>
@@ -1365,7 +1592,10 @@ function renderOverview() {
         ? `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-red-100 text-red-800 border border-red-200">${errC} inconsistência(s)</span>`
         : warnC > 0
           ? `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-200">${warnC} alerta(s)</span>`
-          : `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">Conforme CLT 5x2</span>`;
+          : `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">Dentro das regras da CLT</span>`;
+    const publicationBadge = latestIsDraft
+      ? `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300">Rascunho — equipe ainda não vê</span>`
+      : `<span class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">Publicada</span>`;
 
     const absInPeriod = [];
     const absTypeLabels = { ferias: "Férias", atestado: "Atestado", folga: "Folga Solic." };
@@ -1396,7 +1626,7 @@ function renderOverview() {
           <h3 class="font-display text-base font-bold text-slate-900">Operação da Escala Vigente</h3>
           <p class="text-xs text-slate-500">Período atual: <strong>${formatBR(latest.start_date)} a ${formatBR(latest.end_date)}</strong> (${latest.num_days} dias)</p>
         </div>
-        ${statusBadge}
+        <div class="flex flex-wrap items-center gap-1.5">${publicationBadge}${statusBadge}</div>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -1481,6 +1711,7 @@ function renderOverview() {
   if (isAdminUser()) {
     steps.push({
       done: hasManager,
+      optional: true,
       title: "4. Acesso de gerente / equipe (opcional)",
       desc: hasManager ? "Já existe gerente vinculado para operar este posto." : "Crie um usuário Gerente para delegar a geração mensal de escalas deste posto.",
       actionLabel: "Postos & Usuários",
@@ -1488,23 +1719,40 @@ function renderOverview() {
     });
   }
 
+  const publishedOnce = hasAnyPublishedSchedule();
   steps.push({
-    done: stationHistory.length > 0,
-    title: `${steps.length + 1}. Gerar e publicar a escala no mural`,
-    desc: latest ? `Escala vigente salva até ${formatBR(latest.end_date)}. Pronta para impressão e CSV.` : "Use o assistente de 5 etapas (incluindo turnos e equipe) para gerar sua primeira escala legal 5x2.",
-    actionLabel: canEditCurrent() ? (latest ? "Gerar próximo mês" : "Iniciar assistente") : "Ver mural",
-    action: () => (canEditCurrent() ? abrirWizardNovaEscala(latest ? "continue" : "fresh") : navigateTo("schedule")),
+    done: publishedOnce,
+    title: `${steps.length + 1}. Gerar e publicar a escala para a equipe`,
+    desc: !latest
+      ? "Use o assistente de 5 etapas para gerar a primeira escala. Depois, publique para a equipe ver no celular."
+      : latestIsDraft
+        ? `Escala gerada até ${formatBR(latest.end_date)}, mas ainda é rascunho: publique para a equipe ver.`
+        : `Escala publicada até ${formatBR(latest.end_date)}. Pronta para impressão e para a equipe no celular.`,
+    actionLabel: canEditCurrent() ? (latestIsDraft ? "Publicar agora" : latest ? "Gerar próximo mês" : "Iniciar assistente") : "Ver mural",
+    action: () =>
+      !canEditCurrent()
+        ? navigateTo("schedule")
+        : latestIsDraft
+          ? irParaPublicarEscala(latest.id)
+          : abrirWizardNovaEscala(latest ? "continue" : "fresh"),
   });
 
   const doneCount = steps.filter((s) => s.done).length;
+  const requiredDone = steps.every((s) => s.done || s.optional);
   const badgeEl = document.getElementById("ovProgressBadge");
   if (badgeEl) {
-    badgeEl.textContent = isSetupComplete
-      ? `Setup concluído (${doneCount}/${steps.length})`
-      : `${doneCount}/${steps.length} concluídas`;
-    badgeEl.className = isSetupComplete
-      ? "text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200"
-      : "text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200";
+    badgeEl.textContent =
+      isSetupComplete && requiredDone
+        ? `Setup concluído (${doneCount}/${steps.length})`
+        : isSetupComplete
+          ? `Falta publicar (${doneCount}/${steps.length})`
+          : `${doneCount}/${steps.length} concluídas`;
+    badgeEl.className =
+      isSetupComplete && requiredDone
+        ? "text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200"
+        : isSetupComplete
+          ? "text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-50 text-amber-900 border border-amber-300"
+          : "text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200";
   }
 
   const checklistEl = document.getElementById("ovChecklist");
@@ -1557,13 +1805,13 @@ function renderOverview() {
         ${consistencyWarnHtml}
         <div class="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700">
           <span class="w-2 h-2 rounded-full bg-amber-500"></span>
-          Criação Consecutiva (Virada de Mês)
+          Próximo período
         </div>
-        <h3 class="font-display text-base font-bold text-slate-900">Próximo período começa em ${formatBR(latest.next_start_date)}</h3>
+        <h3 class="font-display text-base font-bold text-slate-900">Próxima escala começa em ${formatBR(latest.next_start_date)}</h3>
         <p class="text-xs text-slate-600 leading-relaxed">
-          Ao iniciar o próximo período, o sistema puxa automaticamente os dias seguidos e a sequência de domingos da escala encerrada em <strong>${formatBR(latest.end_date)}</strong>.
+          Ao gerar a próxima escala, o sistema continua de onde a escala que termina em <strong>${formatBR(latest.end_date)}</strong> parou (dias seguidos e domingos de cada frentista).
         </p>
-        ${canEditCurrent() ? `<button onclick="abrirWizardNovaEscala('continue')" class="w-full bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold py-2.5 rounded-xl transition cursor-pointer">Iniciar Virada para ${formatBR(latest.next_start_date)} &rarr;</button>` : ""}
+        ${canEditCurrent() ? `<button onclick="abrirWizardNovaEscala('continue')" class="w-full bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold py-2.5 rounded-xl transition cursor-pointer">Gerar escala a partir de ${formatBR(latest.next_start_date)} &rarr;</button>` : ""}
       `;
     } else {
       nextCard.classList.add("hidden");
@@ -1592,6 +1840,8 @@ function renderOverview() {
           `;
         })
         .join("");
+
+  renderNextActionBar();
 }
 
 /* ===================== WIZARD NOVA ESCALA (5 ETAPAS) ===================== */
@@ -1622,11 +1872,6 @@ async function abrirWizardNovaEscala(mode = "auto", customStartISO = null) {
   await onPeriodChange(false);
   await aplicarViradaAutomatica(false);
 
-  // Em virada consecutiva, sugere feriados nacionais se não houver nenhum marcado dentro da janela
-  if ((mode === "continue" || (mode === "auto" && latest) || customStartISO) && countHolidaysInCurrentPeriod() === 0) {
-    await sugerirFeriadosPeriodo(false);
-  }
-
   syncRuleCardStyles();
   goWizardStep(1);
 }
@@ -1637,9 +1882,6 @@ async function usarDataConsecutiva() {
   document.getElementById("startDate").value = latest.next_start_date;
   document.getElementById("numDays").value = latest.num_days || 35;
   await onPeriodChange(true);
-  if (countHolidaysInCurrentPeriod() === 0) {
-    await sugerirFeriadosPeriodo(true);
-  }
   showToast(`Período ajustado para iniciar em ${formatBR(latest.next_start_date)}.`, "success");
 }
 
@@ -1843,12 +2085,12 @@ function validateTeamSetup(checkRules = false) {
   if (shifts.length && employees.length) {
     if (cap.shortfall5 > 0) {
       warnings.push(
-        `Pool 5x2 insuficiente: você tem ${cap.emps5Count} frentista(s) em 5x2, mas precisa de pelo menos ${cap.rec5Total} para cobrir os turnos 5x2 (faltam ${cap.shortfall5}).`
+        `Faltam ${cap.shortfall5} frentista(s) para cobrir as folgas da escala 5x2: hoje há ${cap.emps5Count}, e são necessários pelo menos ${cap.rec5Total}.`
       );
     }
     if (cap.shortfall12 > 0) {
       warnings.push(
-        `Pool 12x36 insuficiente: você tem ${cap.emps12Count} frentista(s) em 12x36, mas precisa de pelo menos ${cap.rec12Total} (2× frentistas/dia por plantão 12x36 — faltam ${cap.shortfall12}).`
+        `Faltam ${cap.shortfall12} frentista(s) na escala 12x36: hoje há ${cap.emps12Count}, e são necessários pelo menos ${cap.rec12Total} (na 12x36 cada plantão precisa de 2 pessoas revezando).`
       );
     }
 
@@ -2153,12 +2395,15 @@ async function onPeriodChange(savePeriod = false) {
     calMonth = dt.getMonth();
 
     const cap = legalWeeklyHoursForISO(startIso);
-    document.getElementById("wizLegalCapBadge").innerHTML = `
+    const capBadge = document.getElementById("wizLegalCapBadge");
+    capBadge.title = "Limite semanal da escala 5x2 definido pela EC nº 141/2026 e Portaria MTE nº 2.041/2026 (44h → 42h → 40h).";
+    capBadge.innerHTML = `
       <span class="w-2 h-2 rounded-full bg-teal-600"></span>
-      Teto semanal EC 141: <strong>${cap}h/sem</strong>
+      Limite por semana: <strong>${cap}h</strong>
     `;
     document.getElementById("wizPeriodRangePreview").innerHTML =
       `Cobertura: <strong>${formatBR(startIso)}</strong> até <strong>${formatBR(endIso)}</strong> (${numDays} dias)`;
+    preMarcarFeriadosNacionais();
   }
 
   renderCalendar();
@@ -2263,13 +2508,17 @@ async function sugerirFeriadosPeriodo(saveAfter = false) {
   const end = parseISODateLocal(endIso);
   const known = getAllKnownHolidaysMap([start.getFullYear(), end.getFullYear()]);
   let added = 0;
+  const dismissed = getDismissedHolidaySet();
   for (const [iso, label] of known) {
-    if (iso >= startIso && iso <= endIso && !selectedHolidays.has(iso)) {
+    if (iso >= startIso && iso <= endIso && !selectedHolidays.has(iso) && isOfficialNationalHolidayLabel(label)) {
       setHolidayEntry(iso, label, false);
+      dismissed.delete(iso);
       added++;
     }
   }
+  saveDismissedHolidaySet(dismissed);
   renderCalendar();
+  if (currentWizardStep === 5) renderWizardReview();
   if (saveAfter) {
     await salvarFeriadosPosto(true);
     showToast(added > 0 ? `${added} feriado(s) nacional(is) adicionado(s) ao período.` : "Nenhum novo feriado nacional encontrado neste período.", "info");
@@ -2277,6 +2526,9 @@ async function sugerirFeriadosPeriodo(saveAfter = false) {
 }
 
 async function limparFeriados() {
+  const dismissed = getDismissedHolidaySet();
+  for (const h of getNationalHolidaysInPeriod()) dismissed.add(h.iso);
+  saveDismissedHolidaySet(dismissed);
   selectedHolidays.clear();
   renderCalendar();
   await salvarFeriadosPosto(false);
@@ -2331,6 +2583,7 @@ function abrirModalNomeFeriado(iso) {
   inp.focus();
   const commit = async () => {
     setHolidayEntry(iso, inp.value.trim(), !!closedChk.checked);
+    setHolidayDismissed(iso, false);
     closeGenericModal();
     renderCalendar();
     await salvarFeriadosPosto(false);
@@ -2340,6 +2593,7 @@ function abrirModalNomeFeriado(iso) {
   if (rmBtn) {
     rmBtn.onclick = async () => {
       selectedHolidays.delete(iso);
+      setHolidayDismissed(iso, true);
       closeGenericModal();
       renderCalendar();
       await salvarFeriadosPosto(false);
@@ -2353,6 +2607,7 @@ function abrirModalNomeFeriado(iso) {
 async function removerFeriado(iso) {
   if (!selectedHolidays.has(iso)) return;
   selectedHolidays.delete(iso);
+  setHolidayDismissed(iso, true);
   renderCalendar();
   await salvarFeriadosPosto(false);
 }
@@ -2439,14 +2694,9 @@ function renderCalendar() {
 
   const suggestBtn = document.getElementById("btnSuggestHolidays");
   if (suggestBtn && startIso) {
-    const startDt = parseISODateLocal(startIso);
-    const endDt = parseISODateLocal(endIso);
-    const knownInWin = getAllKnownHolidaysMap([startDt.getFullYear(), endDt.getFullYear()]);
-    let unadded = 0;
-    for (const iso of knownInWin.keys()) {
-      if (iso >= startIso && iso <= endIso && !selectedHolidays.has(iso)) unadded++;
-    }
-    suggestBtn.textContent = unadded > 0 ? `Sugerir Nacionais (+${unadded})` : "Sugerir Nacionais";
+    const unadded = getNationalHolidaysInPeriod().filter((h) => h.official && !h.marked).length;
+    suggestBtn.textContent = unadded > 0 ? `Remarcar feriados nacionais (+${unadded})` : "Feriados nacionais marcados";
+    suggestBtn.disabled = unadded === 0;
   }
 }
 
@@ -2477,7 +2727,7 @@ function renderWizardAbsences() {
     folga: "bg-sky-100 text-sky-900 border-sky-200",
   };
   el.innerHTML = !items.length
-    ? `<div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-slate-500">Nenhuma ausência cadastrada neste período.<br/>Use "+ Lançar" se algum frentista tiver férias, atestado ou folga.</div>`
+    ? `<div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-slate-500">Nenhuma ausência cadastrada neste período.<br/>Use "+ Programar" se algum frentista tiver férias, atestado ou folga.</div>`
     : items
         .map(
           ({ empIdx, emp, ab }) => `
@@ -2526,6 +2776,75 @@ function abrirSeletorAusenciaRapida() {
 
 /* ===================== REVISÃO & GERAÇÃO ===================== */
 
+const RECOMMENDED_RULES = {
+  prevent24hOvertime: true,
+  preferLunchBackup: true,
+  compensateHolidays: false,
+  allow30Break: false,
+  allow8hRevezamento: false,
+};
+
+function isRulesAtRecommendedDefaults() {
+  return Object.entries(RECOMMENDED_RULES).every(([id, val]) => {
+    const el = document.getElementById(id);
+    return !el || !!el.checked === val;
+  });
+}
+
+function aplicarRegrasRecomendadas() {
+  for (const [id, val] of Object.entries(RECOMMENDED_RULES)) {
+    const el = document.getElementById(id);
+    if (el) el.checked = val;
+  }
+  syncRuleCardStyles();
+  showToast("Regras voltaram ao padrão recomendado.", "success");
+}
+
+function renderReviewHolidaysHtml() {
+  const national = getNationalHolidaysInPeriod();
+  const markedInPeriod = Array.from(selectedHolidays.keys())
+    .filter((iso) => {
+      const { startIso, endIso } = getCurrentPeriodBounds();
+      return startIso && iso >= startIso && iso <= endIso;
+    })
+    .sort((a, b) => a.localeCompare(b));
+  const missingOfficial = national.filter((h) => h.official && !h.marked);
+  const optionalUnmarked = national.filter((h) => !h.official && !h.marked);
+
+  const markedList = markedInPeriod.length
+    ? markedInPeriod
+        .map((iso) => {
+          const e = getHolidayEntry(iso);
+          return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${e?.closed ? "bg-rose-50 border-rose-200 text-rose-900" : "bg-violet-50 border-violet-200 text-violet-900"}"><strong>${formatBR(iso)}</strong>${e?.name ? ` ${esc(e.name)}` : ""}${e?.closed ? " (posto fechado)" : ""}</span>`;
+        })
+        .join(" ")
+    : `<span class="text-slate-500">Nenhum feriado marcado neste período.</span>`;
+
+  const missingHtml = missingOfficial.length
+    ? `<div id="reviewHolidayMissingAlert" class="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2">
+        <div class="font-bold">Atenção: ${missingOfficial.map((h) => `${esc(h.name)} (${formatBR(h.iso)})`).join(", ")} ${missingOfficial.length > 1 ? "estão" : "está"} no período e não ${missingOfficial.length > 1 ? "foram marcados" : "foi marcado"} como feriado.</div>
+        <p>Sem marcar, quem trabalhar nesse dia não recebe a folga extra nem o pagamento em dobro na escala.</p>
+        <button type="button" onclick="sugerirFeriadosPeriodo(true)" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer">Marcar feriados nacionais</button>
+      </div>`
+    : "";
+  const optionalHtml = optionalUnmarked.length
+    ? `<p class="text-[11px] text-slate-600">${optionalUnmarked.map((h) => `${esc(h.name.replace(/\s*\(sugestão\)/i, ""))} (${formatBR(h.iso)})`).join(", ")} só é feriado em algumas cidades. Se for feriado na sua, marque na <button type="button" onclick="goWizardStep(3)" class="text-teal-700 font-semibold underline cursor-pointer">etapa 3</button>.</p>`
+    : "";
+
+  return `
+    <div id="reviewHolidaysPanel" class="rounded-xl border border-slate-200 p-4 bg-white space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-bold uppercase text-slate-500">Feriados neste período</span>
+        <button type="button" onclick="goWizardStep(3)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
+      </div>
+      <div class="flex flex-wrap gap-1.5 text-xs">${markedList}</div>
+      ${missingHtml}
+      ${optionalHtml}
+      ${!national.length ? `<p class="text-[11px] text-slate-500">Nenhum feriado nacional neste período. Tem feriado da sua cidade? Marque na etapa 3.</p>` : ""}
+    </div>
+  `;
+}
+
 function renderWizardReview() {
   const { startIso, numDays, endIso } = getCurrentPeriodBounds();
   const cap = legalWeeklyHoursForISO(startIso);
@@ -2549,13 +2868,13 @@ function renderWizardReview() {
   document.getElementById("wizReviewSummary").innerHTML = `
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
       <div class="flex items-center justify-between gap-2">
-        <span class="text-[11px] font-bold uppercase text-slate-500">Período e Teto Legal</span>
+        <span class="text-[11px] font-bold uppercase text-slate-500">Período</span>
         <button type="button" onclick="goWizardStep(1)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
       </div>
       <div class="font-display text-base font-bold text-slate-900">${formatBR(startIso)} a ${formatBR(endIso)}</div>
-      <div class="text-xs text-slate-600">${numDays} dias • Teto 5x2 EC 141: <strong>${cap}h/sem</strong>${has12 ? ` • <strong>12x36 Art. 59-A</strong>` : ""}</div>
+      <div class="text-xs text-slate-600">${numDays} dias • Limite por semana: <strong>${cap}h</strong>${has12 ? ` • inclui <strong>12x36</strong>` : ""}</div>
       <div class="text-xs ${lastCarryoverData?.found ? "text-emerald-700 font-semibold" : "text-slate-500"}">
-        ${lastCarryoverData?.found ? `Virada automática aplicada (${formatBR(lastCarryoverData.source_end_date)})` : "Sem virada automática anterior"}
+        ${lastCarryoverData?.found ? `Continua da escala que terminou em ${formatBR(lastCarryoverData.source_end_date)}` : "Primeira escala (sem escala anterior para continuar)"}
       </div>
     </div>
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
@@ -2564,7 +2883,7 @@ function renderWizardReview() {
         <button type="button" onclick="goWizardStep(2)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
       </div>
       <div class="font-display text-base font-bold text-slate-900">${shifts.length} turno(s) • ${employees.length} frentistas</div>
-      <div class="text-xs text-slate-600">${men}H • ${women}M (1x1) • Regimes: <strong>${cnt5} em 5x2</strong>${cnt12 > 0 ? ` • <strong class="text-indigo-700">${cnt12} em 12x36</strong>` : ""}</div>
+      <div class="text-xs text-slate-600">${men} homem(ns) • ${women} mulher(es) • <strong>${cnt5} em 5x2</strong>${cnt12 > 0 ? ` • <strong class="text-indigo-700">${cnt12} em 12x36</strong>` : ""}</div>
       <div class="text-xs text-slate-600">Turnos: <strong>${fixedCnt} fixo(s)</strong> • <strong>${varCnt} variável(is)</strong></div>
       ${
         shifts.some(shiftHasCustomCapacity)
@@ -2580,15 +2899,17 @@ function renderWizardReview() {
       <div class="font-display text-base font-bold text-slate-900">${holInPeriod} feriado(s)${countClosedInCurrentPeriod() > 0 ? ` <span class="text-rose-700">(${countClosedInCurrentPeriod()} fechado)</span>` : ""} • ${absItems.length} ausência(s)</div>
       ${
         has12
-          ? `<div class="text-xs text-indigo-900">12x36: <strong>${esc(basisMap[basisSel] || basisSel)}</strong> • Feriados: <strong>${payHol12 ? "Dobra 100% (CCT)" : "Compensados (Art. 59-A)"}</strong></div>`
-          : `<div class="text-xs text-slate-600">Almoço &ge; 3: <strong>${document.getElementById("preferLunchBackup").checked ? "Priorizado" : "Desligado"}</strong></div>`
+          ? `<div class="text-xs text-indigo-900">12x36: <strong>${esc(basisMap[basisSel] || basisSel)}</strong> • Feriados: <strong>${payHol12 ? "pagos em dobro" : "já compensados"}</strong></div>`
+          : `<div class="text-xs text-slate-600">Pessoa extra no almoço: <strong>${document.getElementById("preferLunchBackup").checked ? "sim, quando der" : "não"}</strong></div>`
       }
-      <div class="text-xs text-slate-600">Feriado 5x2: <strong>${document.getElementById("compensateHolidays").checked ? "Folga compensatória" : "Apurar p/ dobro"}</strong></div>
+      <div class="text-xs text-slate-600">Feriado trabalhado (5x2): <strong>${document.getElementById("compensateHolidays").checked ? "folga extra na semana" : "pago em dobro"}</strong></div>
+      <div class="text-xs ${isRulesAtRecommendedDefaults() ? "text-emerald-700" : "text-amber-800"} font-semibold">${isRulesAtRecommendedDefaults() ? "Regras no padrão recomendado" : "Regras alteradas do padrão recomendado"}</div>
     </div>
   `;
 
   const { errors, warnings } = validateTeamSetup(true);
   const alertsHtml = [
+    renderReviewHolidaysHtml(),
     ...errors.map(
       (msg) => `
       <div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex flex-wrap items-center justify-between gap-2">
@@ -2617,7 +2938,7 @@ async function gerarEscala() {
 
   const btn = document.getElementById("btnGenerate");
   btn.disabled = true;
-  btn.innerHTML = `<span class="spinner"></span><span>Otimizando escala (CP-SAT)...</span>`;
+  btn.innerHTML = `<span class="spinner"></span><span>Montando a escala... (leva alguns segundos)</span>`;
 
   try {
     const { startIso, numDays } = getCurrentPeriodBounds();
@@ -2677,7 +2998,7 @@ async function gerarEscala() {
     renderHistoryTable();
     if (isAdminUser()) await carregarAdminDados();
 
-    showToast("Escala gerada e salva no histórico com sucesso!", "success");
+    showToast("Escala gerada como rascunho. Confira e clique em “Publicar para a equipe”.", "success", 6000);
     navigateTo("schedule");
   } catch {
     showWizardError("Erro de comunicação com o servidor ao gerar a escala.");
@@ -2812,10 +3133,10 @@ function syncManualEditUI() {
       statusBadge.classList.remove("hidden");
       if (isPublished) {
         statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300";
-        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-600"></span> Publicada v${lastResult.version || 1} &bull; Congelada`;
+        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-600"></span> Publicada (versão ${lastResult.version || 1}) &bull; equipe já vê`;
       } else {
-        statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-300";
-        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-400"></span> Rascunho${(lastResult.version || 1) > 1 ? ` v${lastResult.version}` : ""}`;
+        statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300";
+        statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span> Rascunho${(lastResult.version || 1) > 1 ? ` (versão ${lastResult.version})` : ""} &bull; equipe ainda não vê`;
       }
     }
   }
@@ -2828,14 +3149,14 @@ function syncManualEditUI() {
       frozenBanner.innerHTML = `
         <div class="rounded-2xl border ${valid ? "border-emerald-300 bg-emerald-50/80 text-emerald-950" : "border-red-300 bg-red-50 text-red-950"} p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div class="space-y-0.5 text-xs">
-            <div class="font-bold flex flex-wrap items-center gap-2">
-              <span>${valid ? "Escala Publicada e Congelada • Assinatura SHA-256 Íntegra" : "Atenção: Assinatura SHA-256 diverge do cadastro/escala atual"}</span>
-              ${hashShort ? `<code class="px-2 py-0.5 rounded bg-white/80 border border-emerald-200 text-[11px] font-mono text-slate-800">${esc(hashShort)}&hellip;</code>` : ""}
+            <div class="font-bold text-sm">
+              ${valid ? "Escala publicada — a equipe já pode ver no celular" : "Atenção: a escala publicada não confere com o cadastro atual"}
             </div>
             <div class="text-[11px] opacity-85">
               Versão <strong>v${lastResult.version || 1}</strong> publicada por <strong>${esc(lastResult.published_by || "sistema")}</strong>${lastResult.published_at ? ` em ${esc(formatDateTimeBR(lastResult.published_at))}` : ""}${lastResult.effective_from && (lastResult.version || 1) > 1 ? ` • retificada a partir de ${esc(formatBR(lastResult.effective_from))}${lastResult.retification_reason ? ` (${esc(lastResult.retification_reason)})` : ""}` : ""}.
               ${canEditCurrent() ? "Para mudar daqui para frente use <strong>Retificar</strong>: dias que já passaram ficam travados e a equipe é avisada de cada mudança." : ""}
             </div>
+            ${hashShort ? legalDetailsHtml("Assinatura digital", `<p>${valid ? "Assinatura SHA-256 íntegra" : "Assinatura SHA-256 diverge do cadastro/escala atual"}: <code class="font-mono">${esc(hashShort)}&hellip;</code></p>`) : ""}
           </div>
           <div class="flex flex-wrap gap-2 shrink-0">
             <button type="button" onclick="abrirHistoricoVersoes()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 cursor-pointer">Versões &amp; ciência</button>
@@ -2855,7 +3176,7 @@ function syncManualEditUI() {
     } else {
       pubBtn.classList.remove("hidden");
       pubBtn.disabled = manualEditMode || errC > 0;
-      pubBtn.title = errC > 0 ? "Corrija os erros de consistência antes de publicar/congelar" : "Congela a escala com assinatura criptográfica SHA-256 do laudo";
+      pubBtn.title = errC > 0 ? "Corrija os problemas apontados no mural antes de publicar" : "Libera a escala para a equipe ver no celular";
     }
   }
   if (reopenBtn) {
@@ -2897,12 +3218,18 @@ async function publicarEscalaAtual() {
   const readiness = lastResult.integration_readiness;
   const missingNote =
     readiness && readiness.missing_external_id_count > 0
-      ? ` Obs.: ${readiness.missing_external_id_count} frentista(s) ainda estão sem CPF/Matrícula (não impede publicar, mas pode ser preenchido depois para integração com Folha/eSocial).`
+      ? `<p>${readiness.missing_external_id_count} frentista(s) ainda estão sem CPF/Matrícula. Não impede publicar; preencha depois se for integrar com Folha/eSocial.</p>`
       : "";
   openConfirmModal({
-    title: "Publicar e congelar escala?",
-    message: `A escala será congelada contra edições diretas e receberá assinatura criptográfica SHA-256 no Laudo Técnico-Trabalhista. Se este posto for pagante ativo com envio automático habilitado, os webhooks/interfaces configurados serão notificados.${missingNote}`,
-    confirmLabel: "Publicar & Assinar SHA-256",
+    title: "Publicar a escala para a equipe?",
+    message:
+      "Depois de publicada, a equipe passa a ver a escala no celular e ela fica fechada para edição direta. Mudanças futuras são feitas por “Retificar”, e a equipe é avisada de cada mudança.",
+    confirmLabel: "Publicar para a equipe",
+    detailsHtml: legalDetailsHtml(
+      "Detalhes técnicos e legais",
+      `<p>A versão publicada recebe uma assinatura digital (hash SHA-256) gravada no Laudo Técnico-Trabalhista, que comprova que a escala não foi alterada depois.</p>
+       <p>Em postos com plano ativo e envio automático configurado, os webhooks/integrações são notificados.</p>${missingNote}`
+    ),
     onConfirm: async () => {
       const res = await fetch(`/api/schedules/${activeScheduleId}/publish`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
@@ -2924,13 +3251,18 @@ async function publicarEscalaAtual() {
         const okWh = disp.webhook_result?.sent;
         showToast(
           okWh
-            ? "Escala publicada, assinada (SHA-256) e webhook disparado com sucesso!"
-            : `Escala publicada e assinada (SHA-256), porém o webhook retornou: ${disp.webhook_result?.error || "falha"}.`,
+            ? "Escala publicada para a equipe e enviada à integração configurada."
+            : `Escala publicada para a equipe, mas a integração (webhook) retornou: ${disp.webhook_result?.error || "falha"}.`,
           okWh ? "success" : "warning",
           6500
         );
       } else {
-        showToast("Escala publicada e congelada com assinatura SHA-256!", "success");
+        showToast("Escala publicada! Agora envie o link para cada frentista ver no celular.", "success", 6000);
+      }
+      renderOverview();
+      await carregarResumoAcessosEquipe();
+      if ((crewAccessSummary?.employees || []).some((e) => !e.has_link)) {
+        abrirModalAppEquipe();
       }
     },
   });
@@ -2939,9 +3271,10 @@ async function publicarEscalaAtual() {
 async function reabrirEscalaAtual() {
   if (!activeScheduleId || !lastResult) return;
   openConfirmModal({
-    title: "Reabrir escala para rascunho?",
-    message: "A assinatura SHA-256 atual será limpa para permitir edições manuais ou aplicação de atestados. Você poderá publicar novamente depois de concluir os ajustes.",
-    confirmLabel: "Reabrir Rascunho",
+    title: "Reabrir a escala para edição?",
+    message: "A escala volta a ser rascunho para você editar ou lançar atestados. Ao terminar, publique de novo para a equipe ver a versão nova.",
+    confirmLabel: "Reabrir para edição",
+    detailsHtml: legalDetailsHtml("Detalhes técnicos", "<p>A assinatura digital (SHA-256) da versão publicada é limpa e uma nova é gerada na próxima publicação.</p>"),
     onConfirm: async () => {
       const res = await fetch(`/api/schedules/${activeScheduleId}/reopen`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
@@ -2958,7 +3291,8 @@ async function reabrirEscalaAtual() {
       renderSchedulePicker();
       renderHistoryTable();
       renderResult(lastResult);
-      showToast("Escala reaberta para rascunho. Edições liberadas.", "info");
+      showToast("Escala reaberta para edição. Lembre de publicar de novo no final.", "info");
+      renderOverview();
     },
   });
 }
@@ -3403,15 +3737,15 @@ function renderResult(data, preserveManual = false) {
       <div class="text-[11px] text-slate-500 mt-0.5">${firstDay} a ${lastDay}</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-      <div class="text-xs font-semibold text-slate-500 uppercase">Conformidade &amp; Teto</div>
+      <div class="text-xs font-semibold text-slate-500 uppercase" title="Limite semanal da EC nº 141/2026">Limite de horas</div>
       <div class="font-display text-xl font-extrabold mt-1 ${errC > 0 ? "text-red-600" : "text-teal-700"}">${errC > 0 ? `${errC} erro(s)` : `${data.legal_weekly_cap}h/sem`}</div>
-      <div class="text-[11px] text-slate-500 mt-0.5">${errC > 0 ? "Requer revisão de consistência" : "100% dentro do limite EC 141"}</div>
+      <div class="text-[11px] text-slate-500 mt-0.5">${errC > 0 ? "Precisa de revisão" : "Todos dentro do limite por semana"}</div>
     </div>
     ${desiredKpiHtml}
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-      <div class="text-xs font-semibold text-slate-500 uppercase">Dias c/ Almoço Apertado</div>
-      <div class="font-display text-xl font-extrabold mt-1 ${data.lunch_alert_days > 0 ? "text-amber-600" : "text-emerald-600"}">${data.lunch_alert_days} dias</div>
-      <div class="text-[11px] text-slate-500 mt-0.5">Turnos com menos de 3 pessoas</div>
+      <div class="text-xs font-semibold text-slate-500 uppercase" title="Informativo: não impede publicar">Almoço com menos de 3</div>
+      <div class="font-display text-xl font-extrabold mt-1 text-slate-800">${data.lunch_alert_days} dias</div>
+      <div class="text-[11px] text-slate-500 mt-0.5">Só informativo: não impede publicar</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Trocas de Turno</div>
@@ -5823,7 +6157,7 @@ function confirmarExcluirEscala(id, startLabel) {
       renderSchedulePicker();
       renderHistoryTable();
       renderOverview();
-      renderTopbarActions();
+      renderNextActionBar();
       showToast("Escala removida do histórico.", "success");
     },
   });
@@ -6823,13 +7157,15 @@ async function abrirModalAppEquipe() {
     showToast(extractApiError(data, "Erro ao carregar acessos da equipe."), "error");
     return;
   }
+  crewAccessSummary = data;
+  renderNextActionBar();
   const rows = (data.employees || [])
     .map(
       (e) => `
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200">
         <div>
           <div class="text-xs font-bold text-slate-900">${esc(e.name)}</div>
-          <div class="text-[11px] text-slate-500">${e.has_link ? `Link ativo${e.last_seen_at ? ` • último acesso ${esc(formatDateTimeBR(e.last_seen_at))}` : " • ainda não acessou"}` : "Sem link"}${e.pending_acknowledgements ? ` • <span class="text-amber-700 font-semibold">${e.pending_acknowledgements} aviso(s) sem ciência</span>` : ""}</div>
+          <div class="text-[11px] text-slate-500">${e.has_link ? `Link ativo${e.last_seen_at ? ` • último acesso ${esc(formatDateTimeBR(e.last_seen_at))}` : " • ainda não acessou"}` : "Ainda não recebeu o link"}${e.has_link && e.pending_acknowledgements ? ` • <span class="text-amber-700 font-semibold">ainda não confirmou que viu ${e.pending_acknowledgements} aviso(s)</span>` : ""}</div>
           <div id="crewLink-${esc(e.employee_id)}"></div>
         </div>
         <div class="flex gap-1.5 shrink-0">
@@ -6840,7 +7176,7 @@ async function abrirModalAppEquipe() {
     )
     .join("");
   openGenericModal({
-    title: "App da Equipe — acesso dos frentistas",
+    title: "Enviar a escala para a equipe",
     wide: true,
     bodyHtml: `
       <div class="space-y-3 text-xs">
@@ -6872,7 +7208,8 @@ async function gerarLinkAppEquipe(empId, empName) {
       </div>
       <p class="text-[10px] text-slate-500 mt-0.5">O link só é exibido agora. Se perder, gere um novo.</p>`;
   }
-  showToast(`Link de ${empName} gerado.`, "success");
+  showToast(`Link de ${empName} gerado. Envie pelo WhatsApp.`, "success");
+  carregarResumoAcessosEquipe();
 }
 
 async function revogarLinkAppEquipe(empId) {
@@ -6883,6 +7220,7 @@ async function revogarLinkAppEquipe(empId) {
   }
   showToast("Acesso revogado.", "info");
   abrirModalAppEquipe();
+  carregarResumoAcessosEquipe();
 }
 
 /* ---------- Solicitações da equipe (caixa do gerente) ---------- */

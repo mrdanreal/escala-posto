@@ -1,7 +1,7 @@
 """Testes de contrato e regressão contra redundância de botões/CTAs nas telas da SPA.
 
 Garante que cada tela da SPA (/app) exiba apenas uma instância clara de cada ação principal,
-eliminando duplicações entre o cabeçalho (#topbarActions) e o corpo da própria tela, bem como
+eliminando duplicações entre o cabeçalho (#nextActionBar, "Próximo passo") e o corpo da própria tela, bem como
 duplicações internas em sub-abas e banners contextuais.
 """
 
@@ -146,7 +146,8 @@ def test_html_e_js_sem_ctas_redundantes_nas_telas(tmp_path, monkeypatch):
     assert "Ir para Nova Escala" not in html
 
     # Controles essenciais preservados
-    assert 'id="topbarActions"' in html
+    assert 'id="nextActionBar"' in html
+    assert 'id="topbarActions"' not in html
     assert 'id="nav-wizard"' in html
     assert 'id="scheduleEmptyCta"' in html
     assert 'id="btnPublishSchedule"' in html
@@ -169,30 +170,34 @@ def test_html_e_js_sem_ctas_redundantes_nas_telas(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("role", ["admin", "gerente", "superadmin"])
-def test_topbar_actions_sem_duplicacao_em_todas_as_telas_com_e_sem_historico(role):
+def test_next_action_bar_um_unico_cta_por_tela_e_oculto_no_assistente(role):
     res = _run_app_harness(f"""
   vm.runInContext(`
     currentUser = {{ username: "{role}_user", role: "{role}" }};
     stations = [{{ id: 1, name: "Posto Central", code: "PC" }}];
     adminUsers = [];
     currentStationId = 1;
-    shifts = [{{ name: "Manhã", start_hhmm: "06:00", end_hhmm: "14:20", break_minutes: 60, min_staff: 2, regime: "5x2" }}];
-    employees = [{{ id: "E1", name: "Ana", gender: "F", fixed_shift: "Manhã", work_regime: "5x2", absences: [] }}];
-    stationHistory = [{{ id: 10, start_date: "2026-12-01", num_days: 31, created_by: "{role}_user" }}];
+    shifts = [{{ name: "Manhã", start_hhmm: "06:00", end_hhmm: "14:20", break_minutes: 60, min_staff: 1, regime: "5x2" }}];
+    persistedShifts = shifts;
+    employees = [
+      {{ id: "E1", name: "Ana", gender: "F", fixed_shift: "Manhã", work_regime: "5x2", absences: [] }},
+      {{ id: "E2", name: "Caio", gender: "M", fixed_shift: "Manhã", work_regime: "5x2", absences: [] }},
+    ];
+    stationHistory = [{{ id: 10, start_date: "2026-12-01", num_days: 31, created_by: "{role}_user", status: "draft" }}];
   `, ctx);
 
   const views = ["overview", "schedule", "team", "absences", "history", "wizard", "admin", "superadmin"];
   const withHistory = {{}};
   for (const v of views) {{
-    vm.runInContext(`renderTopbarActions("${{v}}")`, ctx);
-    withHistory[v] = elements.topbarActions.innerHTML;
+    vm.runInContext(`renderNextActionBar("${{v}}")`, ctx);
+    withHistory[v] = {{ html: elements.nextActionBar.innerHTML, key: elements.nextActionBar.dataset.nextAction || null, hidden: elements.nextActionBar.classList.contains("hidden") }};
   }}
 
   vm.runInContext(`stationHistory = [];`, ctx);
   const withoutHistory = {{}};
   for (const v of views) {{
-    vm.runInContext(`renderTopbarActions("${{v}}")`, ctx);
-    withoutHistory[v] = elements.topbarActions.innerHTML;
+    vm.runInContext(`renderNextActionBar("${{v}}")`, ctx);
+    withoutHistory[v] = {{ html: elements.nextActionBar.innerHTML, hidden: elements.nextActionBar.classList.contains("hidden") }};
   }}
 
   vm.runInContext(`renderScheduleEmptyCta();`, ctx);
@@ -201,28 +206,33 @@ def test_topbar_actions_sem_duplicacao_em_todas_as_telas_com_e_sem_historico(rol
   return {{ withHistory, withoutHistory, emptyScheduleCta }};
 """)
 
-    # Telas que já têm CTA próprio (overview) ou não devem exibir o CTA de nova escala (wizard, admin, superadmin)
-    for v in ("overview", "wizard", "admin", "superadmin"):
-        assert res["withHistory"][v] == "", f"topbarActions deveria ficar vazio em {v}"
-        assert res["withoutHistory"][v] == "", f"topbarActions deveria ficar vazio em {v}"
+    # No assistente e no painel do superadmin a barra some (o assistente tem seu próprio fluxo)
+    for v in ("wizard", "superadmin"):
+        assert res["withHistory"][v]["html"] == ""
+        assert res["withHistory"][v]["hidden"] is True
+        assert res["withoutHistory"][v]["html"] == ""
 
-    # Telas operacionais exibem exatamente 1 botão no topbar com rótulo e modo corretos
-    for v in ("schedule", "team", "absences", "history"):
-        html_with = res["withHistory"][v]
+    # Nas demais telas: exatamente 1 botão, o mesmo "Próximo passo" em todas
+    for v in ("overview", "schedule", "team", "absences", "history", "admin"):
+        html_with = res["withHistory"][v]["html"]
         assert html_with.count("<button") == 1
-        assert "+ Próximo Período" in html_with
-        assert "abrirWizardNovaEscala('continue')" in html_with
+        assert "Próximo passo" in html_with
+        assert "Publicar escala" in html_with
+        assert "irParaPublicarEscala(10)" in html_with
+        assert res["withHistory"][v]["key"] == "publish"
 
-        html_without = res["withoutHistory"][v]
+        html_without = res["withoutHistory"][v]["html"]
         assert html_without.count("<button") == 1
-        assert "+ Nova Escala" in html_without
+        assert "Gerar escala" in html_without
         assert "abrirWizardNovaEscala('fresh')" in html_without
+        # CTA antigo do topo não existe mais
+        assert "+ Próximo Período" not in html_without
+        assert "+ Nova Escala" not in html_without
 
-    # Empty state da tela de Escalas continua preservado
     assert "+ Criar Primeira Escala" in res["emptyScheduleCta"]
 
 
-def test_topbar_actions_vazio_para_perfil_somente_leitura():
+def test_next_action_bar_vazio_para_perfil_somente_leitura():
     res = _run_app_harness("""
   vm.runInContext(`
     currentUser = { username: "leitor", role: "usuario" };
@@ -234,8 +244,8 @@ def test_topbar_actions_vazio_para_perfil_somente_leitura():
   const views = ["overview", "schedule", "team", "absences", "history"];
   const out = {};
   for (const v of views) {
-    vm.runInContext(`renderTopbarActions("${v}")`, ctx);
-    out[v] = elements.topbarActions.innerHTML;
+    vm.runInContext(`renderNextActionBar("${v}")`, ctx);
+    out[v] = elements.nextActionBar.innerHTML;
   }
   return out;
 """)

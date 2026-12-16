@@ -421,7 +421,7 @@
       </div>
 
       <!-- Topbar Contextual -->
-      <header class="bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
+      <header class="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 sticky top-0 z-30 no-print">
         <div class="flex items-center gap-3 min-w-0">
           <button onclick="toggleMobileSidebar(true)" class="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer" aria-label="Abrir menu">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
@@ -431,7 +431,7 @@
             <p id="pageSubtitle" class="text-xs text-slate-500 truncate"></p>
           </div>
         </div>
-        <div id="topbarActions" class="flex items-center gap-2 shrink-0"></div>
+        <div id="nextActionBar" class="hidden" role="region" aria-label="Próximo passo"></div>
       </header>
 
       <!-- Conteúdo das Views -->
@@ -506,7 +506,7 @@
             <button type="button" id="stepBtn-1" onclick="goWizardStep(1)" class="step-pill active">
               <span class="step-num">1</span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 leading-tight">Período &amp; Virada</div>
+                <div class="text-xs font-bold text-slate-900 leading-tight">Período</div>
                 <div class="step-sub text-[11px] text-slate-500 truncate">Datas e continuidade</div>
               </div>
             </button>
@@ -521,14 +521,14 @@
               <span class="step-num">3</span>
               <div class="min-w-0">
                 <div class="text-xs font-bold text-slate-900 leading-tight">Feriados &amp; Ausências</div>
-                <div class="step-sub text-[11px] text-slate-500 truncate">Calendário e férias</div>
+                <div class="step-sub text-[11px] text-slate-500 truncate">Nacionais já marcados</div>
               </div>
             </button>
             <button type="button" id="stepBtn-4" onclick="goWizardStep(4)" class="step-pill">
               <span class="step-num">4</span>
               <div class="min-w-0">
                 <div class="text-xs font-bold text-slate-900 leading-tight">Regras Legais</div>
-                <div class="step-sub text-[11px] text-slate-500 truncate">CLT 5x2, CCT e almoço</div>
+                <div class="step-sub text-[11px] text-slate-500 truncate">Padrão recomendado já marcado</div>
               </div>
             </button>
             <button type="button" id="stepBtn-5" onclick="goWizardStep(5)" class="step-pill">
@@ -547,7 +547,7 @@
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
                 <h2 class="font-display text-lg font-bold text-slate-900">1. Escolha o período da nova escala</h2>
-                <p class="text-xs text-slate-500">Para novas escalas consecutivas, continue automaticamente do dia seguinte à última escala salva.</p>
+                <p class="text-xs text-slate-500">Se já existe uma escala, a nova começa no dia seguinte ao fim dela.</p>
               </div>
               <div id="wizLegalCapBadge" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-xs font-semibold shrink-0"></div>
             </div>
@@ -555,7 +555,7 @@
             <!-- Modo Rápido: Continuar vs Personalizado -->
             <div id="wizContinueBanner" class="hidden rounded-xl border border-teal-200 bg-teal-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div class="space-y-0.5">
-                <div class="text-xs font-bold uppercase tracking-wider text-teal-800">Virada Consecutiva Disponível</div>
+                <div class="text-xs font-bold uppercase tracking-wider text-teal-800">Continuar da escala anterior</div>
                 <p id="wizContinueText" class="text-sm text-teal-950 font-medium"></p>
               </div>
               <button type="button" onclick="usarDataConsecutiva()" class="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer shrink-0">
@@ -590,8 +590,8 @@
               <div class="md:col-span-7 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
                 <div class="flex items-center justify-between gap-2">
                   <div>
-                    <h3 class="text-sm font-bold text-slate-900">Continuidade (Virada de Mês)</h3>
-                    <p class="text-[11px] text-slate-500">Evita quebrar limite de 6 dias seguidos ou rodízio de domingos entre escalas.</p>
+                    <h3 class="text-sm font-bold text-slate-900">Ligação com a escala anterior</h3>
+                    <p class="text-[11px] text-slate-500">O sistema lembra quem terminou a escala anterior trabalhando, para ninguém passar de 6 dias seguidos nem repetir domingo.</p>
                   </div>
                   <button type="button" onclick="aplicarViradaAutomatica(true)" class="text-xs font-semibold text-teal-700 hover:text-teal-900 bg-white border border-slate-200 px-2.5 py-1.5 rounded-lg cursor-pointer shrink-0">
                     Reverificar
@@ -629,7 +629,7 @@
                 <div class="flex items-center justify-between gap-2">
                   <div>
                     <h3 class="text-sm font-bold text-slate-900">Turnos do Posto (<span id="wizShiftCount">0</span>)</h3>
-                    <p class="text-[11px] text-slate-500">Após meia-noite use &ge; 24:00 (ex.: 22:00 às 30:00).</p>
+                    <p class="text-[11px] text-slate-500">Turno que passa da meia-noite: some 24 à hora final (ex.: 22h às 6h = 22:00 às 30:00).</p>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <button type="button" onclick="confirmarRestaurarTurnosPadrao()" title="Restaurar 2 turnos padrão (Manhã 2/dia e Tarde 2/dia)" class="text-xs bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Padrão</button>
@@ -645,7 +645,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 class="text-sm font-bold text-slate-900">Frentistas (<span id="wizEmpCount">0</span>)</h3>
-                    <p class="text-[11px] text-slate-500">Mulheres (F): domingos 1x1 (Art. 386 CLT) • 5x2 e 12x36 não cruzam entre si.</p>
+                    <p class="text-[11px] text-slate-500" title="Art. 386 da CLT">Mulheres folgam 1 domingo sim, 1 não. Quem é 5x2 não cobre turno 12x36 (e vice-versa).</p>
                   </div>
                   <button type="button" onclick="addEmployee()" class="text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer shrink-0">+ Frentista</button>
                 </div>
@@ -657,8 +657,8 @@
                         <th class="py-2 pr-2 font-semibold">Gênero</th>
                         <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha acordo/CCT arquivado no RH)">Regime</th>
                         <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio dentro do mesmo regime)">Modo / Turno</th>
-                        <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos na escala anterior">Dom. ant.</th>
-                        <th class="py-2 pr-2 font-semibold" title="5x2: dias seguidos na escala anterior. 12x36: trabalhou no último dia do período anterior?">Virada</th>
+                        <th class="py-2 pr-2 font-semibold" title="Quantos domingos seguidos trabalhou no fim da escala anterior">Domingos seguidos</th>
+                        <th class="py-2 pr-2 font-semibold" title="5x2: dias seguidos trabalhados no fim da escala anterior. 12x36: trabalhou no último dia da escala anterior?">Dias seguidos</th>
                         <th class="py-2"></th>
                       </tr>
                     </thead>
@@ -678,7 +678,7 @@
           <div id="wizardStep-3" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
               <h2 class="font-display text-lg font-bold text-slate-900">3. Feriados, datas de posto fechado e férias / folgas</h2>
-              <p class="text-xs text-slate-500">Marque feriados locais ou datas em que o posto ficará fechado (sem operação) e confira férias programadas, folgas solicitadas ou afastamentos no período.</p>
+              <p class="text-xs text-slate-500"><strong class="text-slate-700">Os feriados nacionais do período já vêm marcados.</strong> Acrescente feriados da sua cidade ou dias de posto fechado clicando no dia, e confira férias e folgas.</p>
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -694,7 +694,7 @@
                   </div>
                   <div class="flex items-center gap-1.5">
                     <button id="btnSuggestHolidays" type="button" onclick="sugerirFeriadosPeriodo(true)" class="text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 rounded-lg font-semibold cursor-pointer">
-                      Sugerir Nacionais
+                      Feriados nacionais marcados
                     </button>
                     <button type="button" onclick="limparFeriados()" class="text-xs bg-white hover:bg-slate-100 border border-slate-200 px-2.5 py-1.5 rounded-lg cursor-pointer">
                       Limpar
@@ -749,12 +749,20 @@
           <!-- ETAPA 4: REGRAS LEGAIS -->
           <div id="wizardStep-4" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
-              <h2 class="font-display text-lg font-bold text-slate-900">4. Regras trabalhistas e cobertura operacional</h2>
-              <p class="text-xs text-slate-500">As restrições obrigatórias da CLT (5x2: máx. 6 dias, 11h, Súmula 110; 12x36: máx. 12h e 36h ininterruptas; Mulheres 1x1 nos domingos) são aplicadas automaticamente.</p>
+              <h2 class="font-display text-lg font-bold text-slate-900">4. Regras da escala</h2>
+              <p class="text-xs text-slate-500">As regras obrigatórias da CLT já são aplicadas sozinhas: no máximo 6 dias seguidos, 11h de descanso entre turnos e rodízio de domingos.</p>
+              <details class="legal-details mt-2"><summary>Ver base legal</summary><div class="legal-details-body">
+                <p>5x2: Art. 67 e 66 da CLT (descanso semanal e 11h entre jornadas), Súmula 110 do TST e limite semanal da EC nº 141/2026. 12x36: Art. 59-A da CLT (máx. 12h e 36h de descanso). Mulheres: Art. 386 da CLT (domingos alternados).</p>
+              </div></details>
+            </div>
+
+            <div id="wizRecommendedBanner" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+              <span><strong>Padrão recomendado já vem marcado.</strong> Na dúvida, não mexa: só mude se o sindicato (convenção coletiva) do seu posto permitir.</span>
+              <button type="button" onclick="aplicarRegrasRecomendadas()" class="bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer shrink-0">Usar padrão recomendado</button>
             </div>
 
             <div class="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
-              <span><strong>Regime (5x2 / 12x36) e Turno Fixo vs. Variável:</strong> definidos individualmente na Etapa 2 (ou em Equipe &amp; Turnos).</span>
+              <span><strong>5x2 ou 12x36, turno fixo ou rodízio:</strong> escolha para cada frentista na Etapa 2.</span>
               <button type="button" onclick="goWizardStep(2)" class="text-teal-800 font-semibold hover:underline cursor-pointer">Ajustar por frentista &rarr;</button>
             </div>
 
@@ -763,19 +771,19 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-700 text-white">Regime 12x36 Ativo</span>
-                  <h3 class="text-sm font-bold text-indigo-950 mt-1">Parâmetros Legais da Escala 12x36 (Art. 59-A CLT / STF ADI 5994)</h3>
+                  <h3 class="text-sm font-bold text-indigo-950 mt-1" title="Art. 59-A CLT / STF ADI 5994">Configuração da escala 12x36</h3>
                 </div>
               </div>
 
               <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 <div class="bg-white rounded-xl border border-indigo-200/80 p-3.5 space-y-1.5">
-                  <label for="regime12x36LegalBasis" class="block text-xs font-bold text-slate-800">Instrumento Jurídico Autorizador (Laudo / SHA-256)</label>
+                  <label for="regime12x36LegalBasis" class="block text-xs font-bold text-slate-800">O que autoriza a 12x36 no seu posto?</label>
                   <select id="regime12x36LegalBasis" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs bg-white font-medium">
                     <option value="acordo_individual">Acordo Individual Escrito (Art. 59-A CLT / ADI 5994 STF)</option>
                     <option value="cct">Convenção Coletiva de Trabalho (CCT — SINPOSPETRO)</option>
                     <option value="act">Acordo Coletivo de Trabalho (ACT)</option>
                   </select>
-                  <p class="text-[11px] text-slate-500">Registrado no Laudo Técnico-Trabalhista e congelado na assinatura SHA-256 da escala.</p>
+                  <p class="text-[11px] text-slate-500">Fica registrado no laudo da escala publicada.</p>
                 </div>
 
                 <div class="bg-white rounded-xl border border-indigo-200/80 p-3.5 space-y-1.5">
@@ -791,8 +799,8 @@
                 <label class="rule-card bg-white" id="card-payHolidays100In12x36Cct">
                   <input id="payHolidays100In12x36Cct" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-indigo-700 focus:ring-indigo-600" />
                   <div>
-                    <div class="text-xs font-bold text-slate-900">Pagar feriados em dobro (100%) na 12x36 conforme CCT</div>
-                    <p class="text-[11px] text-slate-500 mt-0.5">Por padrão (Art. 59-A § único CLT), feriados na 12x36 são considerados compensados. Marque apenas se a CCT do sindicato exigir dobra 100%.</p>
+                    <div class="text-xs font-bold text-slate-900">Pagar feriados em dobro na 12x36</div>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Normalmente o feriado já é compensado na 12x36 (Art. 59-A da CLT). Marque só se a convenção do sindicato exigir pagamento em dobro.</p>
                   </div>
                 </label>
 
@@ -813,41 +821,47 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <label class="rule-card selected" id="card-prevent24hOvertime">
                 <input id="prevent24hOvertime" type="checkbox" checked onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
-                <div>
-                  <div class="text-sm font-bold text-slate-900">Bloquear excesso em janela móvel de 24h</div>
-                  <p class="text-xs text-slate-500 mt-0.5">Recomendado. Impede que trocas de turno somem mais que o limite diário dentro de 24 horas corridas (evita hora extra oculta).</p>
+                <div class="min-w-0">
+                  <div class="text-sm font-bold text-slate-900">Evitar hora extra escondida na troca de turno</div>
+                  <span class="rule-rec-tag rule-rec-on">Recomendado: ligado</span>
+                  <p class="text-xs text-slate-600 mt-1">Ninguém trabalha mais que o limite do dia dentro de 24 horas, mesmo trocando de turno.</p>
+                  <details class="legal-details mt-1.5"><summary>Base legal</summary><div class="legal-details-body"><p>Art. 58 e 59 da CLT (limite diário e horas extras). Considera uma janela móvel de 24h entre turnos.</p></div></details>
                 </div>
               </label>
-
               <label class="rule-card selected" id="card-preferLunchBackup">
                 <input id="preferLunchBackup" type="checkbox" checked onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
-                <div>
-                  <div class="text-sm font-bold text-slate-900">Priorizar &ge; 3 frentistas por turno (Almoço)</div>
-                  <p class="text-xs text-slate-500 mt-0.5">Busca manter cobertura confortável durante o intervalo intrajornada sem inviabilizar turnos com mínimo de 1 ou 2 pessoas.</p>
+                <div class="min-w-0">
+                  <div class="text-sm font-bold text-slate-900">Tentar ter 3 pessoas no turno (cobertura do almoço)</div>
+                  <span class="rule-rec-tag rule-rec-on">Recomendado: ligado</span>
+                  <p class="text-xs text-slate-600 mt-1">Quando possível, coloca uma pessoa a mais para cobrir o almoço. Não impede gerar se não der.</p>
+                  <details class="legal-details mt-1.5"><summary>Base legal</summary><div class="legal-details-body"><p>Art. 71 da CLT (intervalo para refeição). É uma preferência de cobertura, não uma obrigação legal.</p></div></details>
                 </div>
               </label>
-
               <label class="rule-card" id="card-compensateHolidays">
                 <input id="compensateHolidays" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
-                <div>
-                  <div class="text-sm font-bold text-slate-900">Folga compensatória automática em feriados</div>
-                  <p class="text-xs text-slate-500 mt-0.5">Concede uma folga extra na própria semana do feriado trabalhado (Súmula 146 TST), em vez de apurar para pagamento em dobro.</p>
+                <div class="min-w-0">
+                  <div class="text-sm font-bold text-slate-900">Dar folga extra em vez de pagar o feriado em dobro</div>
+                  <span class="rule-rec-tag rule-rec-off">Recomendado: desligado</span>
+                  <p class="text-xs text-slate-600 mt-1">Quem trabalhar no feriado ganha uma folga na mesma semana. Desligado: o feriado trabalhado fica para pagamento em dobro.</p>
+                  <details class="legal-details mt-1.5"><summary>Base legal</summary><div class="legal-details-body"><p>Súmula 146 do TST e Lei 605/49 (feriado trabalhado sem folga compensatória é pago em dobro).</p></div></details>
                 </div>
               </label>
-
               <label class="rule-card" id="card-allow30Break">
                 <input id="allow30Break" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
-                <div>
-                  <div class="text-sm font-bold text-slate-900">Permitir intervalo de 30 min (CCT / ACT)</div>
-                  <p class="text-xs text-slate-500 mt-0.5">Marque somente se a convenção coletiva do sindicato autorizar redução do intervalo intrajornada (&gt;6h) para 30 minutos.</p>
+                <div class="min-w-0">
+                  <div class="text-sm font-bold text-slate-900">Almoço de 30 minutos</div>
+                  <span class="rule-rec-tag rule-rec-off">Recomendado: desligado</span>
+                  <p class="text-xs text-slate-600 mt-1">Só ligue se a convenção do sindicato do seu posto permitir almoço de 30 min (o normal é 1 hora).</p>
+                  <details class="legal-details mt-1.5"><summary>Base legal</summary><div class="legal-details-body"><p>Art. 71 e Art. 611-A, III da CLT (redução do intervalo para no mínimo 30 min por convenção ou acordo coletivo — CCT/ACT).</p></div></details>
                 </div>
               </label>
-
               <label class="rule-card" id="card-allow8hRevezamento">
                 <input id="allow8hRevezamento" type="checkbox" onchange="syncRuleCardStyles()" class="mt-0.5 rounded text-teal-700 focus:ring-teal-600" />
-                <div>
-                  <div class="text-sm font-bold text-slate-900">Revezamento com turno noturno até 8h (CCT)</div>
-                  <p class="text-xs text-slate-500 mt-0.5">Sem CCT (OJ 360 TST), o rodízio com turno noturno limita a jornada diária a 6h. Marque somente se houver previsão coletiva.</p>
+                <div class="min-w-0">
+                  <div class="text-sm font-bold text-slate-900">Rodízio com turno da noite de até 8 horas</div>
+                  <span class="rule-rec-tag rule-rec-off">Recomendado: desligado</span>
+                  <p class="text-xs text-slate-600 mt-1">Só ligue se a convenção do sindicato permitir. Sem ela, quem reveza com o turno da noite trabalha no máximo 6h por dia.</p>
+                  <details class="legal-details mt-1.5"><summary>Base legal</summary><div class="legal-details-body"><p>Art. 7º, XIV da Constituição e OJ 360 da SDI-1 do TST (turno ininterrupto de revezamento: 6h, salvo negociação coletiva — CCT/ACT).</p></div></details>
                 </div>
               </label>
             </div>
@@ -891,10 +905,10 @@
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button id="btnPublishSchedule" onclick="publicarEscalaAtual()" disabled class="hidden bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
-                Publicar &amp; Congelar
+                Publicar para a equipe
               </button>
               <button id="btnReopenSchedule" onclick="reabrirEscalaAtual()" class="hidden bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
-                Reabrir Rascunho
+                Reabrir para edição
               </button>
               <button id="btnQuickMedicalLeave" onclick="abrirModalAtestadoRapido()" disabled class="hidden bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-40 text-red-800 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer">
                 + Atestado
@@ -1117,8 +1131,8 @@
                       <th class="py-2 pr-2 font-semibold">Gên.</th>
                       <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha o acordo escrito/CCT arquivado no RH)">Regime</th>
                       <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio no mesmo regime)">Modo / Turno</th>
-                      <th class="py-2 pr-2 font-semibold" title="Domingos consecutivos trabalhados na escala anterior">Dom. ant.</th>
-                      <th class="py-2 pr-2 font-semibold" title="5x2: dias consecutivos no fim da escala anterior. 12x36: trabalhou no último dia anterior?">Virada</th>
+                      <th class="py-2 pr-2 font-semibold" title="Quantos domingos seguidos trabalhou no fim da escala anterior">Domingos seguidos</th>
+                      <th class="py-2 pr-2 font-semibold" title="5x2: dias seguidos trabalhados no fim da escala anterior. 12x36: trabalhou no último dia da escala anterior?">Dias seguidos</th>
                       <th class="py-2 pr-2 font-semibold">Ausências</th>
                       <th class="py-2"></th>
                     </tr>
