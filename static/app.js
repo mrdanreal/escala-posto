@@ -2136,7 +2136,7 @@ function validateTeamSetup(checkRules = false) {
     const allow8hRev = checkRules ? document.getElementById("allow8hRevezamento")?.checked : false;
     if (cap.var5 > 0 && cap.stats5.length >= 2 && hasNightLongShift5 && !allow8hRev) {
       warnings.push(
-        `Turno variável 5x2 com horário noturno: sem autorização em CCT (OJ 360 TST na Etapa 4), os ${cap.var5} frentista(s) variáveis 5x2 não poderão ser alocados em turnos noturnos acima de 6h.`
+        `Há turno que passa das 22h com mais de 6h: os ${cap.var5} frentista(s) em rodízio não poderão ser colocados nele. Dê turno fixo a alguns, ou ligue "Rodízio com turno da noite de até 8 horas" na Etapa 4 se a convenção do sindicato permitir.`
       );
     }
 

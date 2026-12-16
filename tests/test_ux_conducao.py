@@ -392,3 +392,23 @@ def test_html_principal_sem_jargao_e_com_base_legal_recolhida(tmp_path, monkeypa
 
     # Etapa de feriados avisa que nacionais já vêm marcados
     assert "Os feriados nacionais do período já vêm marcados." in html
+
+
+def test_app_da_equipe_mobile_sem_zoom_ios_e_alvos_de_toque():
+    html = (REPO_ROOT / "static" / "crew.html").read_text(encoding="utf-8")
+    js = (REPO_ROOT / "static" / "crew.js").read_text(encoding="utf-8")
+    css = (REPO_ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+
+    # Sem "comfortable-ui", a regra de telas compactas reduz a fonte raiz para 13px no celular
+    assert '<html lang="pt-BR" class="comfortable-ui">' in html
+    assert "min-h-dvh" in html
+    assert ".crew-page .crew-tab" in css and "min-height: 44px" in css
+    assert ".crew-page input" in css and "font-size: 16px" in css
+
+    for field in ("reqStart", "reqEnd", "reqType", "reqNote"):
+        tag = js[js.index(f'id="{field}"') :]
+        tag = tag[: tag.index(">")]
+        assert "text-base" in tag, field
+    # Datas do pedido começam vazias (antes vinham com "amanhã", que levava a pedidos errados)
+    assert "addDays(d.today, 1)" not in js
+    assert "Escolha a data em “De”." in js

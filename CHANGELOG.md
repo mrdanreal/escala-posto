@@ -11,7 +11,16 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 
 ## [Não lançado]
 
+### Alterado
+- **Condução do gerente leigo** (`static/app.js`, `static/index.html`, `static/styles.css`):
+  - Barra fixa **"Próximo passo"** no cabeçalho de todas as telas (exceto no assistente). Ela segue o estado real do posto: turnos → equipe → gerar → publicar → enviar links → acompanhar pedidos/ciência → próximo período. Substitui o antigo botão do topo (`#topbarActions`) e os CTAs concorrentes do Início.
+  - Rascunho não conta mais como "Gerar e publicar" concluído: o checklist mostra "Falta publicar" e "Publicar agora". Depois de publicar, o modal de envio de links abre automaticamente.
+  - **Feriados nacionais** (fixos e móveis: Sexta-Feira Santa) vêm pré-marcados no período do assistente. Continuam editáveis, e a desmarcação é lembrada por posto. Corpus Christi só é sugerido. A revisão lista os feriados e alerta quando um feriado nacional ficou desmarcado.
+  - **Linguagem simples**: "Publicar para a equipe", "Reabrir para edição", "Domingos seguidos", "Limite por semana", etc. Súmulas, OJ, CCT, SHA-256 e EC 141 ficam em blocos "Base legal" / "Detalhes técnicos" recolhidos. A etapa de regras ganha o banner "Padrão recomendado" (com botão para restaurar) e a etiqueta "Recomendado: ligado/desligado" em cada regra.
+
 ### Corrigido
+- **App da Equipe (`/equipe`) no celular**: a regra de telas compactas reduzia a fonte raiz para 13px, deixando campos com 11px (zoom automático no iOS) e abas de 26px. Agora os campos têm 16px, abas e botões ≥ 44px e a altura usa `dvh`. As datas do pedido começam vazias, em vez de pré-preenchidas com "amanhã".
+- Mensagens do motor sobre turno noturno/revezamento (OJ 360) reescritas dizendo o que fazer e em qual etapa.
 - **Posto recém-criado inicia zerado (0 turnos e 0 frentistas)**: removida a pré-inserção automática de 2 turnos padrão em `POST /api/signup` e `POST /api/stations` (mantendo opcional `shifts` explícito em `POST /api/stations` e preservando o posto seed inicial de demonstração em `database.py`). No frontend (`static/app.js`), o checklist colapsável **Configuração Inicial do Posto** exibe a etapa de Turnos como pendente com 0 turnos e só a marca como concluída após o salvamento efetivo no banco, enquanto a Etapa 2 do **Assistente de Configuração** e **Equipe & Turnos** oferecem carregamento rápido do modelo sugerido (Manhã + Tarde) como rascunho editável antes de salvar.
 
 ### Adicionado

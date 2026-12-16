@@ -499,8 +499,9 @@ def generate_schedule(
             if not non_night_shifts:
                 var_names = ", ".join(employees[i].name for i in variable_5x2_indices[:4])
                 raise ValueError(
-                    f"Frentista(s) em turno variável ({var_names}) não podem revezar em turnos noturnos acima de 6h "
-                    "sem autorização em CCT (OJ 360 TST). Ative a opção de CCT ou defina turno fixo para esses frentistas."
+                    f"Frentista(s) em rodízio ({var_names}) não podem passar por turno da noite com mais de 6h, "
+                    "a não ser que a convenção do sindicato permita (OJ 360 TST). Defina um turno fixo para eles na Etapa 2 "
+                    "ou, se a convenção permitir, ligue \"Rodízio com turno da noite de até 8 horas\" na Etapa 4."
                 )
             for s_idx in long_night_shifts:
                 s_obj = shifts[s_idx]
@@ -511,8 +512,9 @@ def generate_schedule(
                 max_min_s = max((_eff_min_staff(s_obj, d) for d in range(num_days)), default=0)
                 if fixed_on_s < max_min_s:
                     raise ValueError(
-                        f"Turno noturno '{s_obj.name}' ({shift_metrics[s_idx]['computed_min']/60:.2f}h) exige frentistas em turno fixo "
-                        "ou autorização em CCT (OJ 360 TST) para receber frentistas em turno variável."
+                        f"O turno '{s_obj.name}' entra no horário noturno (depois das 22h) e tem mais de 6h: "
+                        "precisa de frentistas com turno fixo nele (Etapa 2) ou, se a convenção do sindicato permitir, "
+                        "ligue \"Rodízio com turno da noite de até 8 horas\" na Etapa 4 (OJ 360 TST)."
                     )
             blocked_night_for_variable = long_night_shifts
 

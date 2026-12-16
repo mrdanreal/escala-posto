@@ -462,3 +462,14 @@ html.compact-ui .rule-card {
     padding: 4px 6px !important;
   }
 }
+
+/* App da Equipe (/equipe) no celular: alvo de toque ≥ 44px e campos ≥ 16px (evita zoom automático do iOS) */
+.crew-page .crew-tab {
+  min-height: 44px;
+}
+
+.crew-page input,
+.crew-page select,
+.crew-page textarea {
+  font-size: 16px;
+}

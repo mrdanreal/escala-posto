@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" class="comfortable-ui">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -10,12 +10,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
-<body class="bg-slate-50 text-slate-900 min-h-screen">
+<body class="crew-page bg-slate-50 text-slate-900 min-h-screen min-h-dvh">
   <div id="toastContainer" class="fixed top-3 inset-x-3 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <div id="crewLocked" class="hidden min-h-screen flex items-center justify-center p-6">
+  <div id="crewLocked" class="hidden min-h-screen min-h-dvh flex items-center justify-center p-6">
     <div class="max-w-sm w-full bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-3 shadow-xs">
       <div class="w-12 h-12 mx-auto rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center font-bold text-lg">EL</div>
       <h1 class="font-display text-lg font-bold">Minha Escala</h1>
@@ -32,7 +32,7 @@
     </header>
 
     <nav class="sticky top-0 z-10 bg-slate-50/95 backdrop-blur px-3 pt-3 pb-2">
-      <div class="grid grid-cols-3 bg-white border border-slate-200 rounded-xl p-1 text-xs font-semibold">
+      <div class="grid grid-cols-3 bg-white border border-slate-200 rounded-xl p-1 text-sm font-semibold">
         <button type="button" data-tab="schedule" class="crew-tab py-2 rounded-lg cursor-pointer">Escala</button>
         <button type="button" data-tab="notices" class="crew-tab py-2 rounded-lg cursor-pointer">Avisos <span id="crewNoticeBadge" class="hidden ml-0.5 px-1.5 rounded-full bg-red-600 text-white text-[10px]">0</span></button>
         <button type="button" data-tab="requests" class="crew-tab py-2 rounded-lg cursor-pointer">Solicitar</button>
@@ -46,6 +46,6 @@
     </main>
   </div>
 
-  <script src="/static/crew.js?v=2"></script>
+  <script src="/static/crew.js?v=3"></script>
 </body>
 </html>
