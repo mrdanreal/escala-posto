@@ -16,6 +16,7 @@ Os ADRs 0001–0006 foram escritos **retroativamente** para documentar decisões
 | [0008](0008-backup-criptografado-postgres-cloudflare-r2.md) | Backup criptografado PostgreSQL → Cloudflare R2 (6h) | Aceito (ativo e validado em produção — 15/12/2026) |
 | [0009](0009-escala-12x36-hibrida-e-hash-dual.md) | Escala 12x36 híbrida (Art. 59-A CLT) e hash dual `v1`/`v2` | Aceito (entregue no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17)) |
 | [0010](0010-cobranca-asaas-v3-cortesia-e-convites-beta.md) | Cobrança recorrente via Asaas v3, Cortesia Beta e Convites Beta | Aceito (entregue no PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)) |
+| [0011](0011-posto-fechado-em-datas-especificas.md) | Posto fechado em datas específicas (`closed` em `holidays_json`) com hash retrocompatível | Aceito (entregue no PR [#28](https://github.com/mrdanreal/escala-posto/pull/28)) |
 
 ## Quando escrever um ADR
 

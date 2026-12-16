@@ -3,7 +3,7 @@
 Escala de **Probabilidade (P)** e **Impacto (I)** de 1 (muito baixo) a 5 (muito alto). **Exposição = P × I**: 1–6 baixa · 8–12 média · 15–25 **alta**.
 Revisão quinzenal (ver [Governança](GOVERNANCA.md) §4). Ao fechar um risco, mantenha a linha com status "Encerrado" e a data.
 
-**Última revisão:** 15/12/2026 (após merge dos PRs [#23](https://github.com/mrdanreal/escala-posto/pull/23)–[#25](https://github.com/mrdanreal/escala-posto/pull/25) — Landing Page `/` + SPA `/app`, penalidade soft `WEIGHT_CONSECUTIVE_6_DAYS = 4` na `5x2`, integração Asaas v3 + Cortesia Beta + Convites Beta sem cupons perpétuos; 86/86 testes verdes).
+**Última revisão:** 16/12/2026 (após merge dos PRs [#27](https://github.com/mrdanreal/escala-posto/pull/27)–[#30](https://github.com/mrdanreal/escala-posto/pull/30) — postos novos zerados com checklist *Configuração Inicial do Posto* real, *Posto fechado* em feriados/datas com cobertura zerada e hash retrocompatível ([ADR-0011](../adr/0011-posto-fechado-em-datas-especificas.md)) remoção de CTAs redundantes e assinatura sem menção visível ao provedor com status atualizado sem F5; novo risco **R-18**; 104/104 testes verdes).
 
 ---
 
@@ -27,6 +27,7 @@ Revisão quinzenal (ver [Governança](GOVERNANCA.md) §4). Ao fechar um risco, m
 | **R-15** | Produto | **Dependência de CDN** (Tailwind, Google Fonts) quebra o visual em redes corporativas restritas de postos. | 2 | 2 | 4 | Mantenedor | Aceitar | Avaliar build local do CSS se houver reclamação de cliente. |
 | **R-16** | Operação | **Script destrutivo `popular_teste.py`** executado por engano em produção. | 1 | 5 | 5 | Mantenedor | Mitigar | Avisos no Runbook; considerar trava que impeça execução quando `DATABASE_URL` estiver definida. |
 | **R-17** | Jurídico / Produto | **Uso indevido da Escala 12x36 em postos** sem respaldo em CCT/ACT (ex.: vedações do SINPOSPETRO) ou em atividades insalubres/benzeno (Art. 60 CLT / NR-15) sem PGR/PCMSO/LTCAT. | 3 | 4 | 12 | PO | Mitigar + Transferir | Entregue no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17) ([ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md)): declaração do instrumento jurídico (Art. 59-A) na geração, alertas explícitos de periculosidade vs. insalubridade no Wizard/Laudo e Marco Legal `2026.2` (re-aceite obrigatório `428`). Submeter à consultoria jurídica quando contratada. |
+| **R-18** | Jurídico / Produto | **Uso indevido de *Posto fechado*** (PR [#28](https://github.com/mrdanreal/escala-posto/pull/28)): dias marcados como `closed` reduzem a jornada semanal exigida na `5x2` e aparecem como `FECHADO`/`POSTO_FECHADO` na folha/REP-P; o empregador pode interpretar isso como dia não remunerado ou débito em banco de horas, contrariando salário mensal garantido ou a CCT. | 2 | 4 | 8 | PO | Mitigar | O sistema não desconta nem compensa horas automaticamente ([ADR-0011](../adr/0011-posto-fechado-em-datas-especificas.md)); reforçar no laudo/ajuda da Etapa 3 que o fechamento é decisão do empregador sem desconto salarial e submeter à consultoria jurídica junto com **R-03**. |
 
 ---
 
@@ -41,7 +42,7 @@ Revisão quinzenal (ver [Governança](GOVERNANCA.md) §4). Ao fechar um risco, m
 
 ## 3. Como Registrar um Novo Risco
 
-1. Use o próximo ID livre (`R-18`, `R-19`, …).
+1. Use o próximo ID livre (`R-19`, `R-20`, …).
 2. Preencha P, I, dono e resposta (**Evitar**, **Mitigar**, **Transferir** ou **Aceitar**).
 3. Exposição ≥ 15 deve virar tarefa no tracker do Projeto na mesma semana.
 4. Riscos que resultarem em decisão técnica estrutural devem referenciar o ADR correspondente.

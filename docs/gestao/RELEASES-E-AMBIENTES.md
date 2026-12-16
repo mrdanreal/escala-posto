@@ -12,7 +12,7 @@
 - **Versões independentes que também precisam ser registradas no [CHANGELOG](../../CHANGELOG.md):**
   - `LEGAL_RULESET_VERSION` em `solver.py` (regras trabalhistas: **`CLT-EC141-2026.2`**, atualizada no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17) com suporte à escala `12x36`).
   - `DEFAULT_TERMS_VERSION` em `legal.py` / `app_settings.active_terms_version` (Marco Legal: **`2026.2`**, atualizada no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), exigindo re-aceite via `HTTP 428`).
-  - `schema_version` do JSON de exportação (**`1.2`**, extensão aditiva no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17); `coverage_summary` / `days[].shift_coverage` adicionados no PR [#19](https://github.com/mrdanreal/escala-posto/pull/19) sem alterar o contrato nem o `legal_hash`).
+  - `schema_version` do JSON de exportação (**`1.2`**, extensão aditiva no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17); `coverage_summary` / `days[].shift_coverage` adicionados no PR [#19](https://github.com/mrdanreal/escala-posto/pull/19) sem alterar o contrato nem o `legal_hash`; `days[].is_closed` e o tipo de dia `POSTO_FECHADO` no CSV REP-P adicionados no PR [#28](https://github.com/mrdanreal/escala-posto/pull/28) como extensão aditiva, com `is_closed` entrando no hash canônico só em dias fechados — [ADR-0011](../adr/0011-posto-fechado-em-datas-especificas.md)).
 
 ## 2. Ambientes
 
@@ -44,8 +44,8 @@
 - [ ] `GET https://escalaposto.com.br/` (Landing Page), `GET https://escalaposto.com.br/app` (SPA autenticada) e `GET https://escalaposto.com.br/equipe` (App da Equipe) respondem `200` com HTTPS válido; `GET /reset-password` responde `302` para `/app#reset`.
 - [ ] `GET /api/public/signup-config` responde com `active_terms_version` esperado.
 - [ ] Login do `superadmin` em `/app` funciona e o cookie vem com `HttpOnly` e `Secure`.
-- [ ] `GET /api/billing/status` (autenticado) retorna plano/estado esperado (Trial, Cortesia Beta ou Asaas); se `ASAAS_API_KEY`/`ASAAS_WEBHOOK_TOKEN` estiverem ativos em produção, confirmar `configured: true` e `webhook_configured: true`.
-- [ ] Uma escala de teste é gerada num posto de teste e a auditoria retorna sem erro.
+- [ ] `GET /api/billing/status` (autenticado) retorna plano/estado esperado (Trial, Cortesia Beta ou Asaas); se `ASAAS_API_KEY`/`ASAAS_WEBHOOK_TOKEN` estiverem ativos em produção, confirmar `configured: true` e `webhook_configured: true`; após pagar, a tela *Plano & Assinatura* deve liberar sozinha (sem F5) quando `payment_pending` voltar a `false` (PR [#30](https://github.com/mrdanreal/escala-posto/pull/30)).
+- [ ] Uma escala de teste é gerada num posto de teste e a auditoria retorna sem erro (posto criado após o PR [#27](https://github.com/mrdanreal/escala-posto/pull/27) nasce sem turnos e sem frentistas: cadastre ao menos 1 de cada antes de gerar).
 - [ ] Logs do Railway sem exceções no boot (`init_db()`) e sem `[MAILER FALLBACK]` se o e-mail deveria estar configurado.
 
 ## 5. Rollback e Continuidade (Backup / DR)

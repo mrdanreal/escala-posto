@@ -9,7 +9,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | KPI | Definição | Meta proposta | Fonte |
 | --- | --- | --- | --- |
 | **Cadastros (signups)** | Organizações criadas no mês (acompanhar origem via Landing Page `/` entregue no PR [#23](https://github.com/mrdanreal/escala-posto/pull/23), Convites Beta `?convite=CODIGO` do PR [#25](https://github.com/mrdanreal/escala-posto/pull/25) e campanha Google Ads isolada de `escalaposto.com.br`) | Linha de base no 1º mês | `organizations.created_at`, `organizations.beta_coupon_code` |
-| **Ativação** | % de organizações novas que publicaram ≥ 1 escala em até 7 dias | ≥ 50% | `organizations` + `schedules.published_at` |
+| **Ativação** | % de organizações novas que publicaram ≥ 1 escala em até 7 dias (desde o PR [#27](https://github.com/mrdanreal/escala-posto/pull/27) o posto nasce com 0 turnos e 0 frentistas, então a ativação passa a medir o checklist *Configuração Inicial do Posto* concluído de fato) | ≥ 50% | `organizations` + `shifts` + `employees` + `schedules.published_at` |
 | **Conversão trial / beta → pago** | % de organizações cujo trial ou **Cortesia Beta** terminou e que migraram para assinatura paga ativa via **Asaas v3** (`billing_provider = 'asaas'`, `stations.billing_status = 'active'`, PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)) | ≥ 15% | `organizations.status`, `trial_ends_at`, `complimentary_until`, `stations.billing_status` |
 | **Churn mensal** | % de organizações pagantes que foram para `past_due`/`suspended` ou cancelaram | ≤ 3% | `organizations.status` |
 | **Postos por organização** | Média de postos nas organizações ativas | Acompanhar (upsell Rede) | `stations` |
@@ -24,7 +24,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
 | **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
 | **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 6h (alinhado ao RTO) | Revisões pós-incidente |
-| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **86 testes** cobrindo solver/soft constraints, reparo, Landing/roteamento `/app` e cobrança Asaas/Beta) | 100% | `tests/test_solver.py` + suíte `tests/` |
+| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **104 testes** cobrindo solver/soft constraints, posto fechado (`CLOSED_DAY_WORK`), reparo, onboarding de posto zerado, CTAs da SPA, Landing/roteamento `/app`, cobrança Asaas/Beta e `payment_pending`) | 100% | `tests/test_solver.py` + suíte `tests/` |
 
 ## 3. Operação
 
