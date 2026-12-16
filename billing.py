@@ -121,11 +121,17 @@ def verify_asaas_webhook_token(provided_token: Optional[str]) -> tuple[bool, int
     """
     expected = get_asaas_webhook_token()
     if not expected:
-        return False, 403, "Webhook Asaas não configurado no servidor (ASAAS_WEBHOOK_TOKEN ausente)."
+        return False, 403, "Webhook de pagamento não configurado no servidor."
     provided = (provided_token or "").strip()
     if not provided or not hmac.compare_digest(provided, expected):
-        return False, 401, "Token de autenticação do webhook Asaas inválido ou ausente."
+        return False, 401, "Token de autenticação do webhook de pagamento inválido ou ausente."
     return True, 200, ""
+
+
+def _sanitize_payment_error_text(text: str) -> str:
+    cleaned = re.sub(r"https?://[^\s]*asaas\.com[^\s]*", "provedor de pagamento", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"\basaas\b", "provedor de pagamento", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
 
 
 def list_billing_plans() -> list[dict[str, Any]]:
@@ -204,7 +210,7 @@ class AsaasClient:
 
     def _require_configured(self) -> None:
         if not self.api_key:
-            raise AsaasConfigError("Integração Asaas não configurada (defina ASAAS_API_KEY).")
+            raise AsaasConfigError("Cobrança online indisponível no momento. Tente novamente mais tarde ou contate o suporte.")
 
     def _request(
         self,
@@ -246,25 +252,27 @@ class AsaasClient:
             except Exception:
                 pass
             errors_list: list[dict[str, Any]] = []
-            detail = f"Asaas HTTP {exc.code}"
+            detail = f"Erro no provedor de pagamento (HTTP {exc.code})."
             try:
                 parsed = json.loads(raw_err) if raw_err else {}
                 if isinstance(parsed, dict) and isinstance(parsed.get("errors"), list) and parsed["errors"]:
                     errors_list = parsed["errors"]
                     descriptions = [str(e.get("description") or e.get("code") or "").strip() for e in errors_list]
-                    joined = "; ".join(d for d in descriptions if d)
+                    joined = _sanitize_payment_error_text("; ".join(d for d in descriptions if d))
                     if joined:
-                        detail = f"Asaas ({exc.code}): {joined}"
+                        detail = f"Não foi possível processar a cobrança: {joined}"
             except Exception:
-                if raw_err:
-                    detail = f"Asaas ({exc.code}): {raw_err[:200]}"
-            logger.warning("Asaas API error %s %s -> %s", method, path, detail)
+                pass
+            logger.warning("Asaas API error %s %s -> HTTP %s (%s)", method, path, exc.code, raw_err[:200] or detail)
             raise AsaasAPIError(detail, status_code=exc.code, errors=errors_list) from exc
         except urllib.error.URLError as exc:
             logger.warning("Asaas connection error %s %s -> %s", method, path, exc.reason)
-            raise AsaasAPIError(f"Falha de conexão com o Asaas: {exc.reason}", status_code=502) from exc
+            raise AsaasAPIError(
+                "Não foi possível conectar ao provedor de pagamento. Tente novamente em instantes.",
+                status_code=502,
+            ) from exc
         except json.JSONDecodeError as exc:
-            raise AsaasAPIError("Resposta JSON inválida recebida do Asaas.", status_code=502) from exc
+            raise AsaasAPIError("Resposta inválida recebida do provedor de pagamento.", status_code=502) from exc
 
     def find_customer(
         self,
@@ -354,7 +362,7 @@ class AsaasClient:
     ) -> dict[str, Any]:
         bt = (billing_type or "PIX").strip().upper()
         if bt not in ALLOWED_BILLING_TYPES:
-            raise ValueError(f"Forma de pagamento Asaas inválida: '{billing_type}'.")
+            raise ValueError(f"Forma de pagamento inválida: '{billing_type}'.")
         body: dict[str, Any] = {
             "customer": customer_id.strip(),
             "billingType": bt,

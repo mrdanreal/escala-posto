@@ -976,10 +976,633 @@ process.stdout.write(JSON.stringify({ parsedInvite, resolvedRoute, compHtml, tri
     assert out["resolvedRoute"]["promo"] == "BETA-7K3M-9P2Q"
     assert "Cortesia / Beta Gratuito Ativo" in out["compHtml"]
     assert "20/12/2026" in out["compHtml"]
-    assert "Migrar para plano pago (Asaas)" in out["compHtml"]
+    assert "Migrar para plano pago" in out["compHtml"]
+    assert "asaas" not in out["compHtml"].lower().replace("abrirmigracaocortesiaparaasaas", "")
     assert "Aviso de vencimento próximo" in out["compHtml"]
     assert "Assinar Posto Único" not in out["compHtml"]
     assert "Assinar Posto Único" in out["trialHtml"]
     assert "149,00" in out["trialHtml"]
     assert "499,00" in out["trialHtml"]
+
+
+# ---------------------------------------------------------------------------
+# 7. UX: Sem exposição de "Asaas" ao usuário final + atualização automática
+# ---------------------------------------------------------------------------
+
+def _strip_html_tags(html: str) -> str:
+    import re
+
+    return re.sub(r"<[^>]+>", " ", html or "")
+
+
+def test_mensagens_api_e_frontend_nao_expoem_asaas_ao_usuario_final(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    _, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    fake_asaas = _FakeAsaasClient()
+
+    # 1) HTML servido em /, /app, /equipe e assets HTML estáticos não citam "Asaas"
+    for url in ("/", "/app", "/equipe", "/static/landing.html", "/static/index.html", "/static/crew.html"):
+        r_page = client.get(url)
+        assert r_page.status_code == 200
+        assert "asaas" not in r_page.text.lower(), f"Exposição indevida em {url}"
+
+    # 2) Mensagens de erro do webhook (403, 401, 400) não expõem "Asaas"
+    monkeypatch.delenv("ASAAS_WEBHOOK_TOKEN", raising=False)
+    r_wh_403 = client.post("/api/billing/asaas/webhook", json={"event": "PAYMENT_CONFIRMED"})
+    assert r_wh_403.status_code == 403
+    assert "asaas" not in r_wh_403.json()["detail"].lower()
+
+    monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "wh_secret_ux_123")
+    r_wh_401 = client.post("/api/billing/asaas/webhook", headers={"asaas-access-token": "invalido"}, json={"event": "PAYMENT_CONFIRMED"})
+    assert r_wh_401.status_code == 401
+    assert "asaas" not in r_wh_401.json()["detail"].lower()
+
+    r_wh_bad_json = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_ux_123", "Content-Type": "application/json"},
+        content=b"{invalido",
+    )
+    assert r_wh_bad_json.status_code == 400
+    assert "asaas" not in r_wh_bad_json.json()["detail"].lower()
+
+    r_wh_no_evt = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_ux_123"},
+        json={"payment": {}},
+    )
+    assert r_wh_no_evt.status_code == 400
+    assert "asaas" not in r_wh_no_evt.json()["detail"].lower()
+
+    # 3) Mensagens de erro da API de assinatura / cancelamento não expõem "Asaas"
+    r_s = _signup_org(client, "Rede Neutro", "Posto N1", "admin_neutro", "fin@neutro.com.br")
+    assert r_s.status_code == 200
+    org_id = r_s.json()["organization"]["id"]
+
+    # Sem ASAAS_API_KEY -> 503 com mensagem neutra
+    monkeypatch.delenv("ASAAS_API_KEY", raising=False)
+    r_503 = client.post("/api/billing/asaas/subscribe", json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"})
+    assert r_503.status_code == 503
+    assert "asaas" not in r_503.json()["detail"].lower()
+
+    # Cancelar sem assinatura ativa -> 400 com mensagem neutra
+    r_cancel_400 = client.post("/api/billing/asaas/cancel")
+    assert r_cancel_400.status_code == 400
+    assert "asaas" not in r_cancel_400.json()["detail"].lower()
+
+    # Erro HTTP do provedor contendo "Asaas" e URL externa é sanitizado na mensagem ao cliente
+    def err_opener_with_vendor(req, timeout=15):
+        err_json = json.dumps(
+            {"errors": [{"code": "invalid_cpfCnpj", "description": "Asaas rejeitou o CPF/CNPJ informado (https://api.asaas.com/docs)"}]}
+        ).encode("utf-8")
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(err_json))
+
+    cli_err = billing.AsaasClient(api_key="k", env="sandbox", opener=err_opener_with_vendor)
+    with pytest.raises(billing.AsaasAPIError) as exc_info:
+        cli_err.create_customer(name="Teste", cpf_cnpj="000")
+    assert "asaas" not in str(exc_info.value).lower()
+    assert "CPF/CNPJ" in str(exc_info.value)
+
+    def url_err_opener(req, timeout=15):
+        raise urllib.error.URLError("Name or service not known: api.asaas.com")
+
+    cli_net_err = billing.AsaasClient(api_key="k", env="sandbox", opener=url_err_opener)
+    with pytest.raises(billing.AsaasAPIError) as net_exc:
+        cli_net_err.create_customer(name="Teste")
+    assert "asaas" not in str(net_exc.value).lower()
+
+    # 4) payment_pending e billing_label em /api/billing/status ao longo de todo o ciclo
+    bs_trial = client.get("/api/billing/status").json()
+    assert bs_trial["payment_pending"] is False
+    assert "asaas" not in bs_trial["billing_label"].lower()
+
+    monkeypatch.setattr(main_mod, "_get_asaas_client", lambda: fake_asaas)
+    r_sub = client.post(
+        "/api/billing/asaas/subscribe",
+        json={"plan": "rede", "cycle": "monthly", "billing_type": "PIX"},
+    )
+    assert r_sub.status_code == 200
+    bs_pending = client.get("/api/billing/status").json()
+    assert bs_pending["payment_pending"] is True
+    assert "asaas" not in bs_pending["billing_label"].lower()
+
+    r_wh_ok = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_ux_123"},
+        json={
+            "event": "PAYMENT_CONFIRMED",
+            "payment": {"customer": "cus_fake_1", "subscription": "sub_fake_1", "externalReference": f"org:{org_id}:plan:rede:cycle:monthly"},
+        },
+    )
+    assert r_wh_ok.status_code == 200
+    bs_active = client.get("/api/billing/status").json()
+    assert bs_active["billing_mode"] == "asaas_active"
+    assert bs_active["payment_pending"] is False
+    assert bs_active["billing_label"] == "Assinatura Ativa"
+    assert "asaas" not in bs_active["billing_label"].lower()
+    assert "asaas" not in bs_active["organization"]["billing_label"].lower()
+
+    # PAYMENT_OVERDUE volta payment_pending=True; cancelamento volta payment_pending=False
+    assert client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_secret_ux_123"},
+        json={"event": "PAYMENT_OVERDUE", "payment": {"customer": "cus_fake_1", "subscription": "sub_fake_1"}},
+    ).status_code == 200
+    assert client.get("/api/billing/status").json()["payment_pending"] is True
+
+    assert client.post("/api/billing/asaas/cancel").status_code == 200
+    assert client.get("/api/billing/status").json()["payment_pending"] is False
+
+    # 5) Auditoria de todo o texto visível renderizado pelo frontend em todos os estados de billing
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    app_js = Path(__file__).resolve().parent.parent / "static" / "app.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial.filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => c && set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+const elements = {};
+function makeEl(id) {
+  return {
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    className: "", classList: makeClassList(), dataset: {},
+    setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, addEventListener() {}, appendChild() {}, remove() {},
+  };
+}
+const toasts = [];
+const doc = {
+  hidden: false,
+  documentElement: { classList: makeClassList() },
+  getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+  querySelector() { return makeEl("q"); },
+  createElement() { return makeEl("dyn"); },
+  addEventListener() {},
+};
+const sandbox = {
+  console, document: doc,
+  window: { innerWidth: 1440, innerHeight: 900, location: { origin: "https://escalaposto.com.br" }, addEventListener() {} },
+  location: { hash: "", search: "", pathname: "/app", reload() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+  setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+  Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+  encodeURIComponent, decodeURIComponent,
+};
+sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
+ctx.showToast = (msg, type) => toasts.push({ msg: String(msg), type });
+
+const outputs = vm.runInContext(`
+  currentUser = {
+    username: "gestor", email: "fin@posto.com.br", role: "superadmin",
+    organization: { name: "Posto Modelo", plan: "rede", status: "active", max_stations: 5, billing_mode: "asaas_active" }
+  };
+  renderSidebarOrgCard();
+  const sidebarActiveHtml = document.getElementById("sidebarOrgMeta").innerHTML + " " + document.getElementById("btnSidebarBilling").textContent;
+
+  const plans = [
+    { id: "posto_unico", name: "Posto Único", max_stations: 1, monthly_price: 149, yearly_monthly_equivalent: 119, yearly_price: 1428, features: [] },
+    { id: "rede", name: "Rede (até 5 postos)", max_stations: 5, monthly_price: 499, yearly_monthly_equivalent: 399, yearly_price: 4788, popular: true, features: [] }
+  ];
+
+  const samples = [];
+  const modes = [
+    { mode: "trial", show_subscribe_cta: true, configured: false, invoice_url: "https://pay.exemplo/1", payment_pending: true },
+    { mode: "complimentary", show_subscribe_cta: false, showMigrationPlans: true, configured: true, invoice_url: "https://pay.exemplo/2", payment_pending: true },
+    { mode: "asaas_active", show_subscribe_cta: false, configured: true, invoice_url: "https://pay.exemplo/3", payment_pending: false },
+    { mode: "past_due", show_subscribe_cta: true, configured: true, invoice_url: "https://pay.exemplo/4", payment_pending: true },
+    { mode: "complimentary_expired", show_subscribe_cta: true, configured: true, invoice_url: "https://pay.exemplo/5", payment_pending: false }
+  ];
+
+  for (const cfg of modes) {
+    billingStatusCache = {
+      organization: { name: "Posto Modelo", plan: "rede", status: cfg.mode === "asaas_active" ? "active" : "trial", max_stations: 5, billing_mode: cfg.mode },
+      billing_mode: cfg.mode,
+      billing_label: "Status",
+      payment_pending: cfg.payment_pending,
+      can_manage_billing: true,
+      show_subscribe_cta: cfg.show_subscribe_cta,
+      complimentary: { active: cfg.mode === "complimentary", effective: cfg.mode === "complimentary", expired: cfg.mode === "complimentary_expired", until: "2026-12-20T23:59:59+00:00", days_remaining: 4, expiring_soon: true, reason: "Beta", coupon_code: "BETA-1" },
+      asaas: { configured: cfg.configured, env: "sandbox", emit_nfse: false, subscription_id: "sub_1", cycle: "monthly", payment_method: "PIX", invoice_url: cfg.invoice_url },
+      plans,
+      station_count: 1
+    };
+    renderBillingPanel("adminBillingBody", { showMigrationPlans: !!cfg.showMigrationPlans });
+    samples.push({ name: "panel_" + cfg.mode, html: document.getElementById("adminBillingBody").innerHTML });
+  }
+
+  abrirCheckoutAsaas("rede", "monthly");
+  samples.push({
+    name: "checkout_modal",
+    html: document.getElementById("genericModalTitle").textContent + " " + document.getElementById("genericModalBody").innerHTML + " " + document.getElementById("genericModalFooter").innerHTML
+  });
+
+  cancelarAssinaturaAsaas();
+  samples.push({
+    name: "cancel_modal",
+    html: document.getElementById("genericModalTitle").textContent + " " + document.getElementById("genericModalBody").innerHTML + " " + document.getElementById("genericModalFooter").innerHTML
+  });
+
+  superadminOrgs = [{
+    id: 1, name: "Posto X", plan: "rede", status: "active", max_stations: 5, station_count: 1, user_count: 1, legal_accepted_count: 1,
+    billing_provider: "asaas", billing_cycle: "yearly", admins: []
+  }];
+  renderSuperadminOrgs();
+  samples.push({ name: "sa_orgs", html: document.getElementById("saOrgsList").innerHTML });
+  abrirModalCortesiaOrg(1);
+  samples.push({ name: "sa_comp_modal", html: document.getElementById("genericModalBody").innerHTML });
+  superadminSettings = {
+    default_trial_days: 14, default_max_stations_trial: 1, active_terms_version: "2026.2",
+    support_email: "suporte@escalalegal.com.br", public_signup_enabled: true,
+    db_backend: "sqlite", email_provider: { provider: "log_fallback", configured: false, mail_from: "a@b.com" },
+    asaas: { env: "sandbox", configured: false, webhook_configured: false, emit_nfse: false }
+  };
+  renderSuperadminSettings();
+  samples.push({ name: "sa_settings", html: document.getElementById("saInfraStatusBox").innerHTML });
+
+  ({ sidebarActiveHtml, samples });
+`, ctx);
+
+process.stdout.write(JSON.stringify({ outputs, toasts }));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={"APP_JS_PATH": str(app_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    parsed = json.loads(proc.stdout)
+    assert "asaas" not in _strip_html_tags(parsed["outputs"]["sidebarActiveHtml"]).lower()
+    for sample in parsed["outputs"]["samples"]:
+        visible_text = _strip_html_tags(sample["html"])
+        assert "asaas" not in visible_text.lower(), f"Texto visível de '{sample['name']}' expôs Asaas: {visible_text}"
+
+
+def test_frontend_polling_automatico_assinatura_visibilidade_foco_e_ativacao():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    app_js = Path(__file__).resolve().parent.parent / "static" / "app.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial.filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => c && set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+const elements = {};
+function makeEl(id) {
+  return {
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    className: "", classList: makeClassList(id === "genericModal" ? ["hidden"] : []), dataset: {},
+    setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, addEventListener() {}, appendChild() {}, remove() {},
+  };
+}
+
+const docListeners = {};
+const winListeners = {};
+const intervals = new Map();
+let nextIntervalId = 1;
+const toasts = [];
+const fetchCalls = [];
+
+const doc = {
+  hidden: false,
+  documentElement: { classList: makeClassList() },
+  getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+  querySelector() { return makeEl("q"); },
+  createElement() { return makeEl("dyn"); },
+  addEventListener(ev, fn) { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+};
+
+const win = {
+  innerWidth: 1440,
+  innerHeight: 900,
+  location: { origin: "https://escalaposto.com.br" },
+  addEventListener(ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+};
+
+const plans = [
+  { id: "posto_unico", name: "Posto Único", max_stations: 1, monthly_price: 149, yearly_monthly_equivalent: 119, yearly_price: 1428, features: [] },
+  { id: "rede", name: "Rede (até 5 postos)", max_stations: 5, monthly_price: 499, yearly_monthly_equivalent: 399, yearly_price: 4788, popular: true, features: [] }
+];
+
+let serverState = "trial_clean";
+
+function buildBillingResponse() {
+  if (serverState === "trial_clean") {
+    return {
+      organization: { id: 2, name: "Posto Teste", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial", billing_label: "Trial" },
+      billing_mode: "trial", billing_label: "Trial", payment_pending: false,
+      can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
+      complimentary: { active: false, effective: false, expired: false },
+      asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "", invoice_url: "", pending_plan: "", last_event: "" },
+      plans, station_count: 1,
+      stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "trial", integration_auto_send: false }]
+    };
+  }
+  if (serverState === "pending_checkout") {
+    return {
+      organization: { id: 2, name: "Posto Teste", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial", billing_label: "Trial", billing_subscription_id: "sub_77", billing_invoice_url: "https://pay.exemplo/sub_77", billing_pending_plan: "rede", billing_last_event: "SUBSCRIPTION_CREATED" },
+      billing_mode: "trial", billing_label: "Trial", payment_pending: true,
+      can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
+      complimentary: { active: false, effective: false, expired: false },
+      asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "sub_77", invoice_url: "https://pay.exemplo/sub_77", pending_plan: "rede", last_event: "SUBSCRIPTION_CREATED", cycle: "yearly", payment_method: "PIX" },
+      plans, station_count: 1,
+      stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "trial", integration_auto_send: false }]
+    };
+  }
+  if (serverState === "complimentary_migrating") {
+    return {
+      organization: { id: 2, name: "Posto Teste", plan: "rede", status: "active", max_stations: 5, billing_mode: "complimentary", billing_label: "Cortesia Beta", billing_subscription_id: "sub_88", billing_invoice_url: "https://pay.exemplo/sub_88", billing_pending_plan: "rede", billing_last_event: "SUBSCRIPTION_CREATED" },
+      billing_mode: "complimentary", billing_label: "Cortesia Beta", payment_pending: true,
+      can_manage_billing: true, show_subscribe_cta: false, show_migrate_from_complimentary_cta: true,
+      complimentary: { active: true, effective: true, expired: false, until: "2026-12-30T23:59:59+00:00", days_remaining: 5, expiring_soon: true },
+      asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "sub_88", invoice_url: "https://pay.exemplo/sub_88", pending_plan: "rede", last_event: "SUBSCRIPTION_CREATED", cycle: "monthly", payment_method: "PIX" },
+      plans, station_count: 1,
+      stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "active", integration_auto_send: false }]
+    };
+  }
+  return {
+    organization: { id: 2, name: "Posto Teste", plan: "rede", status: "active", max_stations: 5, billing_mode: "asaas_active", billing_label: "Assinatura Ativa", billing_subscription_id: "sub_77", billing_invoice_url: "https://pay.exemplo/sub_77", billing_pending_plan: "", billing_last_event: "PAYMENT_CONFIRMED" },
+    billing_mode: "asaas_active", billing_label: "Assinatura Ativa", payment_pending: false,
+    can_manage_billing: true, show_subscribe_cta: false, show_migrate_from_complimentary_cta: false,
+    complimentary: { active: false, effective: false, expired: false },
+    asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "sub_77", invoice_url: "https://pay.exemplo/sub_77", pending_plan: "", last_event: "PAYMENT_CONFIRMED", cycle: "yearly", payment_method: "PIX" },
+    plans, station_count: 1,
+    stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "active", integration_auto_send: false }]
+  };
+}
+
+async function fakeFetch(url, opts) {
+  fetchCalls.push({ url, method: (opts && opts.method) || "GET" });
+  if (url === "/api/me") return { ok: false, status: 401, json: async () => ({}) };
+  if (url === "/api/billing/status") return { ok: true, status: 200, json: async () => buildBillingResponse() };
+  if (url === "/api/billing/asaas/subscribe") {
+    serverState = "pending_checkout";
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        ok: true, subscription_id: "sub_77", invoice_url: "https://pay.exemplo/sub_77",
+        plan: "rede", cycle: "yearly", billing_type: "PIX"
+      })
+    };
+  }
+  if (url === "/api/stations") {
+    const isActive = serverState === "active";
+    return { ok: true, status: 200, json: async () => [{ id: 10, name: "Posto 1", code: "P1", billing_status: isActive ? "active" : "trial", integration_auto_send: false, emp_count: 2, schedule_count: 1 }] };
+  }
+  if (url === "/api/users") return { ok: true, status: 200, json: async () => [] };
+  if (url === "/api/stations/10/integrations") {
+    const isActive = serverState === "active";
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        station_name: "Posto 1", billing_status: isActive ? "active" : "trial",
+        is_paid: isActive, auto_send: false, emails: [], webhook_url: "",
+        has_webhook_secret: false, has_api_token: false, pull_endpoint: "/api/integrations/stations/10/latest-export.json"
+      })
+    };
+  }
+  return { ok: true, status: 200, json: async () => ({}) };
+}
+
+const sandbox = {
+  console, document: doc, window: win,
+  location: { hash: "", search: "", pathname: "/app", reload() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  URLSearchParams,
+  fetch: fakeFetch,
+  setTimeout, clearTimeout,
+  setInterval(fn, ms) { const id = nextIntervalId++; intervals.set(id, { fn, ms }); return id; },
+  clearInterval(id) { intervals.delete(id); },
+  Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+  encodeURIComponent, decodeURIComponent,
+};
+sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
+ctx.showToast = (msg, type) => toasts.push({ msg: String(msg), type });
+
+async function run() {
+  // Aguarda init() assíncrono inicial concluir o /api/me 401 antes de montar o estado autenticado
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 1) Trial limpo -> sem polling ativo
+  await vm.runInContext(`
+    currentUser = { id: 1, username: "admin_t", email: "a@p.com", role: "admin", organization: { name: "Posto Teste", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial" } };
+    stations = [{ id: 10, name: "Posto 1", code: "P1", billing_status: "trial" }];
+    carregarBillingStatus();
+  `, ctx);
+  const cleanIntervals = intervals.size;
+
+  // 2) Abre checkout e confirma assinatura -> inicia polling de 5s e exibe feedback de espera
+  await vm.runInContext(`
+    abrirCheckoutAsaas("rede", "yearly");
+    document.getElementById("asaasPayMethod").value = "PIX";
+    document.getElementById("asaasPayerName").value = "Posto Teste";
+    document.getElementById("asaasPayerEmail").value = "a@p.com";
+    document.getElementById("asaasPayerCpfCnpj").value = "";
+    document.getElementById("btnConfirmAsaasSub").onclick();
+  `, ctx);
+  const afterSubscribeIntervals = Array.from(intervals.values()).map((i) => i.ms);
+  const checkoutResultHtml = doc.getElementById("asaasCheckoutResult").innerHTML;
+  const pendingPanelHtml = doc.getElementById("adminBillingBody").innerHTML;
+
+  // 3) Tick periódico consulta /api/billing/status enquanto aba está visível
+  const statusCallsBeforeTick = fetchCalls.filter((c) => c.url === "/api/billing/status").length;
+  const firstTimer = Array.from(intervals.values())[0];
+  await firstTimer.fn();
+  const statusCallsAfterTick = fetchCalls.filter((c) => c.url === "/api/billing/status").length;
+
+  // 4) Aba vai para background (hidden=true) -> pausa polling (0 intervals ativos)
+  doc.hidden = true;
+  (docListeners["visibilitychange"] || []).forEach((fn) => fn());
+  const intervalsWhileHidden = intervals.size;
+
+  // 5) Pagamento confirmado em outra aba -> usuário volta para a aba (visibilitychange com hidden=false)
+  serverState = "active";
+  doc.hidden = false;
+  (docListeners["visibilitychange"] || []).forEach((fn) => fn());
+  await new Promise((r) => setTimeout(r, 30));
+
+  const intervalsAfterActivation = intervals.size;
+  const sidebarMetaAfter = doc.getElementById("sidebarOrgMeta").innerHTML;
+  const adminPanelAfter = doc.getElementById("adminBillingBody").innerHTML;
+  const modalBodyAfter = doc.getElementById("genericModalBody").innerHTML;
+  const quotaAfter = doc.getElementById("adminStationQuotaBadge").textContent;
+  const stationStatusAfter = vm.runInContext("stations[0].billing_status", ctx);
+  const activationToasts = toasts.filter((t) => t.msg.toLowerCase().includes("ativada"));
+
+  // 6) Novo foco após ativação NÃO faz novas requisições de polling
+  const statusCallsAfterActivation = fetchCalls.filter((c) => c.url === "/api/billing/status").length;
+  (winListeners["focus"] || []).forEach((fn) => fn());
+  await new Promise((r) => setTimeout(r, 20));
+  const statusCallsAfterIdleFocus = fetchCalls.filter((c) => c.url === "/api/billing/status").length;
+
+  // 7) Modal de integrações aberto durante pagamento pendente atualiza automaticamente ao confirmar via tick
+  serverState = "pending_checkout";
+  await vm.runInContext(`
+    billingStatusCache = null;
+    billingJustActivated = false;
+    carregarBillingStatus();
+  `, ctx);
+  await vm.runInContext(`abrirModalIntegracoesPosto(10)`, ctx);
+  const intModalHtmlBefore = doc.getElementById("genericModalBody").innerHTML;
+  const intNoticeHiddenBefore = intModalHtmlBefore.includes('id="intPaidGateNotice" class="hidden');
+  serverState = "active";
+  const intTimer = Array.from(intervals.values())[0];
+  await intTimer.fn();
+  await new Promise((r) => setTimeout(r, 30));
+  const intModalHtmlAfter = doc.getElementById("genericModalBody").innerHTML;
+  const intNoticeHiddenAfter = intModalHtmlAfter.includes('id="intPaidGateNotice" class="hidden');
+  const intervalsAfterIntActivation = intervals.size;
+
+  // 8) Cortesia Beta migrando antecipadamente -> polling inicia e ativa ao confirmar
+  serverState = "complimentary_migrating";
+  await vm.runInContext(`
+    billingStatusCache = null;
+    billingJustActivated = false;
+    carregarBillingStatus();
+  `, ctx);
+  const intervalsDuringCompMigration = intervals.size;
+  serverState = "active";
+  (winListeners["focus"] || []).forEach((fn) => fn());
+  await new Promise((r) => setTimeout(r, 30));
+  const intervalsAfterCompMigrationActive = intervals.size;
+
+  // 9) Limpeza no logout (fazerLogout)
+  serverState = "pending_checkout";
+  await vm.runInContext(`
+    billingStatusCache = null;
+    carregarBillingStatus();
+  `, ctx);
+  const intervalsBeforeLogout = intervals.size;
+  await vm.runInContext(`fazerLogout()`, ctx);
+  const intervalsAfterLogout = intervals.size;
+
+  process.stdout.write(JSON.stringify({
+    cleanIntervals,
+    afterSubscribeIntervals,
+    checkoutResultHtml,
+    pendingPanelHtml,
+    statusCallsBeforeTick,
+    statusCallsAfterTick,
+    intervalsWhileHidden,
+    intervalsAfterActivation,
+    sidebarMetaAfter,
+    adminPanelAfter,
+    modalBodyAfter,
+    quotaAfter,
+    stationStatusAfter,
+    activationToastCount: activationToasts.length,
+    activationToastMsg: activationToasts[0]?.msg || "",
+    statusCallsAfterActivation,
+    statusCallsAfterIdleFocus,
+    intNoticeHiddenBefore,
+    intNoticeHiddenAfter,
+    intervalsAfterIntActivation,
+    intervalsDuringCompMigration,
+    intervalsAfterCompMigrationActive,
+    intervalsBeforeLogout,
+    intervalsAfterLogout,
+  }));
+}
+run().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={"APP_JS_PATH": str(app_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    out = json.loads(proc.stdout)
+
+    # Sem pagamento pendente -> sem polling
+    assert out["cleanIntervals"] == 0
+
+    # Após criar assinatura -> polling 5000ms ativo e banners de aguardando confirmação sem "Asaas"
+    assert out["afterSubscribeIntervals"] == [5000]
+    assert "Assinatura criada com sucesso" in out["checkoutResultHtml"]
+    assert "asaas" not in _strip_html_tags(out["checkoutResultHtml"]).lower()
+    assert "data-billing-pending-banner" in out["pendingPanelHtml"]
+    assert out["statusCallsAfterTick"] == out["statusCallsBeforeTick"] + 1
+
+    # Pausa quando aba oculta
+    assert out["intervalsWhileHidden"] == 0
+
+    # Ao voltar ao foco com status active -> encerra polling, atualiza UI completa e mostra toast
+    assert out["intervalsAfterActivation"] == 0
+    assert "Assinatura Ativa" in out["sidebarMetaAfter"]
+    assert "até 5 posto(s)" in out["sidebarMetaAfter"]
+    assert "Assinatura Recorrente Ativa" in out["adminPanelAfter"]
+    assert "data-billing-activated-banner" in out["adminPanelAfter"]
+    assert "data-billing-pending-banner" not in out["adminPanelAfter"]
+    assert "Assinatura Recorrente Ativa" in out["modalBodyAfter"]
+    assert out["quotaAfter"] == "1 / 5 posto(s)"
+    assert out["stationStatusAfter"] == "active"
+    assert out["activationToastCount"] >= 1
+    assert "asaas" not in out["activationToastMsg"].lower()
+
+    # Sem requisições extras depois de ativado
+    assert out["statusCallsAfterIdleFocus"] == out["statusCallsAfterActivation"]
+
+    # Modal de integrações aberto desbloqueia automaticamente o gate 402 sem F5
+    assert out["intNoticeHiddenBefore"] is False
+    assert out["intNoticeHiddenAfter"] is True
+    assert out["intervalsAfterIntActivation"] == 0
+
+    # Cortesia Beta migrando -> polling inicia e encerra ao ativar via focus
+    assert out["intervalsDuringCompMigration"] == 1
+    assert out["intervalsAfterCompMigrationActive"] == 0
+
+    # Limpeza garantida no logout
+    assert out["intervalsBeforeLogout"] == 1
+    assert out["intervalsAfterLogout"] == 0
 
