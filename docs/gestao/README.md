@@ -1,6 +1,6 @@
 # Gestão do Projeto
 
-Documentos de gestão, governança e operação do Escala Legal (`https://escalaposto.com.br/` — Landing Page pública em `/`, SPA autenticada em `/app` com condução guiada *"Próximo passo"*, feriados nacionais pré-marcados e linguagem simples, App da Equipe responsivo em `/equipe`, escalas `5x2`, `12x36`, convivência mista, reforço desejado por turno/dia da semana, posto fechado em feriados/datas específicas e cobrança recorrente via Asaas v3 + Cortesia/Convites Beta). A documentação técnica fica em [`docs/`](../) e as decisões de arquitetura em [`docs/adr/`](../adr/README.md).
+Documentos de gestão, governança e operação do Escala Legal (`https://escalaposto.com.br/` — Landing Page pública em `/`, SPA autenticada em `/app` com condução guiada *"Próximo passo"*, feriados nacionais pré-marcados e linguagem simples, App da Equipe responsivo em `/equipe`, escalas `5x2`, `12x36`, convivência mista, reforço desejado por turno/dia da semana, posto fechado em feriados/datas específicas, cobrança recorrente via Asaas v3 + Cortesia/Convites Beta e lançamento controlado com limite configurável de organizações). A documentação técnica fica em [`docs/`](../) e as decisões de arquitetura em [`docs/adr/`](../adr/README.md).
 
 | Documento | Conteúdo |
 | --- | --- |

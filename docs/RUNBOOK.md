@@ -56,6 +56,10 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
   - `ASAAS_WEBHOOK_TOKEN`: segredo configurado no webhook do Asaas e enviado no header `asaas-access-token` para `POST /api/billing/asaas/webhook` (retorna `403` se ausente no servidor e `401` se divergente).
   - `ASAAS_EMIT_NFSE`: `false` por padrão (não aciona emissão automática de NFS-e).
   - Desde o PR [#30](https://github.com/mrdanreal/escala-posto/pull/30), a UI e as mensagens de erro da API ao cliente não citam o provedor ("provedor de pagamento", "Assinatura Ativa"); para diagnóstico, procure `Asaas API error` nos logs do Railway. Após o pagamento, `GET /api/billing/status` traz `payment_pending` e a SPA revalida o status a cada 5s (e ao voltar o foco para a aba) até liberar sozinha, sem F5; se não liberar, conferir a chegada do webhook (§5.8).
+- **Lançamento controlado / Soft-Launch (`SIGNUP_ORG_LIMIT`, PR [#34](https://github.com/mrdanreal/escala-posto/pull/34)):**
+  - `SIGNUP_ORG_LIMIT`: inteiro `>= 0` que define o teto máximo de organizações **clientes** aceitas no cadastro público (`POST /api/signup`; padrão `0` = sem limite). A contagem exclui a organização técnica da plataforma vinculada a usuários `superadmin`.
+  - **Precedência:** um valor salvo pelo painel Superadmin em *Parâmetros & Termos* (`app_settings.signup_org_limit` via `PUT /api/superadmin/settings`) **prevalece** sobre a env var `SIGNUP_ORG_LIMIT` em tempo real, sem exigir restart/redeploy (`0` no painel libera sem limite mesmo que a env var esteja configurada).
+  - Convites beta nominais válidos (`beta_coupons`) fazem bypass do teto mesmo quando `signup_limit_reached: true`.
 
 ---
 
@@ -252,3 +256,9 @@ Quatro causas distintas retornam `409`:
 - **"Posto fechado nesta data — não há necessidade de cobertura."** ao buscar cobertura (`coverage_candidates`): a data está fechada; não há o que cobrir.
 - **Cliente diz que o posto abre naquela data:** conferir `holidays_json` do posto (`GET /api/stations/{station_id}/config`, campo `holidays[].closed`) e corrigir em `PUT /api/stations/{station_id}/holidays`. Escalas já publicadas só mudam via `/retify`.
 - **Dúvida sobre desconto de salário/banco de horas em dia fechado:** o sistema não desconta nem compensa horas automaticamente; é decisão do empregador conforme CCT (risco **R-18**).
+
+### 5.15 Cadastro público bloqueado (`HTTP 403` — vagas do lote atual preenchidas) ou ajuste emergencial de vagas (Soft-Launch)
+- **Causa (PR [#34](https://github.com/mrdanreal/escala-posto/pull/34)):** a contagem de organizações clientes (excluindo organizações vinculadas a usuários `superadmin`) atingiu o teto ativo (`app_settings.signup_org_limit` ou, na ausência deste, `SIGNUP_ORG_LIMIT`). Na aba **Criar Conta** (`/app`), o visitante vê o aviso amigável com o `support_email` para lista de espera/convite, mantendo o campo de código de convite beta disponível.
+- **Ajuste emergencial sem restart (recomendado):** no painel Superadmin → *Parâmetros & Termos* (ou `PUT /api/superadmin/settings` com `{"signup_org_limit": <N>}`), aumente o teto para abrir novas vagas, defina `0` para remover o limite, ou reduza o teto para pausar novos cadastros públicos orgânicos imediatamente. Acompanhe o uso em *Organizações* (`X / Y organizações`) ou via `GET /api/superadmin/settings` (`signup_org_count`, `signup_org_limit`, `signup_org_limit_source`, `signup_org_remaining`).
+- **Atenção à precedência com `SIGNUP_ORG_LIMIT`:** alterar `SIGNUP_ORG_LIMIT` no Railway **não** sobrescreve um valor já salvo em `app_settings.signup_org_limit` (`signup_org_limit_source: "panel"`). Para emergências, ajuste pelo painel Superadmin; para voltar a herdar a env var, remova a chave `signup_org_limit` em `app_settings`.
+- **Liberar um cliente específico com o lote público fechado:** gere um **Convite Beta** (`beta_coupons`) no painel Superadmin e envie `/app?convite=CODIGO` — convites beta nominais válidos continuam permitidos mesmo com o limite público atingido (desde que `public_signup_enabled` permaneça `true`).

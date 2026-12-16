@@ -12,7 +12,7 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 ## [Não lançado]
 
 ### Adicionado
-- **Limite configurável de organizações no cadastro público para lançamento controlado (soft-launch)**:
+- **Limite configurável de organizações no cadastro público para lançamento controlado (soft-launch)** ([#34](https://github.com/mrdanreal/escala-posto/pull/34)):
   - Regra de teto configurável em `POST /api/signup` via variável de ambiente `SIGNUP_ORG_LIMIT` (padrão `0` = sem limite) com sobrescrita em tempo real pelo painel Superadmin (`app_settings.signup_org_limit`, prevalecendo sobre a env var sem exigir reinicialização; `0` = sem limite).
   - Contabilização consistente das organizações clientes excluindo a conta técnica da plataforma (organizações vinculadas a usuários `superadmin`), compatível com SQLite e PostgreSQL.
   - Bypass garantido para convites beta nominais válidos (`beta_coupons`), mantendo o cadastro liberado mesmo quando o teto público está cheio; tentativas públicas sem convite beta válido retornam `HTTP 403` com mensagem amigável em português e o `support_email` para lista de espera ou convite.
@@ -70,7 +70,8 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 - `LEGAL_RULESET_VERSION` atualizado para `CLT-EC141-2026.2` e Marco Legal / Termos de Uso atualizados para `DEFAULT_TERMS_VERSION = "2026.2"`, incorporando Art. 59-A CLT, ADI 5994 STF, Súmula 60 II TST, Art. 60 § único, Art. 71 §4º, Art. 193 CLT, NR-15/NR-16 e Portaria MTb nº 1.109/2016 (benzeno) ([#17](https://github.com/mrdanreal/escala-posto/pull/17)).
 
 ### Alterado
-- Sincronização dos documentos de gestão (`docs/gestao/`) com as entregas do PR [#32](https://github.com/mrdanreal/escala-posto/pull/32) (barra fixa *"Próximo passo"*, rascunho sem concluir setup, feriados nacionais pré-marcados e editáveis com alerta na revisão, linguagem simples com base legal recolhida em `<details>` e correções mobile no `/equipe`; 111 testes verdes).
+- Sincronização dos documentos de gestão (`docs/gestao/`) e [`docs/RUNBOOK.md`](docs/RUNBOOK.md) com as entregas do PR [#34](https://github.com/mrdanreal/escala-posto/pull/34) (limite configurável de organizações no cadastro público para soft-launch via `SIGNUP_ORG_LIMIT` ou painel Superadmin `app_settings.signup_org_limit`, contagem exclusiva de organizações clientes, bypass de convites beta nominais, campos aditivos em `GET /api/public/signup-config`, aviso amigável em `/app` e registro do risco **R-19**; 117 testes verdes).
+- Sincronização dos documentos de gestão (`docs/gestao/`) com as entregas do PR [#32](https://github.com/mrdanreal/escala-posto/pull/32) (barra fixa *"Próximo passo"*, rascunho sem concluir setup, feriados nacionais pré-marcados e editáveis com alerta na revisão, linguagem simples com base legal recolhida em `<details>` e correções mobile no `/equipe`; 111 testes verdes) ([#33](https://github.com/mrdanreal/escala-posto/pull/33)).
 - **Condução do gerente leigo** ([#32](https://github.com/mrdanreal/escala-posto/pull/32)) (`static/app.js`, `static/index.html`, `static/styles.css`):
   - Barra fixa **"Próximo passo"** no cabeçalho de todas as telas (exceto no assistente). Ela segue o estado real do posto: turnos → equipe → gerar → publicar → enviar links → acompanhar pedidos/ciência → próximo período. Substitui o antigo botão do topo (`#topbarActions`) e os CTAs concorrentes do Início.
   - Rascunho não conta mais como "Gerar e publicar" concluído: o checklist mostra "Falta publicar" e "Publicar agora". Depois de publicar, o modal de envio de links abre automaticamente.
