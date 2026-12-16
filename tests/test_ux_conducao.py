@@ -371,7 +371,11 @@ def test_html_principal_sem_jargao_e_com_base_legal_recolhida(tmp_path, monkeypa
         assert jargon not in html, jargon
     assert "Pool 5x2" not in js and "Pool 12x36" not in js
     assert "CP-SAT" not in js
-    assert "Domingos seguidos" in html
+    # Colunas transitórias removidas do cadastro permanente da equipe e substituídas pelo bloco condicional na Etapa 2
+    assert ">Domingos seguidos</th>" not in html
+    assert ">Dias seguidos</th>" not in html
+    assert 'id="wizContinuitySection"' in html
+    assert "Continuidade da escala anterior" in html
 
     # Padrão recomendado explícito na etapa de regras + base legal em <details>
     assert 'id="wizRecommendedBanner"' in html
@@ -412,3 +416,149 @@ def test_app_da_equipe_mobile_sem_zoom_ios_e_alvos_de_toque():
     # Datas do pedido começam vazias (antes vinham com "amanhã", que levava a pedidos errados)
     assert "addDays(d.today, 1)" not in js
     assert "Escolha a data em “De”." in js
+
+
+def test_fluxo_condicional_virada_externa_etapa1_etapa2_e_etapa5():
+    out = _run(
+        BASE_STATION
+        + r"""
+        return run(`(() => {
+        document.getElementById("startDate").value = "2027-01-06"; // Quarta-feira (semana ISO parcial: seg 04, ter 05)
+        document.getElementById("numDays").value = "35";
+        shifts = [
+          normalizeShiftObj({ name: "Manhã", start_hhmm: "06:00", end_hhmm: "14:00", break_minutes: 60, min_staff: 2, regime: "5x2" }),
+          normalizeShiftObj({ name: "Tarde", start_hhmm: "14:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 2, regime: "5x2" }),
+          normalizeShiftObj({ name: "Dia 12x36", start_hhmm: "07:00", end_hhmm: "19:00", break_minutes: 60, min_staff: 1, regime: "12x36" }),
+          normalizeShiftObj({ name: "Noite 12x36", start_hhmm: "19:00", end_hhmm: "31:00", break_minutes: 60, min_staff: 1, regime: "12x36" }),
+        ];
+        employees = [
+          { id: "E1", name: "Carlos", gender: "M", work_regime: "5x2", fixed_shift: "Manhã", prev_sundays_streak: 0, prev_consecutive_days: 0, prev_last_shift_end_offset_min: null, absences: [] },
+          { id: "E2", name: "Ana", gender: "F", work_regime: "5x2", fixed_shift: null, prev_sundays_streak: 0, prev_consecutive_days: 0, prev_last_shift_end_offset_min: null, absences: [] },
+          { id: "E3", name: "Marcos", gender: "M", work_regime: "12x36", fixed_shift: null, prev_sundays_streak: 0, prev_consecutive_days: 0, prev_last_shift_end_offset_min: null, absences: [] },
+          { id: "E4", name: "Julia", gender: "F", work_regime: "12x36", fixed_shift: "Noite 12x36", prev_sundays_streak: 0, prev_consecutive_days: 0, prev_last_shift_end_offset_min: null, absences: [] },
+        ];
+
+        // 1. Sem escala anterior -> modo padrão "none" oculta o bloco da Etapa 2
+        lastCarryoverData = { found: false, carryover: {} };
+        setCarryoverMode("none");
+        const step1NoneHtml = document.getElementById("carryoverStatusBox").innerHTML;
+        const hiddenWhenNone = document.getElementById("wizContinuitySection").classList.contains("hidden");
+        renderWizardReview();
+        const revNoneHtml = document.getElementById("wizReviewSummary").innerHTML;
+
+        // 2. Escolher "Já existe uma escala rodando" abre o bloco condicional na Etapa 2
+        setCarryoverMode("external");
+        const visibleWhenExternal = !document.getElementById("wizContinuitySection").classList.contains("hidden");
+        const step2Html = document.getElementById("wizContinuityBody").innerHTML;
+
+        // 3. Em quarta 06/01, últimos 6 dias são: Qui 31/12(0), Sex 01/01(1), Sáb 02/01(2), Dom 03/01(3), Seg 04/01(4), Ter 05/01(5)
+        // Carlos (M, 5x2): marca penúltimo dom (27/12) + último dom (03/01) + seg 04 + ter 05
+        toggleExternalSun("E1", 2);
+        toggleExternalSun("E1", 1);
+        const carlosSyncedDay3 = externalHistoryByEmp["E1"].prevDays[3];
+        toggleExternalPrevDay("E1", 4);
+        toggleExternalPrevDay("E1", 5);
+
+        // Ana (F, 5x2, Variável): marca chip do Dom 03/01 (idx 3) + Ter 05/01 (idx 5) e turno Tarde
+        toggleExternalPrevDay("E2", 3);
+        const anaSyncedSun1 = externalHistoryByEmp["E2"].sun1;
+        toggleExternalPrevDay("E2", 5);
+        setExternalLastShift5x2("E2", "Tarde");
+
+        // Marcos (M, 12x36, Variável): trabalhou anteontem (day=2) em Noite 12x36 (19:00-31:00 -> offset -2880+1860 = -1020)
+        setExternalLast12x36("E3", 2, "Noite 12x36");
+
+        // Julia (F, 12x36, fixa Noite 12x36): trabalhou Dom 03/01 e ontem (day=1)
+        toggleExternalSun("E4", 1);
+        setExternalLast12x36("E4", 1, null);
+
+        renderWizardReview();
+        const revExtHtml = document.getElementById("wizReviewSummary").innerHTML;
+        const feasWarnings = validateCarryoverFeasibility();
+        const e1 = { ...employees.find((e) => e.id === "E1") };
+        const e2 = { ...employees.find((e) => e.id === "E2") };
+        const e3 = { ...employees.find((e) => e.id === "E3") };
+        const e4 = { ...employees.find((e) => e.id === "E4") };
+
+        // 4. Modo automático (carryover.found = true) com draft exibe aviso e estado próprio na Etapa 5
+        lastCarryoverData = {
+          found: true,
+          source_schedule_id: 99,
+          source_status: "draft",
+          source_end_date: "2027-01-05",
+          carryover: {
+            E1: { prev_sundays_streak: 1, prev_consecutive_days: 2, prev_last_shift_end_offset_min: -600, prev_iso_week_days_worked: 2, prev_iso_week_units_worked: 6720 },
+          },
+        };
+        carryoverMode = "auto";
+        carryoverAutoAdjusted = false;
+        renderCarryoverStep1Panel();
+        const step1AutoHtml = document.getElementById("carryoverStatusBox").innerHTML;
+        renderWizardReview();
+        const revAutoHtml = document.getElementById("wizReviewSummary").innerHTML;
+
+        return {
+          step1NoneHtml,
+          hiddenWhenNone,
+          revNoneHtml,
+          visibleWhenExternal,
+          step2Html,
+          carlosSyncedDay3,
+          anaSyncedSun1,
+          e1,
+          e2,
+          e3,
+          e4,
+          revExtHtml,
+          feasWarnings,
+          step1AutoHtml,
+          revAutoHtml,
+        };
+        })()`);
+        """
+    )
+
+    assert "Começar do zero" in out["step1NoneHtml"]
+    assert "Já existe uma escala rodando antes de 06/01/2027" in out["step1NoneHtml"]
+    assert out["hiddenWhenNone"] is True
+    assert "Começando do zero" in out["revNoneHtml"]
+
+    assert out["visibleWhenExternal"] is True
+    assert "Dom 27/12" in out["step2Html"]  # penúltimo domingo (para homens 5x2)
+    assert "Dom 03/01" in out["step2Html"]  # último domingo
+    assert "Não se aplica (12x36 masc.)" in out["step2Html"]  # homem 12x36 sem coluna de domingo
+
+    # Sincronização bidirecional entre checkbox do último domingo e chip dos últimos 6 dias
+    assert out["carlosSyncedDay3"] is True
+    assert out["anaSyncedSun1"] is True
+
+    # Valores derivados automaticamente
+    assert out["e1"]["prev_sundays_streak"] == 2
+    assert out["e1"]["prev_consecutive_days"] == 3  # dom 03, seg 04, ter 05
+    assert out["e1"]["prev_iso_week_days_worked"] == 2  # seg 04, ter 05
+    assert out["e1"]["prev_iso_week_units_worked"] > 0
+
+    assert out["e2"]["prev_sundays_streak"] == 1
+    assert out["e2"]["prev_consecutive_days"] == 1  # ter 05 (seg 04 folgou)
+    assert out["e2"]["prev_last_shift_end_offset_min"] == -1440 + 22 * 60  # Tarde 14:00-22:00 ontem -> -120
+    assert out["e2"]["prev_iso_week_days_worked"] == 1
+
+    # 12x36 noturno anteontem (day=2): consec=0, offset=-2880+1860=-1020
+    assert out["e3"]["prev_sundays_streak"] == 0
+    assert out["e3"]["prev_consecutive_days"] == 0
+    assert out["e3"]["prev_last_shift_end_offset_min"] == -1020
+
+    # Mulher 12x36 com Dom 03/01 e plantão ontem
+    assert out["e4"]["prev_sundays_streak"] == 1
+    assert out["e4"]["prev_consecutive_days"] == 1
+    assert out["e4"]["prev_last_shift_end_offset_min"] == -1440 + 31 * 60  # +420
+
+    # Validação preventiva disparou pois Manhã exige 2 no 1º domingo mas Carlos(2) e Ana(1) estão bloqueados no 1º domingo
+    assert any("1º domingo" in w and "Manhã" in w for w in out["feasWarnings"])
+
+    # Etapa 5 diferencia os 3 estados e Etapa 1 avisa quando carryover vem de draft
+    assert "Continua de escala externa informada" in out["revExtHtml"]
+    assert "rascunho ainda não publicado" in out["step1AutoHtml"]
+    assert "Revisar ou ajustar na Etapa 2" in out["step1AutoHtml"]
+    assert "Continua da escala encerrada em 05/01/2027" in out["revAutoHtml"]
+

@@ -15,6 +15,10 @@ let currentWizardStep = 1;
 let currentScheduleSubtab = "matrix";
 let teamDirty = false;
 let lastCarryoverData = null;
+let carryoverMode = "none"; // "auto" | "external" | "none"
+let carryoverAutoAdjusted = false;
+let showCarryoverEditorInStep2 = false;
+let externalHistoryByEmp = {};
 
 let manualEditMode = false;
 let manualDraftDays = null;
@@ -1467,6 +1471,10 @@ async function carregarPostos() {
 async function trocarPosto() {
   currentStationId = +document.getElementById("stationSelect").value;
   lastCarryoverData = null;
+  carryoverMode = "none";
+  carryoverAutoAdjusted = false;
+  showCarryoverEditorInStep2 = false;
+  externalHistoryByEmp = {};
   manualEditMode = false;
   manualDraftDays = null;
   manualPreviewResult = null;
@@ -1997,6 +2005,7 @@ function goWizardStep(step) {
     renderShifts();
     renderEmployees();
     renderWizardTeamStatusBanner();
+    renderExternalContinuityPanel();
   }
   if (step === 3) {
     renderCalendar();
@@ -2241,6 +2250,9 @@ function validateTeamSetup(checkRules = false) {
             `Turno 5x2 "${st.name}" tem mais de 6h com intervalo menor que 60 min — ative "Permitir intervalo de 30 min (CCT / ACT)" na Etapa 4 ou aumente o intervalo.`
           );
         }
+      }
+      for (const coWarn of validateCarryoverFeasibility()) {
+        warnings.push(coWarn);
       }
     }
   }
@@ -2505,11 +2517,719 @@ async function onPeriodChange(savePeriod = false) {
     await salvarFeriadosPosto(true);
     await aplicarViradaAutomatica(false);
   }
+  renderExternalContinuityPanel();
+}
+
+/* ===================== CONTINUIDADE DE ESCALA ANTERIOR (CAMINHO B) ===================== */
+
+const SHORT_WD_PT = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
+function formatShortDayMonth(iso) {
+  if (!iso || !iso.includes("-")) return iso || "";
+  const [, m, d] = iso.slice(0, 10).split("-");
+  return `${d}/${m}`;
+}
+
+function getContinuityCalendarContext(startIso) {
+  if (!startIso) return null;
+  const startDt = parseISODateLocal(startIso);
+  const startWeekday = (startDt.getDay() + 6) % 7; // 0=Seg .. 6=Dom
+  const prev6 = [];
+  for (let offset = 6; offset >= 1; offset--) {
+    const iso = addDaysISO(startIso, -offset);
+    const dt = parseISODateLocal(iso);
+    const idx = 6 - offset; // 0..5
+    prev6.push({
+      iso,
+      idx,
+      offset,
+      wdLabel: SHORT_WD_PT[dt.getDay()],
+      shortDate: formatShortDayMonth(iso),
+      isSunday: dt.getDay() === 0,
+      isSameIsoWeek: startWeekday > 0 && idx >= 6 - startWeekday,
+    });
+  }
+  const sun1Iso = startWeekday === 6 ? addDaysISO(startIso, -7) : addDaysISO(startIso, -(startWeekday + 1));
+  const sun2Iso = addDaysISO(sun1Iso, -7);
+  const sun1InPrev6Idx = prev6.findIndex((d) => d.iso === sun1Iso);
+  const firstSundayIso = startWeekday === 6 ? startIso : addDaysISO(startIso, 6 - startWeekday);
+  return {
+    startIso,
+    startWeekday,
+    prev6,
+    sun1Iso,
+    sun2Iso,
+    sun1Short: formatShortDayMonth(sun1Iso),
+    sun2Short: formatShortDayMonth(sun2Iso),
+    sun1InPrev6Idx,
+    firstSundayIso,
+    firstSundayShort: formatShortDayMonth(firstSundayIso),
+  };
+}
+
+function ensureExternalHistoryEntry(emp) {
+  if (!externalHistoryByEmp[emp.id]) {
+    externalHistoryByEmp[emp.id] = {
+      sun2: false,
+      sun1: false,
+      prevDays: [false, false, false, false, false, false],
+      lastShiftName: "",
+      lastShift12Day: 0,
+      lastShift12Name: "",
+    };
+  }
+  return externalHistoryByEmp[emp.id];
+}
+
+function populateExternalHistoryFromCarryover(data, startIso) {
+  const ctx = getContinuityCalendarContext(startIso);
+  if (!ctx || !data?.carryover) return;
+  for (const emp of employees) {
+    const c = data.carryover[emp.id];
+    const st = ensureExternalHistoryEntry(emp);
+    if (!c) {
+      st.sun2 = false;
+      st.sun1 = false;
+      st.prevDays = [false, false, false, false, false, false];
+      st.lastShiftName = "";
+      st.lastShift12Day = 0;
+      st.lastShift12Name = "";
+      continue;
+    }
+    const streak = Number(c.prev_sundays_streak) || 0;
+    st.sun1 = streak >= 1;
+    st.sun2 = streak >= 2;
+    if (Array.isArray(c.prev_6_days_worked) && c.prev_6_days_worked.length === 6) {
+      st.prevDays = c.prev_6_days_worked.map(Boolean);
+    } else {
+      const consec = Math.min(6, Math.max(0, Number(c.prev_consecutive_days) || 0));
+      st.prevDays = [0, 1, 2, 3, 4, 5].map((i) => i >= 6 - consec);
+    }
+    if (ctx.sun1InPrev6Idx >= 0 && (emp.work_regime || "5x2") === "5x2") {
+      st.prevDays[ctx.sun1InPrev6Idx] = st.sun1;
+    }
+    st.lastShiftName = c.prev_last_shift_name || "";
+    const dAgo = Number(c.prev_last_work_days_ago) || (c.prev_worked_last_day ? 1 : 0);
+    st.lastShift12Day = dAgo === 1 || dAgo === 2 ? dAgo : 0;
+    st.lastShift12Name = c.prev_last_shift_name || "";
+  }
+}
+
+function zeroEmployeesCarryoverFields() {
+  for (const emp of employees) {
+    emp.prev_sundays_streak = 0;
+    emp.prev_consecutive_days = 0;
+    emp.prev_last_shift_end_offset_min = null;
+    emp.prev_iso_week_days_worked = 0;
+    emp.prev_iso_week_units_worked = 0;
+  }
+}
+
+function syncEmployeeContinuityFromState() {
+  const { startIso } = getCurrentPeriodBounds();
+  if (carryoverMode === "none") {
+    zeroEmployeesCarryoverFields();
+    return;
+  }
+  if (carryoverMode === "auto" && !carryoverAutoAdjusted && lastCarryoverData?.found) {
+    for (const emp of employees) {
+      const c = lastCarryoverData.carryover?.[emp.id];
+      if (c) {
+        emp.prev_sundays_streak = Number(c.prev_sundays_streak) || 0;
+        emp.prev_consecutive_days = Number(c.prev_consecutive_days) || 0;
+        emp.prev_last_shift_end_offset_min = c.prev_last_shift_end_offset_min ?? null;
+        emp.prev_iso_week_days_worked = Number(c.prev_iso_week_days_worked) || 0;
+        emp.prev_iso_week_units_worked = Number(c.prev_iso_week_units_worked) || 0;
+      } else {
+        emp.prev_sundays_streak = 0;
+        emp.prev_consecutive_days = 0;
+        emp.prev_last_shift_end_offset_min = null;
+        emp.prev_iso_week_days_worked = 0;
+        emp.prev_iso_week_units_worked = 0;
+      }
+    }
+    return;
+  }
+  const ctx = getContinuityCalendarContext(startIso);
+  if (!ctx) return;
+
+  const shifts5 = shifts.filter((s) => (s.regime || "5x2") === "5x2");
+  const shifts12 = shifts.filter((s) => (s.regime || "5x2") === "12x36");
+
+  for (const emp of employees) {
+    const st = ensureExternalHistoryEntry(emp);
+    const reg = emp.work_regime || "5x2";
+    if (reg === "12x36") {
+      emp.prev_sundays_streak = emp.gender === "F" && st.sun1 ? 1 : 0;
+      emp.prev_iso_week_days_worked = 0;
+      emp.prev_iso_week_units_worked = 0;
+      const day12 = Number(st.lastShift12Day) || 0;
+      emp.prev_consecutive_days = day12 === 1 ? 1 : 0;
+      if (day12 === 1 || day12 === 2) {
+        const chosen12 =
+          (emp.fixed_shift ? shifts12.find((s) => s.name === emp.fixed_shift) : null) ||
+          (st.lastShift12Name ? shifts12.find((s) => s.name === st.lastShift12Name) : null) ||
+          shifts12[0] ||
+          null;
+        const endMin = chosen12 ? parseHHMM(chosen12.end_hhmm) : null;
+        emp.prev_last_shift_end_offset_min = endMin !== null ? -1440 * day12 + endMin : null;
+      } else {
+        emp.prev_last_shift_end_offset_min = null;
+      }
+    } else {
+      if (ctx.sun1InPrev6Idx >= 0) {
+        st.sun1 = !!st.prevDays[ctx.sun1InPrev6Idx];
+      }
+      emp.prev_sundays_streak = st.sun1 ? (emp.gender === "M" && st.sun2 ? 2 : 1) : 0;
+
+      let consec = 0;
+      for (let i = 5; i >= 0; i--) {
+        if (st.prevDays[i]) consec++;
+        else break;
+      }
+      emp.prev_consecutive_days = consec;
+
+      let lastDaysAgo = 0;
+      for (let i = 5; i >= 3; i--) {
+        if (st.prevDays[i]) {
+          lastDaysAgo = 6 - i;
+          break;
+        }
+      }
+      if (lastDaysAgo > 0) {
+        const chosen5 = emp.fixed_shift
+          ? shifts5.find((s) => s.name === emp.fixed_shift) || null
+          : st.lastShiftName
+            ? shifts5.find((s) => s.name === st.lastShiftName) || null
+            : null;
+        const endMin = chosen5 ? parseHHMM(chosen5.end_hhmm) : null;
+        emp.prev_last_shift_end_offset_min = endMin !== null ? -1440 * lastDaysAgo + endMin : null;
+      } else {
+        emp.prev_last_shift_end_offset_min = null;
+      }
+
+      let isoDays = 0;
+      for (let i = 0; i < 6; i++) {
+        if (ctx.prev6[i].isSameIsoWeek && st.prevDays[i]) isoDays++;
+      }
+      emp.prev_iso_week_days_worked = isoDays;
+      if (isoDays > 0) {
+        const ref5 =
+          (emp.fixed_shift ? shifts5.find((s) => s.name === emp.fixed_shift) : null) ||
+          (st.lastShiftName ? shifts5.find((s) => s.name === st.lastShiftName) : null) ||
+          shifts5[0] ||
+          null;
+        const prevM = ref5 ? computeShiftPreview(ref5) : null;
+        emp.prev_iso_week_units_worked = prevM?.valid ? isoDays * Math.round(prevM.compMin * 7) : 0;
+      } else {
+        emp.prev_iso_week_units_worked = 0;
+      }
+    }
+  }
+}
+
+function countEmployeesWithCarryoverHistory() {
+  return employees.filter(
+    (e) =>
+      (Number(e.prev_sundays_streak) || 0) > 0 ||
+      (Number(e.prev_consecutive_days) || 0) > 0 ||
+      e.prev_last_shift_end_offset_min !== null && e.prev_last_shift_end_offset_min !== undefined ||
+      (Number(e.prev_iso_week_days_worked) || 0) > 0
+  ).length;
+}
+
+function empHasAbsenceOnISO(emp, iso) {
+  for (const ab of emp.absences || []) {
+    const s = ab.start || "";
+    const e = ab.end || s;
+    if (s && iso >= s && iso <= e) return true;
+  }
+  return false;
+}
+
+function validateCarryoverFeasibility() {
+  const warnings = [];
+  if (carryoverMode === "none") return warnings;
+  const { startIso } = getCurrentPeriodBounds();
+  const ctx = getContinuityCalendarContext(startIso);
+  if (!ctx || !shifts.length || !employees.length) return warnings;
+
+  syncEmployeeContinuityFromState();
+
+  const startClosed = !!getHolidayEntry(startIso)?.closed;
+  const firstSunClosed = !!getHolidayEntry(ctx.firstSundayIso)?.closed;
+  const startWdKey = WEEKDAY_SPECS[ctx.startWeekday]?.key || "seg";
+
+  for (const s of shifts) {
+    const reg = s.regime || "5x2";
+    const sStart = parseHHMM(s.start_hhmm);
+    const eligible = employees.filter(
+      (e) => (e.work_regime || "5x2") === reg && (!e.fixed_shift || e.fixed_shift === s.name)
+    );
+
+    if (!startClosed) {
+      const minDay1 = getShiftMinForWeekday(s, startWdKey);
+      const availDay1 = eligible.filter((e) => {
+        if (empHasAbsenceOnISO(e, startIso)) return false;
+        const prevConsec = Number(e.prev_consecutive_days) || 0;
+        const prevEnd = e.prev_last_shift_end_offset_min;
+        const prevSun = Number(e.prev_sundays_streak) || 0;
+        const prevIsoDays = Number(e.prev_iso_week_days_worked) || 0;
+        if (ctx.startWeekday === 6) {
+          if (e.gender === "F" && prevSun >= 1) return false;
+          if (reg === "5x2" && e.gender === "M" && prevSun >= 2) return false;
+        }
+        if (reg === "12x36") {
+          if (prevConsec >= 1) return false;
+          if (prevEnd !== null && prevEnd !== undefined && sStart !== null && sStart - prevEnd < 2160) return false;
+        } else {
+          if (prevConsec >= 6) return false;
+          if (prevIsoDays >= 5) return false;
+          if (prevEnd !== null && prevEnd !== undefined && sStart !== null) {
+            const dAgo = prevConsec >= 1 ? 1 : prevEnd >= -2340 ? 2 : 3;
+            const reqMin = dAgo === 1 ? 660 : dAgo === 2 ? 2100 : 3540;
+            if (sStart - prevEnd < reqMin) return false;
+          }
+        }
+        return true;
+      }).length;
+      if (availDay1 < minDay1) {
+        warnings.push(
+          `Virada no 1º dia (${formatBR(startIso)}): com o histórico informado, apenas ${availDay1} frentista(s) podem trabalhar no turno "${s.name}", mas o mínimo configurado é ${minDay1}. Confira se os últimos dias marcados estão corretos.`
+        );
+      }
+    }
+
+    if (!firstSunClosed) {
+      const minSun = getShiftMinForWeekday(s, "dom");
+      const availSun = eligible.filter((e) => {
+        if (empHasAbsenceOnISO(e, ctx.firstSundayIso)) return false;
+        const prevSun = Number(e.prev_sundays_streak) || 0;
+        if (e.gender === "F" && prevSun >= 1) return false;
+        if (reg === "5x2" && e.gender === "M" && prevSun >= 2) return false;
+        return true;
+      }).length;
+      if (availSun < minSun) {
+        warnings.push(
+          `Virada no 1º domingo (${formatBR(ctx.firstSundayIso)}): com os domingos anteriores marcados, apenas ${availSun} frentista(s) podem trabalhar no turno "${s.name}", abaixo do mínimo de ${minSun}. Confira se os domingos marcados estão corretos.`
+        );
+      }
+    }
+  }
+  return warnings;
+}
+
+function setCarryoverMode(mode) {
+  carryoverMode = mode === "external" ? "external" : "none";
+  carryoverAutoAdjusted = false;
+  showCarryoverEditorInStep2 = carryoverMode === "external";
+  syncEmployeeContinuityFromState();
+  renderCarryoverStep1Panel();
+  renderExternalContinuityPanel();
+}
+
+function abrirAjusteViradaEtapa2() {
+  showCarryoverEditorInStep2 = true;
+  if (carryoverMode === "auto" && lastCarryoverData?.found) {
+    const { startIso } = getCurrentPeriodBounds();
+    populateExternalHistoryFromCarryover(lastCarryoverData, startIso);
+  }
+  goWizardStep(2);
+  setTimeout(() => {
+    document.getElementById("wizContinuitySection")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, 60);
+}
+
+function limparContinuidadeExterna() {
+  externalHistoryByEmp = {};
+  if (carryoverMode === "auto") carryoverAutoAdjusted = true;
+  syncEmployeeContinuityFromState();
+  renderExternalContinuityPanel();
+  showToast("Marcações de continuidade zeradas.", "info");
+}
+
+function toggleExternalSun(empId, which) {
+  const emp = employees.find((e) => e.id === empId);
+  if (!emp) return;
+  const { startIso } = getCurrentPeriodBounds();
+  const ctx = getContinuityCalendarContext(startIso);
+  const st = ensureExternalHistoryEntry(emp);
+  if (which === 2) {
+    st.sun2 = !st.sun2;
+  } else {
+    st.sun1 = !st.sun1;
+    if ((emp.work_regime || "5x2") === "5x2" && ctx && ctx.sun1InPrev6Idx >= 0) {
+      st.prevDays[ctx.sun1InPrev6Idx] = st.sun1;
+    }
+  }
+  if (carryoverMode === "auto") carryoverAutoAdjusted = true;
+  syncEmployeeContinuityFromState();
+  renderExternalContinuityPanel();
+}
+
+function toggleExternalPrevDay(empId, dayIdx) {
+  const emp = employees.find((e) => e.id === empId);
+  if (!emp) return;
+  const { startIso } = getCurrentPeriodBounds();
+  const ctx = getContinuityCalendarContext(startIso);
+  const st = ensureExternalHistoryEntry(emp);
+  st.prevDays[dayIdx] = !st.prevDays[dayIdx];
+  if (ctx && dayIdx === ctx.sun1InPrev6Idx) {
+    st.sun1 = !!st.prevDays[dayIdx];
+  }
+  if (carryoverMode === "auto") carryoverAutoAdjusted = true;
+  syncEmployeeContinuityFromState();
+  renderExternalContinuityPanel();
+}
+
+function setExternalLastShift5x2(empId, shiftName) {
+  const emp = employees.find((e) => e.id === empId);
+  if (!emp) return;
+  const st = ensureExternalHistoryEntry(emp);
+  st.lastShiftName = shiftName || "";
+  if (carryoverMode === "auto") carryoverAutoAdjusted = true;
+  syncEmployeeContinuityFromState();
+  renderExternalContinuityPanel();
+}
+
+function setExternalLast12x36(empId, dayVal, shiftName) {
+  const emp = employees.find((e) => e.id === empId);
+  if (!emp) return;
+  const { startIso } = getCurrentPeriodBounds();
+  const ctx = getContinuityCalendarContext(startIso);
+  const st = ensureExternalHistoryEntry(emp);
+  if (dayVal !== null && dayVal !== undefined) {
+    const parsedDay = Number(dayVal) || 0;
+    st.lastShift12Day = parsedDay;
+    if (emp.gender === "F" && ctx) {
+      if ((parsedDay === 1 && ctx.sun1InPrev6Idx === 5) || (parsedDay === 2 && ctx.sun1InPrev6Idx === 4)) {
+        st.sun1 = true;
+      }
+    }
+  }
+  if (shiftName !== null && shiftName !== undefined) {
+    st.lastShift12Name = shiftName;
+  }
+  if (carryoverMode === "auto") carryoverAutoAdjusted = true;
+  syncEmployeeContinuityFromState();
+  renderExternalContinuityPanel();
+}
+
+function describeEmployeeContinuityEffect(emp, ctx) {
+  const reg = emp.work_regime || "5x2";
+  const parts = [];
+  const sun = Number(emp.prev_sundays_streak) || 0;
+  const consec = Number(emp.prev_consecutive_days) || 0;
+  const isoDays = Number(emp.prev_iso_week_days_worked) || 0;
+  if (reg === "12x36") {
+    if (consec >= 1) parts.push("Folga obrigatória no 1º dia");
+    else if (emp.prev_last_shift_end_offset_min !== null && emp.prev_last_shift_end_offset_min !== undefined) {
+      parts.push("Respeita 36h desde o último plantão");
+    }
+    if (emp.gender === "F" && sun >= 1) parts.push(`Folga no 1º dom (${ctx.firstSundayShort})`);
+  } else {
+    if (emp.gender === "F" && sun >= 1) parts.push(`Folga no 1º dom (${ctx.firstSundayShort})`);
+    else if (emp.gender === "M" && sun >= 2) parts.push(`Folga no 1º dom (${ctx.firstSundayShort})`);
+    else if (emp.gender === "M" && sun === 1) parts.push("Máx. 1 dos 2 primeiros doms");
+    if (consec >= 6) parts.push("Folga obrigatória no 1º dia (6d seg.)");
+    else if (consec > 0) parts.push(`${consec}d seguidos (máx. +${6 - consec}d no início)`);
+    if (isoDays > 0) parts.push(`${isoDays}d já na 1ª semana`);
+  }
+  return parts.length ? parts.join(" • ") : "Sem restrição na virada";
+}
+
+function renderExternalContinuityPanel() {
+  const section = document.getElementById("wizContinuitySection");
+  const bodyEl = document.getElementById("wizContinuityBody");
+  const warnEl = document.getElementById("wizContinuityWarnings");
+  const startLbl = document.getElementById("wizContinuityStartLabel");
+  const subEl = document.getElementById("wizContinuitySubtitle");
+  if (!section || !bodyEl) return;
+
+  const shouldShow = carryoverMode === "external" || showCarryoverEditorInStep2;
+  section.classList.toggle("hidden", !shouldShow);
+  if (!shouldShow) return;
+
+  const { startIso } = getCurrentPeriodBounds();
+  const ctx = getContinuityCalendarContext(startIso);
+  if (!ctx) return;
+
+  if (startLbl) startLbl.textContent = `(antes de ${formatBR(startIso)})`;
+  if (subEl) {
+    subEl.textContent =
+      carryoverMode === "auto"
+        ? `Pré-preenchido com a escala anterior encerrada em ${formatBR(lastCarryoverData?.source_end_date)}. Ajuste apenas se houve alguma exceção de última hora.`
+        : `Marque abaixo quem trabalhou nos últimos domingos e dias antes de ${formatBR(startIso)}. Quem começou agora ou folgou pode ficar desmarcado.`;
+  }
+
+  syncEmployeeContinuityFromState();
+
+  const feasWarnings = validateCarryoverFeasibility();
+  if (warnEl) {
+    warnEl.innerHTML = feasWarnings
+      .map(
+        (w) =>
+          `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-medium">${esc(w)}</div>`
+      )
+      .join("");
+  }
+
+  if (!employees.length) {
+    bodyEl.innerHTML = `<div class="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-500">Cadastre os frentistas acima primeiro para preencher o histórico de virada de cada um.</div>`;
+    return;
+  }
+
+  const shifts5 = shifts.filter((s) => (s.regime || "5x2") === "5x2");
+  const shifts12 = shifts.filter((s) => (s.regime || "5x2") === "12x36");
+  const d1Short = ctx.prev6[5].shortDate;
+  const d2Short = ctx.prev6[4].shortDate;
+
+  bodyEl.innerHTML = employees
+    .map((emp) => {
+      const st = ensureExternalHistoryEntry(emp);
+      const reg = emp.work_regime || "5x2";
+      const is12 = reg === "12x36";
+      const eidJs = esc(emp.id).replace(/'/g, "\\'");
+      const effectText = describeEmployeeContinuityEffect(emp, ctx);
+      const hasEffect = effectText !== "Sem restrição na virada";
+
+      if (is12) {
+        const day12 = Number(st.lastShift12Day) || 0;
+        const sunHtml12 =
+          emp.gender === "F"
+            ? `<label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer select-none ${
+                st.sun1 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+              }">
+                <input type="checkbox" class="accent-amber-600" ${st.sun1 ? "checked" : ""} onchange="toggleExternalSun('${eidJs}', 1)" />
+                <span>Dom ${ctx.sun1Short}</span>
+              </label>`
+            : `<span class="text-[11px] text-slate-400 italic">Não se aplica (12x36 masc.)</span>`;
+
+        const showShift12Pick = (day12 === 1 || day12 === 2) && !emp.fixed_shift && shifts12.length > 0;
+        const shift12Html =
+          day12 === 1 || day12 === 2
+            ? emp.fixed_shift
+              ? `<span class="text-[11px] text-indigo-700 font-medium">Turno fixo: ${esc(emp.fixed_shift)}</span>`
+              : showShift12Pick
+                ? `<select class="border border-indigo-200 rounded-lg px-2 py-1 bg-white text-[11px]" onchange="setExternalLast12x36('${eidJs}', null, this.value)">
+                    ${shifts12.map((s) => `<option value="${esc(s.name)}" ${(st.lastShift12Name || shifts12[0].name) === s.name ? "selected" : ""}>${esc(s.name)} (${esc(s.start_hhmm)}–${esc(s.end_hhmm)})</option>`).join("")}
+                  </select>`
+                : ""
+            : "";
+
+        return `
+          <div class="bg-white border border-indigo-200/80 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="min-w-[170px]">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-bold text-xs text-slate-900">${esc(emp.name)}</span>
+                <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">${emp.gender}</span>
+                <span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">12x36</span>
+              </div>
+              <div class="text-[11px] mt-0.5 ${hasEffect ? "text-indigo-700 font-semibold" : "text-slate-400"}">${esc(effectText)}</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="text-[10px] uppercase font-bold text-slate-400">Domingo:</span>
+                ${sunHtml12}
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[10px] uppercase font-bold text-slate-400">Último plantão:</span>
+                <select class="border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-[11px] font-medium" onchange="setExternalLast12x36('${eidJs}', this.value, null)">
+                  <option value="0" ${day12 === 0 ? "selected" : ""}>Folgou nos últimos 2 dias</option>
+                  <option value="1" ${day12 === 1 ? "selected" : ""}>Trabalhou ontem (${d1Short})</option>
+                  <option value="2" ${day12 === 2 ? "selected" : ""}>Trabalhou anteontem (${d2Short})</option>
+                </select>
+                ${shift12Html}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Regime 5x2
+      const sun2Toggle =
+        emp.gender === "M"
+          ? `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer select-none ${
+              st.sun2 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+            }" title="Penúltimo domingo antes do início da escala">
+              <input type="checkbox" class="accent-amber-600" ${st.sun2 ? "checked" : ""} onchange="toggleExternalSun('${eidJs}', 2)" />
+              <span>Dom ${ctx.sun2Short}</span>
+            </label>`
+          : "";
+      const sun1Toggle = `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer select-none ${
+        st.sun1 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+      }" title="Último domingo antes do início da escala${ctx.sun1InPrev6Idx >= 0 ? " (sincronizado com os últimos 6 dias)" : ""}">
+        <input type="checkbox" class="accent-amber-600" ${st.sun1 ? "checked" : ""} onchange="toggleExternalSun('${eidJs}', 1)" />
+        <span>Dom ${ctx.sun1Short}</span>
+      </label>`;
+
+      const chipsHtml = ctx.prev6
+        .map((dObj) => {
+          const active = !!st.prevDays[dObj.idx];
+          const cls = active
+            ? dObj.isSunday
+              ? "bg-amber-500 text-white border-amber-600 font-bold"
+              : "bg-teal-700 text-white border-teal-800 font-bold"
+            : dObj.isSunday
+              ? "bg-amber-50/60 text-amber-900 border-amber-200 hover:bg-amber-100"
+              : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100";
+          const weekRing = dObj.isSameIsoWeek ? " ring-1 ring-teal-300" : "";
+          return `<button type="button" onclick="toggleExternalPrevDay('${eidJs}', ${dObj.idx})"
+            class="px-2 py-1 rounded-lg border text-[11px] leading-tight transition cursor-pointer${weekRing} ${cls}"
+            title="${dObj.wdLabel} ${dObj.shortDate}${dObj.isSameIsoWeek ? " (mesma semana da 1ª semana da escala)" : ""}${dObj.isSunday ? " • sincronizado com domingo anterior" : ""}">
+            ${dObj.wdLabel} ${dObj.shortDate}
+          </button>`;
+        })
+        .join("");
+
+      const workedRecent3 = st.prevDays[3] || st.prevDays[4] || st.prevDays[5];
+      const varShiftPicker =
+        !emp.fixed_shift && workedRecent3 && shifts5.length > 0
+          ? `<div class="flex items-center gap-1.5">
+              <span class="text-[10px] uppercase font-bold text-slate-400">Último turno:</span>
+              <select class="border border-slate-300 rounded-lg px-2 py-1 bg-white text-[11px]" onchange="setExternalLastShift5x2('${eidJs}', this.value)">
+                <option value="">Não informar</option>
+                ${shifts5.map((s) => `<option value="${esc(s.name)}" ${st.lastShiftName === s.name ? "selected" : ""}>${esc(s.name)} (${esc(s.start_hhmm)}–${esc(s.end_hhmm)})</option>`).join("")}
+              </select>
+            </div>`
+          : "";
+
+      return `
+        <div class="bg-white border border-slate-200 rounded-xl p-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div class="min-w-[170px]">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="font-bold text-xs text-slate-900">${esc(emp.name)}</span>
+              <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">${emp.gender}</span>
+              <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${emp.fixed_shift ? esc(emp.fixed_shift) : "Variável"}</span>
+            </div>
+            <div class="text-[11px] mt-0.5 ${hasEffect ? "text-teal-800 font-semibold" : "text-slate-400"}">${esc(effectText)}</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 flex-1">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-[10px] uppercase font-bold text-slate-400">Domingos:</span>
+              ${sun2Toggle}
+              ${sun1Toggle}
+            </div>
+            <div class="flex items-center gap-1 flex-wrap">
+              <span class="text-[10px] uppercase font-bold text-slate-400 mr-0.5">Últimos 6 dias:</span>
+              ${chipsHtml}
+            </div>
+            ${varShiftPicker}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderCarryoverStep1Panel() {
+  const statusBox = document.getElementById("carryoverStatusBox");
+  const listEl = document.getElementById("carryoverDetailsList");
+  if (!statusBox || !listEl) return;
+
+  const { startIso } = getCurrentPeriodBounds();
+  if (!startIso) return;
+  const data = lastCarryoverData;
+
+  if (data?.found) {
+    const isDraft = (data.source_status || "draft") !== "published";
+    const draftNotice = isDraft
+      ? `<div class="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+          Aviso: esta virada foi lida de um <strong>rascunho ainda não publicado</strong>. Se quiser congelar a referência oficial, publique a escala anterior.
+        </div>`
+      : "";
+    const adjustedBadge = carryoverAutoAdjusted
+      ? `<span class="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">com ajustes manuais</span>`
+      : "";
+    const syncedCount = employees.filter((e) => data.carryover?.[e.id]).length;
+    statusBox.innerHTML = `
+      <div class="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium flex flex-wrap items-center justify-between gap-2">
+        <span>
+          Virada automática aplicada da escala encerrada em <strong>${formatBR(data.source_end_date)}</strong> (${syncedCount} frentista(s) sincronizado(s)).${adjustedBadge}
+        </span>
+        <button type="button" onclick="abrirAjusteViradaEtapa2()" class="text-[11px] font-semibold text-teal-800 hover:text-teal-950 underline cursor-pointer shrink-0">
+          Revisar ou ajustar na Etapa 2
+        </button>
+      </div>
+      ${draftNotice}
+    `;
+
+    const highlighted = [];
+    for (const emp of employees) {
+      const c = data.carryover?.[emp.id];
+      if (
+        c &&
+        (c.prev_sundays_streak > 0 ||
+          c.prev_consecutive_days >= 4 ||
+          (c.prev_iso_week_days_worked || 0) > 0 ||
+          ((emp.work_regime || "5x2") === "12x36" && c.prev_worked_last_day))
+      ) {
+        highlighted.push({ emp, ...c });
+      }
+    }
+    listEl.innerHTML = !highlighted.length
+      ? `<div class="col-span-full text-[11px] text-slate-500 pt-1">Nenhum frentista em alerta de domingo consecutivo ou sequência longa na virada.</div>`
+      : highlighted
+          .map(
+            ({ emp, prev_sundays_streak, prev_consecutive_days, prev_worked_last_day, prev_last_shift_name, prev_iso_week_days_worked }) => `
+            <div class="bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-[11px]">
+              <div class="font-bold text-slate-800">${esc(emp.name)} <span class="font-normal text-slate-400">(${emp.gender}${emp.work_regime === "12x36" ? " • 12x36" : ""})</span></div>
+              <div class="text-slate-600 mt-0.5">
+                ${emp.work_regime === "12x36" && prev_worked_last_day ? `<span class="text-indigo-700 font-semibold">Trabalhou último dia (${esc(prev_last_shift_name || "12x36")}) → folga dia 1</span>` : ""}
+                ${prev_sundays_streak > 0 ? `${emp.work_regime === "12x36" && prev_worked_last_day ? " • " : ""}<span class="text-amber-700 font-semibold">${prev_sundays_streak} dom. seg.</span>` : ""}
+                ${emp.work_regime !== "12x36" && prev_consecutive_days > 0 ? `${prev_sundays_streak > 0 ? " • " : ""}<span>${prev_consecutive_days} dias seguidos</span>` : ""}
+                ${emp.work_regime !== "12x36" && (prev_iso_week_days_worked || 0) > 0 ? ` • <span>${prev_iso_week_days_worked}d já na semana</span>` : ""}
+              </div>
+            </div>
+          `
+          )
+          .join("");
+    return;
+  }
+
+  // Sem escala anterior no ESCALA: escolha binária simples
+  const isExt = carryoverMode === "external";
+  statusBox.innerHTML = `
+    <div class="space-y-2">
+      <div class="text-xs font-semibold text-slate-700">
+        Sua equipe já estava trabalhando em outra escala antes de <strong>${formatBR(startIso)}</strong>?
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <button type="button" id="btnCarryoverModeNone" onclick="setCarryoverMode('none')"
+          class="text-left p-2.5 rounded-xl border transition cursor-pointer ${
+            !isExt ? "bg-white border-teal-600 ring-2 ring-teal-500/20" : "bg-white/70 border-slate-200 hover:border-slate-300"
+          }">
+          <div class="flex items-center gap-2">
+            <span class="w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${!isExt ? "border-teal-600" : "border-slate-300"}">
+              ${!isExt ? `<span class="w-1.5 h-1.5 rounded-full bg-teal-600"></span>` : ""}
+            </span>
+            <span class="font-bold text-xs text-slate-900">Começar do zero</span>
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1 pl-5">Sem histórico anterior (ideal para posto novo ou simulação).</p>
+        </button>
+        <button type="button" id="btnCarryoverModeExternal" onclick="setCarryoverMode('external')"
+          class="text-left p-2.5 rounded-xl border transition cursor-pointer ${
+            isExt ? "bg-teal-50 border-teal-600 ring-2 ring-teal-500/20" : "bg-white/70 border-slate-200 hover:border-slate-300"
+          }">
+          <div class="flex items-center gap-2">
+            <span class="w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${isExt ? "border-teal-600" : "border-slate-300"}">
+              ${isExt ? `<span class="w-1.5 h-1.5 rounded-full bg-teal-600"></span>` : ""}
+            </span>
+            <span class="font-bold text-xs text-slate-900">Já existe uma escala rodando antes de ${formatBR(startIso)}</span>
+          </div>
+          <p class="text-[11px] text-slate-600 mt-1 pl-5">Na Etapa 2, marque os últimos domingos e dias trabalhados de cada frentista.</p>
+        </button>
+      </div>
+    </div>
+  `;
+  listEl.innerHTML = isExt
+    ? `<div class="col-span-full p-2 rounded-lg bg-teal-50/80 border border-teal-200 text-[11px] text-teal-900">
+        Na <strong>Etapa 2 (Turnos &amp; Equipe)</strong>, o bloco <strong>Continuidade da escala anterior</strong> estará aberto logo abaixo da equipe para você marcar quem trabalhou antes de ${formatBR(startIso)}.
+      </div>`
+    : "";
 }
 
 async function aplicarViradaAutomatica(showFeedback = false) {
-  const statusBox = document.getElementById("carryoverStatusBox");
-  const listEl = document.getElementById("carryoverDetailsList");
   if (!currentStationId || !canEditCurrent()) return;
 
   const { startIso } = getCurrentPeriodBounds();
@@ -2521,54 +3241,38 @@ async function aplicarViradaAutomatica(showFeedback = false) {
   lastCarryoverData = data;
 
   if (!data.found) {
-    statusBox.innerHTML = `<div class="p-2.5 rounded-lg bg-slate-100 text-slate-600">Nenhuma escala salva encerra no dia imediatamente anterior (${formatBR(addDaysISO(startIso, -1))}). Os contadores manuais da equipe serão mantidos.</div>`;
-    listEl.innerHTML = "";
+    if (carryoverMode === "auto") {
+      carryoverMode = "none";
+      showCarryoverEditorInStep2 = false;
+    }
+    carryoverAutoAdjusted = false;
+    syncEmployeeContinuityFromState();
+    renderCarryoverStep1Panel();
+    renderExternalContinuityPanel();
     if (showFeedback) showToast("Não há escala salva imediatamente anterior à data informada.", "info");
     return;
   }
 
+  carryoverMode = "auto";
+  carryoverAutoAdjusted = false;
+  showCarryoverEditorInStep2 = false;
+
   let updated = 0;
-  const highlighted = [];
   for (const emp of employees) {
     const c = data.carryover[emp.id];
     if (c) {
       emp.prev_sundays_streak = c.prev_sundays_streak;
       emp.prev_consecutive_days = c.prev_consecutive_days;
       emp.prev_last_shift_end_offset_min = c.prev_last_shift_end_offset_min ?? null;
+      emp.prev_iso_week_days_worked = c.prev_iso_week_days_worked ?? 0;
+      emp.prev_iso_week_units_worked = c.prev_iso_week_units_worked ?? 0;
       updated++;
-      if (
-        c.prev_sundays_streak > 0 ||
-        c.prev_consecutive_days >= 4 ||
-        ((emp.work_regime || "5x2") === "12x36" && c.prev_worked_last_day)
-      ) {
-        highlighted.push({ emp, ...c });
-      }
     }
   }
+  populateExternalHistoryFromCarryover(data, startIso);
   renderEmployees();
-
-  statusBox.innerHTML = `
-    <div class="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium">
-      Virada automática aplicada da escala encerrada em <strong>${formatBR(data.source_end_date)}</strong> (${updated} frentista(s) sincronizado(s)).
-    </div>
-  `;
-
-  listEl.innerHTML = !highlighted.length
-    ? `<div class="col-span-full text-[11px] text-slate-500 pt-1">Nenhum frentista em alerta de domingo consecutivo ou sequência longa na virada.</div>`
-    : highlighted
-        .map(
-          ({ emp, prev_sundays_streak, prev_consecutive_days, prev_worked_last_day, prev_last_shift_name }) => `
-          <div class="bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-[11px]">
-            <div class="font-bold text-slate-800">${esc(emp.name)} <span class="font-normal text-slate-400">(${emp.gender}${emp.work_regime === "12x36" ? " • 12x36" : ""})</span></div>
-            <div class="text-slate-600 mt-0.5">
-              ${emp.work_regime === "12x36" && prev_worked_last_day ? `<span class="text-indigo-700 font-semibold">Trabalhou último dia (${esc(prev_last_shift_name || "12x36")}) → folga dia 1</span>` : ""}
-              ${prev_sundays_streak > 0 ? `${emp.work_regime === "12x36" && prev_worked_last_day ? " • " : ""}<span class="text-amber-700 font-semibold">${prev_sundays_streak} dom. seg.</span>` : ""}
-              ${emp.work_regime !== "12x36" && prev_consecutive_days > 0 ? `${prev_sundays_streak > 0 ? " • " : ""}<span>${prev_consecutive_days} dias seguidos</span>` : ""}
-            </div>
-          </div>
-        `
-        )
-        .join("");
+  renderCarryoverStep1Panel();
+  renderExternalContinuityPanel();
 
   if (showFeedback) showToast(`Virada automática aplicada (${updated} frentistas).`, "success");
 }
@@ -2958,6 +3662,17 @@ function renderWizardReview() {
   const basisSel = document.getElementById("regime12x36LegalBasis")?.value || "acordo_individual";
   const payHol12 = document.getElementById("payHolidays100In12x36Cct")?.checked;
 
+  syncEmployeeContinuityFromState();
+  const histEmpCount = countEmployeesWithCarryoverHistory();
+  let continuityReviewHtml = `<div class="text-xs text-slate-500">Começando do zero (sem escala anterior)</div>`;
+  if (carryoverMode === "auto" && lastCarryoverData?.found) {
+    const draftTag = (lastCarryoverData.source_status || "draft") !== "published" ? " (rascunho)" : "";
+    const adjTag = carryoverAutoAdjusted ? " • com ajustes manuais" : "";
+    continuityReviewHtml = `<div class="text-xs text-emerald-700 font-semibold">Continua da escala encerrada em ${formatBR(lastCarryoverData.source_end_date)}${draftTag}${adjTag}</div>`;
+  } else if (carryoverMode === "external") {
+    continuityReviewHtml = `<div class="text-xs text-teal-800 font-semibold">Continua de escala externa informada (${histEmpCount} frentista${histEmpCount === 1 ? "" : "s"} com histórico)</div>`;
+  }
+
   document.getElementById("wizReviewSummary").innerHTML = `
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
       <div class="flex items-center justify-between gap-2">
@@ -2966,9 +3681,7 @@ function renderWizardReview() {
       </div>
       <div class="font-display text-base font-bold text-slate-900">${formatBR(startIso)} a ${formatBR(endIso)}</div>
       <div class="text-xs text-slate-600">${numDays} dias • Limite por semana: <strong>${cap}h</strong>${has12 ? ` • inclui <strong>12x36</strong>` : ""}</div>
-      <div class="text-xs ${lastCarryoverData?.found ? "text-emerald-700 font-semibold" : "text-slate-500"}">
-        ${lastCarryoverData?.found ? `Continua da escala que terminou em ${formatBR(lastCarryoverData.source_end_date)}` : "Primeira escala (sem escala anterior para continuar)"}
-      </div>
+      ${continuityReviewHtml}
     </div>
     <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-1.5">
       <div class="flex items-center justify-between gap-2">
@@ -3034,7 +3747,14 @@ async function gerarEscala() {
   btn.innerHTML = `<span class="spinner"></span><span>Montando a escala... (leva alguns segundos)</span>`;
 
   try {
+    syncEmployeeContinuityFromState();
     const { startIso, numDays } = getCurrentPeriodBounds();
+    const isInternalCarry = carryoverMode === "auto" && lastCarryoverData?.found && !carryoverAutoAdjusted;
+    const resolvedCarrySource = isInternalCarry
+      ? "internal_schedule"
+      : carryoverMode === "external" || carryoverAutoAdjusted
+        ? "external_manual"
+        : "none";
     const res = await fetch(`/api/stations/${currentStationId}/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3055,6 +3775,10 @@ async function gerarEscala() {
         pay_holidays_100_in_12x36_cct: !!document.getElementById("payHolidays100In12x36Cct")?.checked,
         apply_reduced_hour_on_prorogation: document.getElementById("applyReducedHourOnProrogation")?.checked !== false,
         save_to_history: true,
+        carryover_source: resolvedCarrySource,
+        carryover_source_schedule_id: isInternalCarry ? lastCarryoverData.source_schedule_id : null,
+        carryover_source_status: isInternalCarry ? lastCarryoverData.source_status || "draft" : null,
+        carryover_source_end_date: isInternalCarry ? lastCarryoverData.source_end_date || null : null,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -3070,6 +3794,9 @@ async function gerarEscala() {
     consistencyPanelOpen = false;
     teamDirty = false;
     updateTeamDirtyUI();
+    carryoverAutoAdjusted = false;
+    showCarryoverEditorInStep2 = false;
+    externalHistoryByEmp = {};
 
     const cfg = await (await fetch(`/api/stations/${currentStationId}/config`, noCache)).json();
     if (Array.isArray(cfg.shifts)) {
@@ -4725,15 +5452,6 @@ function setEmployeeShiftMode(idx, mode) {
   renderEmployees();
 }
 
-function updateEmpConsecutive(idx, rawVal) {
-  const emp = employees[idx];
-  if (!emp) return;
-  const is12 = (emp.work_regime || "5x2") === "12x36";
-  emp.prev_consecutive_days = is12 ? (Number(rawVal) > 0 ? 1 : 0) : Math.min(6, Math.max(0, Math.floor(Number(rawVal) || 0)));
-  emp.prev_last_shift_end_offset_min = null;
-  markTeamDirty();
-}
-
 function buildShiftCardsHtml() {
   if (!shifts.length) {
     return `
@@ -4923,6 +5641,7 @@ function renderShifts() {
   if (teamEl) teamEl.innerHTML = html;
   const wizEl = document.getElementById("wizShiftsContainer");
   if (wizEl) wizEl.innerHTML = html;
+  renderExternalContinuityPanel();
 }
 
 function formatCpfDisplay(raw) {
@@ -4964,7 +5683,7 @@ function updateEmpCpf(idx, inputEl) {
 
 function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
   if (!rows.length) {
-    return `<tr><td colspan="${includeAbsencesCol ? 10 : 7}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
+    return `<tr><td colspan="${includeAbsencesCol ? 8 : 5}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
   }
   return rows
     .map(({ e, idx }) => {
@@ -4992,17 +5711,11 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
               onchange="employees[${idx}].registration_code=this.value.trim(); markTeamDirty();" />
           </td>`
         : "";
-      const viradaInput = is12
-        ? `<select class="border border-indigo-200 rounded-lg px-1.5 py-1 bg-indigo-50/40 text-[11px]" onchange="updateEmpConsecutive(${idx}, this.value)" title="12x36: indique se trabalhou no último dia do período anterior (se Sim, folga no 1º dia)">
-            <option value="0" ${!e.prev_consecutive_days ? "selected" : ""}>Folgou</option>
-            <option value="1" ${e.prev_consecutive_days > 0 ? "selected" : ""}>Trabalhou</option>
-          </select>`
-        : `<input type="number" min="0" max="6" class="w-12 border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-center" value="${e.prev_consecutive_days}" onchange="updateEmpConsecutive(${idx}, this.value)" />`;
       return `<tr class="border-b border-slate-100 hover:bg-slate-50/70">
-        <td class="py-1.5 pr-2"><input class="w-full min-w-[110px] border border-slate-300 rounded-lg px-2 py-1 bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value.trim(); markTeamDirty();" /></td>
+        <td class="py-1.5 pr-2"><input class="w-full min-w-[110px] border border-slate-300 rounded-lg px-2 py-1 bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value.trim(); markTeamDirty(); renderExternalContinuityPanel();" /></td>
         ${idCols}
         <td class="py-1.5 pr-2">
-          <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].gender=this.value; markTeamDirty();">
+          <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].gender=this.value; markTeamDirty(); renderExternalContinuityPanel();">
             <option value="M" ${e.gender === "M" ? "selected" : ""}>M</option>
             <option value="F" ${e.gender === "F" ? "selected" : ""}>F</option>
           </select>
@@ -5023,21 +5736,13 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
             </select>
             ${
               e.fixed_shift
-                ? `<select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-[11px]" onchange="employees[${idx}].fixed_shift = this.value; markTeamDirty();">
+                ? `<select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white text-[11px]" onchange="employees[${idx}].fixed_shift = this.value; markTeamDirty(); renderExternalContinuityPanel();">
                     ${compatShifts.map((s) => `<option value="${esc(s.name)}" ${e.fixed_shift === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
                   </select>`
                 : `<span class="text-[11px] text-slate-500 italic px-1">Qualquer ${esc(reg)}</span>`
             }
           </div>
         </td>
-        <td class="py-1.5 pr-2">
-          <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].prev_sundays_streak=+this.value; markTeamDirty();">
-            <option value="0" ${e.prev_sundays_streak === 0 ? "selected" : ""}>0</option>
-            <option value="1" ${e.prev_sundays_streak === 1 ? "selected" : ""}>1</option>
-            <option value="2" ${e.prev_sundays_streak === 2 ? "selected" : ""}>2</option>
-          </select>
-        </td>
-        <td class="py-1.5 pr-2">${viradaInput}</td>
         ${absCell}
         <td class="py-1.5 text-right"><button type="button" onclick="confirmarRemoverFrentista(${idx})" title="Remover frentista" class="text-red-500 hover:text-red-700 font-bold text-base leading-none cursor-pointer">&times;</button></td>
       </tr>`;
@@ -5064,6 +5769,8 @@ function renderEmployees() {
 
   const wizTbody = document.getElementById("wizEmployeesBody");
   if (wizTbody) wizTbody.innerHTML = buildEmployeeRowsHtml(allRows, false);
+
+  renderExternalContinuityPanel();
 }
 
 function confirmarRemoverFrentista(idx) {
@@ -5258,6 +5965,9 @@ function completarEquipeRecomendada(confirmed = false) {
 }
 
 async function salvarCadastroPosto(silentSuccessToast = false) {
+  if (currentView === "wizard") {
+    syncEmployeeContinuityFromState();
+  }
   const res = await fetch(`/api/stations/${currentStationId}/config`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },

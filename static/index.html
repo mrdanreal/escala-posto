@@ -658,8 +658,6 @@
                         <th class="py-2 pr-2 font-semibold">Gênero</th>
                         <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha acordo/CCT arquivado no RH)">Regime</th>
                         <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio dentro do mesmo regime)">Modo / Turno</th>
-                        <th class="py-2 pr-2 font-semibold" title="Quantos domingos seguidos trabalhou no fim da escala anterior">Domingos seguidos</th>
-                        <th class="py-2 pr-2 font-semibold" title="5x2: dias seguidos trabalhados no fim da escala anterior. 12x36: trabalhou no último dia da escala anterior?">Dias seguidos</th>
                         <th class="py-2"></th>
                       </tr>
                     </thead>
@@ -667,6 +665,27 @@
                   </table>
                 </div>
               </div>
+            </div>
+
+            <!-- Bloco condicional: Continuidade da escala anterior (exibido quando já existe escala rodando ou revisão manual) -->
+            <div id="wizContinuitySection" class="hidden border border-teal-200 bg-teal-50/40 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-bold text-slate-900">
+                    Continuidade da escala anterior <span id="wizContinuityStartLabel" class="text-teal-800"></span>
+                  </h3>
+                  <p id="wizContinuitySubtitle" class="text-xs text-slate-600 mt-0.5">
+                    Marque apenas quem já estava trabalhando antes do início desta escala para evitar excesso de dias seguidos, repetição de domingo ou descanso menor que o mínimo legal.
+                  </p>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button type="button" id="btnResetContinuity" onclick="limparContinuidadeExterna()" class="text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-white border border-slate-200 px-2.5 py-1.5 rounded-lg cursor-pointer">
+                    Zerar marcações
+                  </button>
+                </div>
+              </div>
+              <div id="wizContinuityWarnings" class="space-y-2"></div>
+              <div id="wizContinuityBody" class="space-y-2"></div>
             </div>
 
             <div class="flex items-center justify-between pt-3 border-t border-slate-100">
@@ -1132,8 +1151,6 @@
                       <th class="py-2 pr-2 font-semibold">Gên.</th>
                       <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha o acordo escrito/CCT arquivado no RH)">Regime</th>
                       <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio no mesmo regime)">Modo / Turno</th>
-                      <th class="py-2 pr-2 font-semibold" title="Quantos domingos seguidos trabalhou no fim da escala anterior">Domingos seguidos</th>
-                      <th class="py-2 pr-2 font-semibold" title="5x2: dias seguidos trabalhados no fim da escala anterior. 12x36: trabalhou no último dia da escala anterior?">Dias seguidos</th>
                       <th class="py-2 pr-2 font-semibold">Ausências</th>
                       <th class="py-2"></th>
                     </tr>
@@ -1733,6 +1750,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>
