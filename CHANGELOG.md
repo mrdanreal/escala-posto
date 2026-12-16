@@ -12,6 +12,12 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 ## [Não lançado]
 
 ### Adicionado
+- **Limite configurável de organizações no cadastro público para lançamento controlado (soft-launch)**:
+  - Regra de teto configurável em `POST /api/signup` via variável de ambiente `SIGNUP_ORG_LIMIT` (padrão `0` = sem limite) com sobrescrita em tempo real pelo painel Superadmin (`app_settings.signup_org_limit`, prevalecendo sobre a env var sem exigir reinicialização; `0` = sem limite).
+  - Contabilização consistente das organizações clientes excluindo a conta técnica da plataforma (organizações vinculadas a usuários `superadmin`), compatível com SQLite e PostgreSQL.
+  - Bypass garantido para convites beta nominais válidos (`beta_coupons`), mantendo o cadastro liberado mesmo quando o teto público está cheio; tentativas públicas sem convite beta válido retornam `HTTP 403` com mensagem amigável em português e o `support_email` para lista de espera ou convite.
+  - Exposição aditiva do estado de vagas em `GET /api/public/signup-config` (`public_signup_open`, `signup_limit_reached`, `signup_spots_limited`, `beta_invite_allowed`) e aviso amigável na aba **Criar Conta** (`/app`) exibindo o contato de suporte sem ocultar o campo de código de convite beta.
+  - Controle no painel Superadmin exibindo o uso atual vs. limite (`X / Y organizações` ou `X organizações (sem limite)`) em *Organizações* e *Parâmetros & Termos*, com edição imediata do teto.
 - **Suporte a "Posto fechado" em datas específicas (feriados ou datas comuns sem expediente)** ([#28](https://github.com/mrdanreal/escala-posto/pull/28)):
   - Modelo de dados e API (`database.py`, `main.py`): suporte retrocompatível ao atributo opcional `closed: bool = False` nos itens de `holidays_json` (e campo opcional `closed_dates` em `PUT /api/stations/{id}/holidays` e `POST /api/stations/{id}/generate`), com normalização idempotente para bancos legados em SQLite e PostgreSQL.
   - Motor CP-SAT (`solver.py`), reparo mid-month (`repair.py`) e auditoria (`audit_schedule_consistency`): datas marcadas como `closed` travam `worked_day[e, d] == 0` (`"FECHADO"`, preservando `FÉRIAS`/`ATESTADO`), dispensam `min_staff` e alertas de almoço, ajustam `min_work`/`max_work` da semana ISO na 5x2 sem causar inviabilidade, preservam o descanso ininterrupto de 36h na 12x36, validam `CLOSED_DAY_WORK` em edições manuais e permitem publicação/congelamento SHA-256 com 0 erros (sem alterar `legal_hash` de escalas anteriores).

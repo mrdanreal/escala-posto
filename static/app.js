@@ -783,6 +783,19 @@ function navigateTo(view) {
 /* ===================== AUTENTICAÇÃO, SIGNUP, TERMOS & RECUPERAÇÃO ===================== */
 
 let publicSignupConfig = null;
+let signupValidatedKind = "";
+
+function _updateSignupSubmitButtonLabel() {
+  const btn = document.getElementById("btnSignupSubmit");
+  if (!btn) return;
+  if (signupValidatedKind === "beta_coupon") {
+    btn.textContent = "Criar Conta com Cortesia Beta Gratuita";
+  } else if (publicSignupConfig && publicSignupConfig.signup_limit_reached) {
+    btn.textContent = "Criar Conta com Convite Beta";
+  } else {
+    btn.textContent = "Criar Conta e Começar Teste Grátis";
+  }
+}
 
 function switchAuthMode(mode) {
   const panels = {
@@ -808,13 +821,65 @@ async function carregarConfigSignupPublico() {
     if (!res.ok) return;
     publicSignupConfig = await res.json();
     const enabled = !!publicSignupConfig.public_signup_enabled;
+    const limitReached = !!publicSignupConfig.signup_limit_reached;
+    const supportEmail = (publicSignupConfig.support_email || "suporte@escalalegal.com.br").trim();
+
     document.getElementById("signupCtaBox")?.classList.toggle("hidden", !enabled);
     const badge = document.getElementById("signupCtaTrialBadge");
-    if (badge) badge.textContent = `${publicSignupConfig.default_trial_days} dias grátis`;
+    const ctaText = document.getElementById("signupCtaText");
+    const ctaBtn = document.getElementById("signupCtaBtn");
+    if (badge) {
+      badge.textContent = limitReached ? "Lote atual completo" : `${publicSignupConfig.default_trial_days} dias grátis`;
+      badge.classList.toggle("bg-amber-600", limitReached);
+      badge.classList.toggle("bg-teal-700", !limitReached);
+    }
+    if (ctaText) {
+      ctaText.textContent = limitReached
+        ? "As vagas públicas deste lote foram preenchidas. Você ainda pode entrar com um código de convite beta ou falar com o suporte para entrar na lista de espera."
+        : "Crie sua organização e monte a primeira escala CLT 5x2 auditada em menos de 3 minutos — sem cartão.";
+    }
+    if (ctaBtn) {
+      ctaBtn.textContent = limitReached ? "Usar Convite Beta / Lista de Espera →" : "Criar Conta Grátis →";
+    }
+
     const sub = document.getElementById("signupTrialSubtitle");
     if (sub) {
-      sub.textContent = `Teste gratuito de ${publicSignupConfig.default_trial_days} dias (até ${publicSignupConfig.default_max_stations_trial} posto(s)) — sem cartão.`;
+      sub.textContent = limitReached
+        ? "As vagas públicas deste lote foram preenchidas — cadastros com convite beta continuam liberados."
+        : `Teste gratuito de ${publicSignupConfig.default_trial_days} dias (até ${publicSignupConfig.default_max_stations_trial} posto(s)) — sem cartão.`;
     }
+
+    const limitBanner = document.getElementById("signupLimitBanner");
+    if (limitBanner) {
+      if (limitReached) {
+        limitBanner.innerHTML = `
+          <div class="font-bold text-amber-950">Vagas do lote atual preenchidas</div>
+          <p class="leading-relaxed">O cadastro público atingiu o limite de organizações deste lote. Para entrar na lista de espera ou solicitar um convite, fale com <a href="mailto:${esc(supportEmail)}" class="font-semibold underline text-amber-950">${esc(supportEmail)}</a>.</p>
+          <p class="text-[11px] text-amber-900">Já recebeu um <strong>código de convite beta</strong>? Informe o código no campo abaixo para criar sua conta normalmente.</p>
+        `;
+        limitBanner.classList.remove("hidden");
+      } else {
+        limitBanner.innerHTML = "";
+        limitBanner.classList.add("hidden");
+      }
+    }
+
+    const promoLabel = document.getElementById("signupPromoCodeLabel");
+    if (promoLabel) {
+      promoLabel.textContent = limitReached
+        ? "Código de convite beta (necessário para este lote)"
+        : "Código de convite / cupom (opcional)";
+    }
+    const promoWrapper = document.getElementById("signupPromoWrapper");
+    if (promoWrapper) {
+      promoWrapper.classList.toggle("p-2.5", limitReached);
+      promoWrapper.classList.toggle("bg-indigo-50/70", limitReached);
+      promoWrapper.classList.toggle("border", limitReached);
+      promoWrapper.classList.toggle("border-indigo-200", limitReached);
+    }
+
+    _updateSignupSubmitButtonLabel();
+
     const terms = publicSignupConfig.legal_terms;
     if (terms) {
       const verBadge = document.getElementById("signupTermsVersionBadge");
@@ -847,12 +912,12 @@ function _getInviteCodeFromUrl() {
 async function validarCupomSignup() {
   const input = document.getElementById("signupPromoCode");
   const fb = document.getElementById("signupPromoFeedback");
-  const btn = document.getElementById("btnSignupSubmit");
   const code = (input?.value || "").trim().toUpperCase();
   if (!fb) return;
   if (!code) {
+    signupValidatedKind = "";
     fb.classList.add("hidden");
-    if (btn) btn.textContent = "Criar Conta e Começar Teste Grátis";
+    _updateSignupSubmitButtonLabel();
     return;
   }
   const res = await fetch(`/api/public/promo/${encodeURIComponent(code)}`, noCache);
@@ -866,21 +931,34 @@ async function validarCupomSignup() {
     "bg-indigo-50",
     "text-indigo-900",
     "border-indigo-200",
+    "bg-amber-50",
+    "text-amber-900",
+    "border-amber-200",
     "bg-red-50",
     "text-red-700",
     "border-red-200"
   );
   if (!res.ok) {
+    signupValidatedKind = "";
     fb.classList.add("bg-red-50", "text-red-700", "border", "border-red-200");
     fb.textContent = extractApiError(body, "Código de convite ou cupom inválido.");
-    if (btn) btn.textContent = "Criar Conta e Começar Teste Grátis";
+    _updateSignupSubmitButtonLabel();
     return;
   }
   if (body.kind === "beta_coupon") {
+    signupValidatedKind = "beta_coupon";
     fb.classList.add("bg-indigo-50", "text-indigo-900", "border", "border-indigo-200");
     const planLbl = body.plan === "rede" ? "Rede" : body.plan === "corporativo" ? "Corporativo" : "Posto Único";
     fb.textContent = `Convite Beta ${body.code} válido! Cortesia gratuita de ${body.complimentary_days} dias no plano ${planLbl} (até ${body.max_stations} posto(s)) — acesso completo imediato, sem cartão.`;
-    if (btn) btn.textContent = "Criar Conta com Cortesia Beta Gratuita";
+    _updateSignupSubmitButtonLabel();
+    return;
+  }
+  signupValidatedKind = "promo_campaign";
+  if (publicSignupConfig && publicSignupConfig.signup_limit_reached) {
+    const supportEmail = (publicSignupConfig.support_email || "suporte@escalalegal.com.br").trim();
+    fb.classList.add("bg-amber-50", "text-amber-900", "border", "border-amber-200");
+    fb.textContent = `Cupom promocional ${body.code} encontrado, mas o lote público atual está cheio. Apenas códigos de convite beta liberam cadastro agora — fale com ${supportEmail}.`;
+    _updateSignupSubmitButtonLabel();
     return;
   }
   fb.classList.add("bg-emerald-50", "text-emerald-800", "border", "border-emerald-200");
@@ -889,7 +967,7 @@ async function validarCupomSignup() {
   if (body.discount_percent > 0) extras.push(`${body.discount_percent}% de desconto`);
   if (body.grant_max_stations) extras.push(`até ${body.grant_max_stations} postos`);
   fb.textContent = `Cupom ${body.code} válido! ${extras.join(" • ") || body.description || "Benefício aplicado."}`;
-  if (btn) btn.textContent = "Criar Conta e Começar Teste Grátis";
+  _updateSignupSubmitButtonLabel();
 }
 
 async function fazerSignup() {
@@ -926,6 +1004,9 @@ async function fazerSignup() {
     if (!res.ok) {
       err.textContent = extractApiError(body, `Não foi possível concluir o cadastro (HTTP ${res.status}).`);
       err.classList.remove("hidden");
+      if (res.status === 403) {
+        await carregarConfigSignupPublico();
+      }
       return;
     }
     if (body.complimentary_active) {
@@ -940,7 +1021,7 @@ async function fazerSignup() {
     err.classList.remove("hidden");
   } finally {
     btn.disabled = false;
-    btn.textContent = "Criar Conta e Começar Teste Grátis";
+    _updateSignupSubmitButtonLabel();
   }
 }
 
@@ -8169,6 +8250,21 @@ async function carregarSuperadminDados() {
   switchSuperadminTab(currentSuperadminTab);
 }
 
+function _formatSignupQuotaText(settings) {
+  const count = Number(settings?.signup_org_count ?? 0);
+  const limit = Number(settings?.signup_org_limit ?? 0);
+  if (limit > 0) {
+    return `${count} / ${limit} organizações`;
+  }
+  return `${count} ${count === 1 ? "organização" : "organizações"} (sem limite)`;
+}
+
+function abrirAjusteLimiteSuperadmin() {
+  switchSuperadminTab("settings");
+  const el = document.getElementById("saSetSignupOrgLimit");
+  if (el && typeof el.focus === "function") el.focus();
+}
+
 function renderSuperadminOrgs() {
   const kpiEl = document.getElementById("saOrgsKpiGrid");
   const listEl = document.getElementById("saOrgsList");
@@ -8187,6 +8283,30 @@ function renderSuperadminOrgs() {
     <div class="bg-white rounded-xl border border-amber-200 p-4"><div class="text-[11px] font-semibold uppercase text-amber-700">Em Trial</div><div class="font-display text-2xl font-extrabold text-amber-800 mt-1">${trialCount}</div></div>
     <div class="bg-white rounded-xl border border-red-200 p-4"><div class="text-[11px] font-semibold uppercase text-red-700">Suspensas</div><div class="font-display text-2xl font-extrabold text-red-800 mt-1">${suspendedCount}</div></div>
   `;
+
+  const quotaBadge = document.getElementById("saOrgsQuotaBadge");
+  if (quotaBadge) {
+    if (superadminSettings) {
+      const limit = Number(superadminSettings.signup_org_limit ?? 0);
+      const reached = !!superadminSettings.signup_limit_reached;
+      const summaryText = _formatSignupQuotaText(superadminSettings);
+      const cls = reached
+        ? "bg-amber-50 border-amber-300 text-amber-900"
+        : limit > 0
+          ? "bg-teal-50 border-teal-200 text-teal-900"
+          : "bg-slate-100 border-slate-200 text-slate-700";
+      quotaBadge.innerHTML = `
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${cls}">
+          <span>Limite cadastro público: <strong>${esc(summaryText)}</strong>${reached ? " • Lote cheio" : ""}</span>
+          <button type="button" onclick="abrirAjusteLimiteSuperadmin()" class="underline font-bold cursor-pointer">Ajustar</button>
+        </span>
+      `;
+      quotaBadge.classList.remove("hidden");
+    } else {
+      quotaBadge.innerHTML = "";
+      quotaBadge.classList.add("hidden");
+    }
+  }
 
   const q = (document.getElementById("saOrgSearch")?.value || "").trim().toLowerCase();
   const filtered = superadminOrgs.filter((o) => {
@@ -8707,6 +8827,36 @@ function renderSuperadminSettings() {
   document.getElementById("saSetTermsVersion").value = s.active_terms_version;
   document.getElementById("saSetSupportEmail").value = s.support_email;
   document.getElementById("saSetPublicSignup").checked = !!s.public_signup_enabled;
+  const limitInput = document.getElementById("saSetSignupOrgLimit");
+  const limitVal = Number(s.signup_org_limit ?? 0);
+  if (limitInput) limitInput.value = String(Number.isFinite(limitVal) && limitVal >= 0 ? limitVal : 0);
+
+  const quotaBox = document.getElementById("saSignupQuotaStatusBox");
+  if (quotaBox) {
+    const count = Number(s.signup_org_count ?? 0);
+    const reached = !!s.signup_limit_reached;
+    const remaining = s.signup_org_remaining;
+    const summaryText = _formatSignupQuotaText({ signup_org_count: count, signup_org_limit: limitVal });
+    const sourceMap = {
+      panel: "definido no painel Superadmin",
+      env: "definido pela variável SIGNUP_ORG_LIMIT",
+      default: "padrão (sem limite)",
+    };
+    const sourceLabel = sourceMap[s.signup_org_limit_source] || sourceMap.default;
+    const statusBadge = reached
+      ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">Lote público cheio</span>`
+      : limitVal > 0
+        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">${remaining ?? 0} vaga(s) restante(s)</span>`
+        : `<span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 text-[10px] font-bold">Sem limite</span>`;
+    quotaBox.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div><strong>Uso atual do cadastro público:</strong> <span class="font-bold text-slate-900">${esc(summaryText)}</span></div>
+        ${statusBadge}
+      </div>
+      <div class="text-slate-500">Origem do teto atual: ${esc(sourceLabel)}. A conta técnica da plataforma não entra nessa contagem.</div>
+    `;
+  }
+
   const infra = document.getElementById("saInfraStatusBox");
   if (infra) {
     const ep = s.email_provider || {};
@@ -8720,12 +8870,15 @@ function renderSuperadminSettings() {
 }
 
 async function salvarParametrosGlobais() {
+  const limitRaw = parseInt(document.getElementById("saSetSignupOrgLimit")?.value || "0", 10);
+  const signupOrgLimit = Number.isFinite(limitRaw) && limitRaw >= 0 ? limitRaw : 0;
   const payload = {
     default_trial_days: parseInt(document.getElementById("saSetTrialDays").value || "14", 10),
     default_max_stations_trial: parseInt(document.getElementById("saSetMaxStationsTrial").value || "1", 10),
     active_terms_version: document.getElementById("saSetTermsVersion").value.trim(),
     support_email: document.getElementById("saSetSupportEmail").value.trim(),
     public_signup_enabled: !!document.getElementById("saSetPublicSignup").checked,
+    signup_org_limit: signupOrgLimit,
   };
   const res = await fetch("/api/superadmin/settings", {
     method: "PUT",
@@ -8739,6 +8892,7 @@ async function salvarParametrosGlobais() {
   }
   superadminSettings = body;
   renderSuperadminSettings();
+  renderSuperadminOrgs();
   showToast("Parâmetros globais salvos com sucesso!", "success");
 }
 

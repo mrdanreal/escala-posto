@@ -37,9 +37,9 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `POST` | `/api/logout` | Público | Remove cookie `escala_session`. |
 | `GET` | `/api/me` | Autenticado | Contexto completo do usuário (`role`, `organization`, `station_ids`, `legal_acceptance_required`, `active_terms_version`, `must_change_password`). |
 | `POST` | `/api/change-password` | Autenticado | Troca a própria senha (`{current_password, new_password >= 6}`) e zera `must_change_password`. |
-| `GET` | `/api/public/signup-config` | Público | Retorna `public_signup_enabled`, `default_trial_days`, `default_max_stations_trial`, `active_terms_version`, `support_email` e `legal_terms`. |
+| `GET` | `/api/public/signup-config` | Público | Retorna `public_signup_enabled`, `public_signup_open`, `signup_limit_reached`, `signup_spots_limited`, `beta_invite_allowed`, `default_trial_days`, `default_max_stations_trial`, `active_terms_version`, `support_email` e `legal_terms`. |
 | `GET` | `/api/public/promo/{code}` | Público | Valida cupom promocional (ativo, não expirado, não esgotado) e retorna dias totais de trial e benefícios. |
-| `POST` | `/api/signup` | Público (rate limit) | Cria organização em trial, 1º posto zerado (0 turnos e 0 frentistas), usuário `admin`, grava `legal_acceptances`, autentica via cookie e dispara e-mail de boas-vindas. |
+| `POST` | `/api/signup` | Público (rate limit) | Cria organização em trial (ou Cortesia Beta se informado convite `beta_coupons` válido), 1º posto zerado (0 turnos e 0 frentistas), usuário `admin`, grava `legal_acceptances`, autentica via cookie e dispara e-mail de boas-vindas. Respeita `signup_org_limit` (`app_settings` > `SIGNUP_ORG_LIMIT`, `0` = sem limite), retornando `403` com `support_email` ao atingir o teto sem convite beta válido. |
 | `GET` | `/api/legal/terms` | Público | Retorna o documento estruturado dos Termos de Uso e Marco Legal para `active_terms_version`. |
 | `GET` | `/api/legal/status` | Autenticado | Status de aceite do usuário logado (`active_terms_version`, `accepted_terms_version`, `legal_acceptance_required`). |
 | `POST` | `/api/legal/accept` | Autenticado | Registra aceite auditável em `legal_acceptances` (`{accepted: true, terms_version?}`); retorna `409` se versão enviada divergir da vigente. |
@@ -113,8 +113,8 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 ### 2.7 Painel Global do Superadmin (11 rotas)
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| `GET` | `/api/superadmin/settings` | `superadmin` | Retorna parâmetros globais (`default_trial_days`, `public_signup_enabled`, `active_terms_version`, `default_max_stations_trial`, `support_email`, `db_backend`, `email_provider`). |
-| `PUT` | `/api/superadmin/settings` | `superadmin` | Atualiza parâmetros globais em `app_settings` (alterar `active_terms_version` dispara gate `428` para todos os usuários não-superadmin até novo aceite). |
+| `GET` | `/api/superadmin/settings` | `superadmin` | Retorna parâmetros globais (`default_trial_days`, `public_signup_enabled`, `active_terms_version`, `default_max_stations_trial`, `support_email`, `signup_org_limit`, `signup_org_limit_source`, `signup_org_limit_env`, `signup_org_count`, `signup_org_remaining`, `signup_limit_reached`, `db_backend`, `email_provider`). |
+| `PUT` | `/api/superadmin/settings` | `superadmin` | Atualiza parâmetros globais em `app_settings` (incluindo `signup_org_limit` >= 0 sem precisar reiniciar; alterar `active_terms_version` dispara gate `428` para todos os usuários não-superadmin até novo aceite). |
 | `GET` | `/api/superadmin/campaigns` | `superadmin` | Lista todas as campanhas promocionais com flags `expired` e `exhausted`. |
 | `POST` | `/api/superadmin/campaigns` | `superadmin` | Cria campanha promocional `{code, description, extra_trial_days, grant_plan, grant_max_stations, discount_percent, max_uses, valid_until, active}`. |
 | `PUT` | `/api/superadmin/campaigns/{campaign_id}` | `superadmin` | Edita parâmetros ou ativa/pausa campanha existente. |
