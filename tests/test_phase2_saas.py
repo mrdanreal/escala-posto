@@ -47,6 +47,9 @@ def test_isolamento_multi_tenant_e_roles_superadmin_vs_admin(tmp_path):
     alfa_st_id = r_a.json()["station"]["id"]
     assert r_a.json()["user"]["role"] == "admin"
     assert r_a.json()["user"]["is_superadmin"] is False
+    alfa_cfg = client.get(f"/api/stations/{alfa_st_id}/config").json()
+    assert alfa_cfg["shifts"] == []
+    assert alfa_cfg["employees"] == []
 
     # Org admin NÃO acessa rotas do superadmin
     assert client.get("/api/superadmin/organizations").status_code == 403

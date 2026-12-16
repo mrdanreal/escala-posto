@@ -39,7 +39,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `POST` | `/api/change-password` | Autenticado | Troca a própria senha (`{current_password, new_password >= 6}`) e zera `must_change_password`. |
 | `GET` | `/api/public/signup-config` | Público | Retorna `public_signup_enabled`, `default_trial_days`, `default_max_stations_trial`, `active_terms_version`, `support_email` e `legal_terms`. |
 | `GET` | `/api/public/promo/{code}` | Público | Valida cupom promocional (ativo, não expirado, não esgotado) e retorna dias totais de trial e benefícios. |
-| `POST` | `/api/signup` | Público (rate limit) | Cria organização em trial, 1º posto + turnos padrão, usuário `admin`, grava `legal_acceptances`, autentica via cookie e dispara e-mail de boas-vindas. |
+| `POST` | `/api/signup` | Público (rate limit) | Cria organização em trial, 1º posto zerado (0 turnos e 0 frentistas), usuário `admin`, grava `legal_acceptances`, autentica via cookie e dispara e-mail de boas-vindas. |
 | `GET` | `/api/legal/terms` | Público | Retorna o documento estruturado dos Termos de Uso e Marco Legal para `active_terms_version`. |
 | `GET` | `/api/legal/status` | Autenticado | Status de aceite do usuário logado (`active_terms_version`, `accepted_terms_version`, `legal_acceptance_required`). |
 | `POST` | `/api/legal/accept` | Autenticado | Registra aceite auditável em `legal_acceptances` (`{accepted: true, terms_version?}`); retorna `409` se versão enviada divergir da vigente. |
@@ -50,7 +50,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
 | `GET` | `/api/stations` | Operacional (`428`/`403`) | Lista postos acessíveis na organização do usuário com contadores e flags de integração. |
-| `POST` | `/api/stations` | `admin` / `superadmin` | Cria posto `{name, code}` na organização respeitando `organizations.max_stations` (com turnos padrão `Manhã` e `Tarde`). |
+| `POST` | `/api/stations` | `admin` / `superadmin` | Cria posto `{name, code, shifts?}` na organização respeitando `organizations.max_stations` (inicia com 0 turnos e 0 frentistas quando `shifts` não é enviado explicitamente). |
 | `PUT` | `/api/stations/{station_id}` | `admin` / `superadmin` | Renomeia posto/código (validando unicidade na organização). |
 | `DELETE` | `/api/stations/{station_id}` | `admin` / `superadmin` | Exclui posto e cascateia dados (`400` se for o único posto da organização). |
 | `GET` | `/api/stations/{station_id}/config` | Leitura posto | Retorna `holidays`, defaults, `billing_status`, `shifts` (incluindo `desired_staff`, `min_staff_by_weekday`, `desired_staff_by_weekday`), `employees`, últimos 20 de `history` e `latest_schedule_roster`. |

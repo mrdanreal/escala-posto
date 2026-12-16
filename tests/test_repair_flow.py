@@ -212,7 +212,11 @@ def test_reparo_12x36_com_folguista_e_sem_folguista_sem_cruzar_5x2():
         EmployeeConfig("D3", "Lucas", "M", "Dia 12x36", work_regime="12x36"),
     ]
     res = generate_schedule(team_with_backup, shifts, date(2026, 11, 2), num_days=30, regime_12x36_legal_basis="acordo_individual")
-    # Atestado de 4 dias em D1 no meio do mês
+    # Atestado de 4 dias em um frentista 12x36 garantindo que ao menos 1 colega 12x36 estava de FOLGA na véspera (descanso 36h)
+    day_before = next(d for d in res["days"] if d["date"] == "2026-11-13")["assignments"]
+    pool_12 = ("D1", "D2", "D3")
+    rested_12 = [eid for eid in pool_12 if day_before.get(eid) == "FOLGA"]
+    sick_id = next((eid for eid in pool_12 if any(o != eid for o in rested_12)), "D1")
     team_sick = [
         EmployeeConfig(
             e.id,
@@ -220,7 +224,7 @@ def test_reparo_12x36_com_folguista_e_sem_folguista_sem_cruzar_5x2():
             e.gender,
             e.fixed_shift,
             work_regime=e.work_regime,
-            absences=[{"start": "2026-11-14", "end": "2026-11-17", "type": "atestado"}] if e.id == "D1" else [],
+            absences=[{"start": "2026-11-14", "end": "2026-11-17", "type": "atestado"}] if e.id == sick_id else [],
         )
         for e in team_with_backup
     ]
