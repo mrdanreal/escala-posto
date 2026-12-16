@@ -56,6 +56,7 @@ from mailer import (
 )
 from solver import (
     ABSENCE_LABELS,
+    CLOSED_DAY_LABEL,
     DEFAULT_MAX_12X36_SHIFT_MIN,
     LEGAL_RULESET_VERSION,
     MIN_MAX_12X36_SHIFT_MIN,
@@ -82,7 +83,7 @@ app = FastAPI(title="Escala Legal 5x2 - Multi-Posto")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 COOKIE_NAME = "escala_session"
-NON_WORK_LABELS = {"FOLGA", "", *ABSENCE_LABELS.values()}
+NON_WORK_LABELS = {"FOLGA", "", CLOSED_DAY_LABEL, *ABSENCE_LABELS.values()}
 # Alterações que entram em vigor antes disso exigem contato direto com o frentista (CCTs costumam fixar 48–72h).
 MIN_NOTICE_HOURS = 48
 try:
@@ -669,6 +670,7 @@ def check_station_access(user: dict, station_id: int, write: bool = False):
 class HolidayPayload(BaseModel):
     date: date
     name: str = ""
+    closed: bool = False
 
 
 class AbsencePayload(BaseModel):
@@ -678,27 +680,58 @@ class AbsencePayload(BaseModel):
     note: str = ""
 
 
-def _normalize_holidays_payload(items: list[Union[HolidayPayload, date]]) -> list[dict]:
-    by_date: dict[str, str] = {}
+def _normalize_holidays_payload(
+    items: list[Union[HolidayPayload, date]],
+    closed_dates: Optional[list[date]] = None,
+) -> list[dict]:
+    by_date: dict[str, dict] = {}
     for item in items:
         if isinstance(item, date):
-            by_date[item.isoformat()] = by_date.get(item.isoformat(), "")
+            iso = item.isoformat()
+            prev = by_date.get(iso)
+            by_date[iso] = {
+                "name": prev["name"] if prev else "",
+                "closed": prev["closed"] if prev else False,
+            }
         else:
-            by_date[item.date.isoformat()] = item.name.strip()
-    return [{"date": d, "name": by_date[d]} for d in sorted(by_date.keys())]
+            by_date[item.date.isoformat()] = {
+                "name": item.name.strip(),
+                "closed": bool(item.closed),
+            }
+    for cd in closed_dates or []:
+        iso = cd.isoformat()
+        prev = by_date.get(iso)
+        by_date[iso] = {
+            "name": prev["name"] if prev else "",
+            "closed": True,
+        }
+    return [
+        {"date": d, "name": by_date[d]["name"], "closed": bool(by_date[d]["closed"])}
+        for d in sorted(by_date.keys())
+    ]
 
 
 def _normalize_holidays_from_db(raw_json: Optional[str]) -> list[dict]:
     if not raw_json:
         return []
     raw = json.loads(raw_json)
-    by_date: dict[str, str] = {}
+    by_date: dict[str, dict] = {}
     for item in raw:
         if isinstance(item, str):
-            by_date[item] = by_date.get(item, "")
+            prev = by_date.get(item)
+            by_date[item] = {
+                "name": prev["name"] if prev else "",
+                "closed": prev["closed"] if prev else False,
+            }
         elif isinstance(item, dict) and "date" in item:
-            by_date[item["date"]] = str(item.get("name", "")).strip()
-    return [{"date": d, "name": by_date[d]} for d in sorted(by_date.keys())]
+            by_date[item["date"]] = {
+                "name": str(item.get("name", "")).strip(),
+                "closed": bool(item.get("closed", False)),
+            }
+    return [
+        {"date": d, "name": by_date[d]["name"], "closed": bool(by_date[d]["closed"])}
+        for d in sorted(by_date.keys())
+    ]
 
 
 def _parse_shift_row(row) -> dict:
@@ -871,6 +904,7 @@ class StationPayload(BaseModel):
 
 class StationHolidaysPayload(BaseModel):
     holidays: list[Union[HolidayPayload, date]]
+    closed_dates: Optional[list[date]] = None
     default_start_date: Optional[date] = None
     default_num_days: Optional[int] = Field(None, ge=30, le=90)
 
@@ -1107,6 +1141,7 @@ class GenerateRequest(BaseModel):
     start_date: date
     num_days: int = Field(35, ge=30, le=90)
     holidays: list[Union[HolidayPayload, date]] = []
+    closed_dates: Optional[list[date]] = None
     shifts: list[ShiftPayload]
     employees: list[EmployeePayload]
     ignore_fixed_shift: bool = False
@@ -2200,7 +2235,7 @@ def get_station_carryover(station_id: int, start_date: date, user: dict = Depend
 @app.put("/api/stations/{station_id}/holidays")
 def save_station_holidays(station_id: int, payload: StationHolidaysPayload, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
-    normalized = _normalize_holidays_payload(payload.holidays)
+    normalized = _normalize_holidays_payload(payload.holidays, payload.closed_dates)
     with get_conn() as conn:
         if payload.default_start_date is not None and payload.default_num_days is not None:
             conn.execute(
@@ -2508,15 +2543,20 @@ def delete_station_absence(
 def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
     save_station_config(station_id, StationConfigPayload(shifts=req.shifts, employees=req.employees), user)
-    normalized_hols = _normalize_holidays_payload(req.holidays)
+    normalized_hols = _normalize_holidays_payload(req.holidays, req.closed_dates)
     with get_conn() as conn:
         conn.execute(
             "UPDATE stations SET holidays_json = ?, default_start_date = ?, default_num_days = ? WHERE id = ?",
             (json.dumps(normalized_hols), req.start_date.isoformat(), req.num_days, station_id),
         )
 
-    hol_dates = [date.fromisoformat(h["date"]) for h in normalized_hols]
+    explicit_hol_isos = {
+        (item.isoformat() if isinstance(item, date) else item.date.isoformat())
+        for item in req.holidays
+    }
+    hol_dates = [date.fromisoformat(h["date"]) for h in normalized_hols if h["date"] in explicit_hol_isos]
     hol_names = {date.fromisoformat(h["date"]): h["name"] for h in normalized_hols}
+    closed_dt_list = [date.fromisoformat(h["date"]) for h in normalized_hols if h.get("closed")]
 
     try:
         shifts = [ShiftConfig(**s.model_dump()) for s in req.shifts]
@@ -2546,6 +2586,7 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
             num_days=req.num_days,
             holidays=hol_dates,
             holiday_names=hol_names,
+            closed_dates=closed_dt_list,
             ignore_fixed_shift=req.ignore_fixed_shift,
             prevent_24h_window_overtime=req.prevent_24h_window_overtime,
             allow_30min_break_cct=req.allow_30min_break_cct,
@@ -2756,6 +2797,7 @@ def _build_export_json_payload(
                 "weekday": d.get("weekday"),
                 "is_sunday": d.get("is_sunday", False),
                 "is_holiday": d.get("is_holiday", False),
+                "is_closed": bool(d.get("is_closed", False)),
                 "holiday_name": d.get("holiday_name", ""),
                 "assignments": d.get("assignments", {}),
                 "shift_counts": d.get("shift_counts", {}),
@@ -3143,6 +3185,9 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
             if str(base_by_date.get(d["date"], {}).get(eid, "FOLGA") or "FOLGA") != val:
                 pinned[(eid, d["date"])] = val
 
+    closed_dates_in_sched = {
+        d["date"] for d in (schedule_data.get("days") or []) if d.get("is_closed")
+    }
     modes = list(REPAIR_LADDER) if payload.mode == "auto" else [payload.mode]
     attempts = []
     chosen = None
@@ -3151,6 +3196,7 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
         try:
             plan = plan_schedule_repair(
                 draft, domain_shifts, domain_emps, cutoff, mode=mode, pinned=pinned, baseline_days=base_days,
+                closed_dates=closed_dates_in_sched,
                 allow_8h_revezamento_cct=bool(schedule_data.get("allow_8h_revezamento_cct")),
                 max_12x36_shift_minutes=int(schedule_data.get("max_12x36_shift_minutes") or DEFAULT_MAX_12X36_SHIFT_MIN),
                 apply_reduced_hour_on_prorogation=bool(schedule_data.get("apply_reduced_hour_on_prorogation", True)),
@@ -3536,6 +3582,7 @@ def _crew_visible_schedules(conn, station_id: int, employee_id: str) -> list[dic
                 "weekday": d.get("weekday", ""),
                 "is_sunday": bool(d.get("is_sunday")),
                 "is_holiday": bool(d.get("is_holiday")),
+                "is_closed": bool(d.get("is_closed")),
                 "holiday_name": d.get("holiday_name", ""),
                 "value": val,
                 "is_work": val not in NON_WORK_LABELS,
@@ -3934,7 +3981,10 @@ def export_schedule_rep_csv(
         for emp in payload["payroll_audit_summary"]:
             val = assigns.get(emp["id"], "FOLGA")
             emp_regime = emp.get("work_regime", "5x2")
-            if val == "FOLGA":
+            if val == CLOSED_DAY_LABEL or (day.get("is_closed") and val == "FOLGA"):
+                day_type = "POSTO_FECHADO"
+                shift_info = None
+            elif val == "FOLGA":
                 day_type = "DSR_FOLGA"
                 shift_info = None
             elif val in ABSENCE_LABELS.values():

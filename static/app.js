@@ -417,10 +417,32 @@ function getAllKnownHolidaysMap(years) {
   return merged;
 }
 
+function getHolidayEntry(iso) {
+  const v = selectedHolidays.get(iso);
+  if (v == null) return null;
+  if (typeof v === "string") return { name: v, closed: false };
+  return { name: String(v.name || ""), closed: !!v.closed };
+}
+
+function setHolidayEntry(iso, name = "", closed = false) {
+  selectedHolidays.set(iso, { name: String(name || "").trim(), closed: !!closed });
+}
+
+function countClosedDatesInMap() {
+  let c = 0;
+  for (const iso of selectedHolidays.keys()) {
+    if (getHolidayEntry(iso)?.closed) c++;
+  }
+  return c;
+}
+
 function holidaysPayloadArray() {
-  return Array.from(selectedHolidays.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, name]) => ({ date, name }));
+  return Array.from(selectedHolidays.keys())
+    .sort((a, b) => a.localeCompare(b))
+    .map((date) => {
+      const entry = getHolidayEntry(date);
+      return { date, name: entry ? entry.name : "", closed: !!(entry && entry.closed) };
+    });
 }
 
 /* ===================== PERMISSÕES & NAVEGAÇÃO ===================== */
@@ -1154,8 +1176,8 @@ async function trocarPosto() {
 
   selectedHolidays = new Map();
   for (const item of data.holidays || []) {
-    if (typeof item === "string") selectedHolidays.set(item, "");
-    else if (item && item.date) selectedHolidays.set(item.date, item.name || "");
+    if (typeof item === "string") setHolidayEntry(item, "", false);
+    else if (item && item.date) setHolidayEntry(item.date, item.name || "", !!item.closed);
   }
 
   await onPeriodChange(false);
@@ -1290,7 +1312,7 @@ function renderOverview() {
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
       <div class="text-xs font-semibold text-slate-500 uppercase">Feriados &amp; Ausências</div>
-      <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${selectedHolidays.size} <span class="text-xs font-medium text-slate-500">feriados</span></div>
+      <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${selectedHolidays.size} <span class="text-xs font-medium text-slate-500">datas${countClosedDatesInMap() > 0 ? ` (${countClosedDatesInMap()} fechado)` : ""}</span></div>
       <div class="text-xs text-slate-500 mt-1">${totalAbsences} ausência(s) registrada(s) na equipe</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
@@ -2060,6 +2082,16 @@ function countHolidaysInCurrentPeriod() {
   return c;
 }
 
+function countClosedInCurrentPeriod() {
+  const { startIso, endIso } = getCurrentPeriodBounds();
+  if (!startIso) return 0;
+  let c = 0;
+  for (const iso of selectedHolidays.keys()) {
+    if (iso >= startIso && iso <= endIso && getHolidayEntry(iso)?.closed) c++;
+  }
+  return c;
+}
+
 async function onPeriodChange(savePeriod = false) {
   const { startIso, numDays, endIso } = getCurrentPeriodBounds();
   if (startIso) {
@@ -2180,7 +2212,7 @@ async function sugerirFeriadosPeriodo(saveAfter = false) {
   let added = 0;
   for (const [iso, label] of known) {
     if (iso >= startIso && iso <= endIso && !selectedHolidays.has(iso)) {
-      selectedHolidays.set(iso, label);
+      setHolidayEntry(iso, label, false);
       added++;
     }
   }
@@ -2212,50 +2244,68 @@ function mudarMesCalendario(delta) {
 }
 
 function abrirModalNomeFeriado(iso) {
-  const initialName = selectedHolidays.get(iso) || "";
+  const existing = getHolidayEntry(iso);
+  const known = getKnownHolidaysForYear(+iso.slice(0, 4));
+  const initialName = existing ? existing.name : known.get(iso) || "";
+  const initialClosed = existing ? !!existing.closed : false;
+  const isExisting = !!existing;
   openGenericModal({
-    title: `Feriado em ${formatBR(iso)}`,
+    title: `Data especial / Feriado — ${formatBR(iso)}`,
     bodyHtml: `
-      <div class="space-y-2">
-        <label class="block text-xs font-semibold text-slate-700">Nome do feriado (opcional)</label>
-        <input id="modHolidayName" type="text" value="${esc(initialName)}" placeholder="Ex: Aniversário da Cidade / Padroeiro"
-          class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
+      <div class="space-y-3.5">
+        <div class="space-y-1.5">
+          <label for="modHolidayName" class="block text-xs font-semibold text-slate-700">Nome do feriado ou motivo (opcional)</label>
+          <input id="modHolidayName" type="text" value="${esc(initialName)}" placeholder="Ex: Natal, Aniversário da Cidade, Manutenção programada"
+            class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
+        </div>
+        <label class="flex items-start gap-2.5 p-3 rounded-xl border border-rose-200 bg-rose-50/70 cursor-pointer select-none">
+          <input id="modHolidayClosed" type="checkbox" ${initialClosed ? "checked" : ""} class="mt-0.5 rounded text-rose-600 focus:ring-rose-500" />
+          <div>
+            <div class="text-xs font-bold text-rose-950">Posto fechado nesta data</div>
+            <p class="text-[11px] text-rose-800/90 mt-0.5">Nenhum frentista será escalado neste dia e a cobertura mínima não será exigida pelo motor nem pela auditoria CLT.</p>
+          </div>
+        </label>
       </div>
     `,
     footerHtml: `
+      ${isExisting ? `<button type="button" id="btnRemoveHoliday" class="mr-auto px-3 py-2 rounded-lg text-xs font-semibold bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 cursor-pointer">Remover data</button>` : ""}
       <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
-      <button type="button" id="btnSaveHolidayName" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Feriado</button>
+      <button type="button" id="btnSaveHolidayName" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar</button>
     `,
   });
   const inp = document.getElementById("modHolidayName");
+  const closedChk = document.getElementById("modHolidayClosed");
   inp.focus();
   const commit = async () => {
-    selectedHolidays.set(iso, inp.value.trim());
+    setHolidayEntry(iso, inp.value.trim(), !!closedChk.checked);
     closeGenericModal();
     renderCalendar();
     await salvarFeriadosPosto(false);
   };
   document.getElementById("btnSaveHolidayName").onclick = commit;
+  const rmBtn = document.getElementById("btnRemoveHoliday");
+  if (rmBtn) {
+    rmBtn.onclick = async () => {
+      selectedHolidays.delete(iso);
+      closeGenericModal();
+      renderCalendar();
+      await salvarFeriadosPosto(false);
+    };
+  }
   inp.onkeydown = (e) => {
     if (e.key === "Enter") commit();
   };
 }
 
+async function removerFeriado(iso) {
+  if (!selectedHolidays.has(iso)) return;
+  selectedHolidays.delete(iso);
+  renderCalendar();
+  await salvarFeriadosPosto(false);
+}
+
 async function toggleHoliday(iso) {
-  if (selectedHolidays.has(iso)) {
-    selectedHolidays.delete(iso);
-    renderCalendar();
-    await salvarFeriadosPosto(false);
-  } else {
-    const known = getKnownHolidaysForYear(+iso.slice(0, 4));
-    if (known.has(iso)) {
-      selectedHolidays.set(iso, known.get(iso));
-      renderCalendar();
-      await salvarFeriadosPosto(false);
-    } else {
-      abrirModalNomeFeriado(iso);
-    }
-  }
+  abrirModalNomeFeriado(iso);
 }
 
 function renderCalendar() {
@@ -2263,7 +2313,11 @@ function renderCalendar() {
   document.getElementById("calMonthTitle").textContent = `${meses[calMonth]} ${calYear}`;
   const stObj = stations.find((s) => s.id === currentStationId);
   document.getElementById("calStationName").textContent = stObj ? stObj.name : "";
-  document.getElementById("calHolidayCount").textContent = `(${selectedHolidays.size} marcado(s))`;
+  const closedCnt = countClosedDatesInMap();
+  document.getElementById("calHolidayCount").textContent =
+    closedCnt > 0
+      ? `(${selectedHolidays.size} marcado(s) • ${closedCnt} fechado(s))`
+      : `(${selectedHolidays.size} marcado(s))`;
 
   const { startIso, endIso } = getCurrentPeriodBounds();
   const known = getAllKnownHolidaysMap([calYear - 1, calYear, calYear + 1]);
@@ -2276,34 +2330,56 @@ function renderCalendar() {
   for (let d = 1; d <= daysInMonth; d++) {
     const dt = new Date(calYear, calMonth, d);
     const iso = toISODateLocal(dt);
-    const isSel = selectedHolidays.has(iso);
+    const entry = getHolidayEntry(iso);
+    const isSel = !!entry;
+    const isClosed = !!(entry && entry.closed);
     const isKnown = known.has(iso);
     const inPeriod = startIso && iso >= startIso && iso <= endIso;
     const isSun = dt.getDay() === 0;
 
-    let cls = "py-1.5 rounded-lg border text-center cursor-pointer transition relative ";
-    if (isSel) cls += "bg-violet-600 text-white border-violet-700 font-bold shadow-xs";
+    let cls = "py-1.5 rounded-lg border text-center cursor-pointer transition relative leading-tight ";
+    if (isClosed) cls += "bg-rose-600 text-white border-rose-700 font-bold shadow-xs";
+    else if (isSel) cls += "bg-violet-600 text-white border-violet-700 font-bold shadow-xs";
     else if (inPeriod) cls += isSun ? "bg-amber-50 border-teal-200 text-amber-800 hover:bg-violet-100 font-semibold" : "bg-teal-50/70 border-teal-200 text-slate-800 hover:bg-violet-100";
     else cls += "bg-white border-slate-100 text-slate-400 hover:bg-slate-100";
 
-    const customName = selectedHolidays.get(iso);
-    const title = isSel ? customName || "Feriado marcado" : isKnown ? known.get(iso) : "Clique para marcar e nomear feriado";
-    const dot = isKnown && !isSel ? `<span class="block w-1 h-1 rounded-full bg-violet-500 mx-auto mt-0.5"></span>` : "";
-    html += `<button type="button" onclick="toggleHoliday('${iso}')" title="${esc(title)}" class="${cls}">${d}${dot}</button>`;
+    const customName = entry ? entry.name : "";
+    const title = isClosed
+      ? `${customName || "Posto fechado"} — POSTO FECHADO (clique para editar)`
+      : isSel
+        ? `${customName || "Feriado marcado"} — operação normal (clique para editar ou fechar posto)`
+        : isKnown
+          ? `${known.get(iso)} (clique para marcar feriado ou posto fechado)`
+          : "Clique para marcar feriado ou posto fechado";
+    const indicator = isClosed
+      ? `<span class="block text-[8px] font-extrabold uppercase tracking-tighter text-rose-100 mt-0.5">FECH</span>`
+      : isKnown && !isSel
+        ? `<span class="block w-1 h-1 rounded-full bg-violet-500 mx-auto mt-0.5"></span>`
+        : "";
+    html += `<button type="button" onclick="toggleHoliday('${iso}')" title="${esc(title)}" class="${cls}">${d}${indicator}</button>`;
   }
   document.getElementById("calDaysGrid").innerHTML = html;
 
-  const sorted = Array.from(selectedHolidays.entries()).sort(([a], [b]) => a.localeCompare(b));
+  const sorted = Array.from(selectedHolidays.keys()).sort((a, b) => a.localeCompare(b));
   const tagsEl = document.getElementById("selectedHolidaysTags");
   tagsEl.innerHTML = !sorted.length
-    ? `<span class="text-slate-400">Nenhum feriado marcado para este posto.</span>`
+    ? `<span class="text-slate-400">Nenhum feriado ou data de fechamento marcado para este posto.</span>`
     : sorted
-        .map(([iso, nome]) => {
-          const label = nome ? ` — ${esc(nome)}` : ` — <em class="text-violet-700/70">(sem nome)</em>`;
-          return `<span class="inline-flex items-center gap-1.5 bg-violet-100 text-violet-900 px-2.5 py-1 rounded-full border border-violet-200">
-            <strong>${formatBR(iso)}</strong>${label}
+        .map((iso) => {
+          const entry = getHolidayEntry(iso);
+          const nome = entry?.name || "";
+          const isClosed = !!entry?.closed;
+          const pillCls = isClosed
+            ? "bg-rose-100 text-rose-950 border-rose-300"
+            : "bg-violet-100 text-violet-900 border-violet-200";
+          const closedTag = isClosed
+            ? `<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-extrabold uppercase">FECHADO</span>`
+            : "";
+          const label = nome ? ` — ${esc(nome)}` : isClosed ? "" : ` — <em class="text-violet-700/70">(sem nome)</em>`;
+          return `<span class="inline-flex items-center gap-1.5 ${pillCls} px-2.5 py-1 rounded-full border">
+            <strong>${formatBR(iso)}</strong>${label}${closedTag ? ` ${closedTag}` : ""}
             <button type="button" onclick="abrirModalNomeFeriado('${iso}')" class="text-teal-800 hover:underline font-semibold cursor-pointer ml-1">Editar</button>
-            <button type="button" onclick="toggleHoliday('${iso}')" class="hover:text-red-700 font-bold cursor-pointer">&times;</button>
+            <button type="button" onclick="removerFeriado('${iso}')" class="hover:text-red-700 font-bold cursor-pointer">&times;</button>
           </span>`;
         })
         .join("");
@@ -2448,7 +2524,7 @@ function renderWizardReview() {
         <span class="text-[11px] font-bold uppercase text-slate-500">Feriados e Regras</span>
         <button type="button" onclick="goWizardStep(3)" class="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer">Editar</button>
       </div>
-      <div class="font-display text-base font-bold text-slate-900">${holInPeriod} feriado(s) • ${absItems.length} ausência(s)</div>
+      <div class="font-display text-base font-bold text-slate-900">${holInPeriod} feriado(s)${countClosedInCurrentPeriod() > 0 ? ` <span class="text-rose-700">(${countClosedInCurrentPeriod()} fechado)</span>` : ""} • ${absItems.length} ausência(s)</div>
       ${
         has12
           ? `<div class="text-xs text-indigo-900">12x36: <strong>${esc(basisMap[basisSel] || basisSel)}</strong> • Feriados: <strong>${payHol12 ? "Dobra 100% (CCT)" : "Compensados (Art. 59-A)"}</strong></div>`
@@ -3305,6 +3381,7 @@ function renderResult(data, preserveManual = false) {
 }
 
 function getShiftBadgeClass(val, shiftNames) {
+  if (val === "FECHADO") return "bg-rose-100 text-rose-900 border border-rose-300 font-extrabold";
   if (val === "FOLGA") return "bg-emerald-100 text-emerald-900 border border-emerald-200";
   if (val === "FÉRIAS" || val === "ATESTADO" || val === "FOLGA SOLIC.") return "bg-amber-100 text-amber-900 border border-amber-300";
   const idx = shiftNames.indexOf(val);
@@ -3351,28 +3428,45 @@ function renderScheduleMatrix() {
 
   for (let dIdx = 0; dIdx < data.days.length; dIdx++) {
     const day = data.days[dIdx];
-    const bg = day.is_holiday ? "bg-violet-50/80" : day.is_sunday ? "bg-amber-50/70" : "bg-white hover:bg-slate-50/80";
-    const stickyBg = day.is_holiday ? "bg-violet-50" : day.is_sunday ? "bg-amber-50" : "bg-white";
-    const holBadge = day.is_holiday
-      ? `<span title="${esc(day.holiday_name || "Feriado")}" class="ml-1.5 px-1.5 py-0.5 bg-violet-200 text-violet-950 rounded text-[10px] font-bold">${esc(day.holiday_name || "FER")}</span>`
+    const isClosedDay = !!day.is_closed;
+    const bg = isClosedDay
+      ? "bg-rose-50/80"
+      : day.is_holiday
+        ? "bg-violet-50/80"
+        : day.is_sunday
+          ? "bg-amber-50/70"
+          : "bg-white hover:bg-slate-50/80";
+    const stickyBg = isClosedDay
+      ? "bg-rose-50"
+      : day.is_holiday
+        ? "bg-violet-50"
+        : day.is_sunday
+          ? "bg-amber-50"
+          : "bg-white";
+    const closedBadge = isClosedDay
+      ? `<span title="Posto fechado nesta data — sem operação" class="ml-1.5 px-1.5 py-0.5 bg-rose-600 text-white rounded text-[10px] font-extrabold uppercase tracking-wide">FECHADO</span>`
       : "";
+    const holBadge =
+      day.is_holiday || (isClosedDay && day.holiday_name)
+        ? `<span title="${esc(day.holiday_name || "Feriado")}" class="ml-1.5 px-1.5 py-0.5 ${isClosedDay ? "bg-rose-200/80 text-rose-950" : "bg-violet-200 text-violet-950"} rounded text-[10px] font-bold">${esc(day.holiday_name || "FER")}</span>`
+        : "";
     html += `<tr class="border-b border-slate-100 ${bg}">
-      <td class="p-2 font-semibold whitespace-nowrap sticky-col ${stickyBg} text-slate-900">${day.date_br}${holBadge}</td>
-      <td class="p-2 font-medium ${day.is_sunday ? "text-amber-800 font-bold" : "text-slate-600"}">${day.weekday}</td>`;
+      <td class="p-2 font-semibold whitespace-nowrap sticky-col ${stickyBg} text-slate-900">${day.date_br}${closedBadge}${holBadge}</td>
+      <td class="p-2 font-medium ${isClosedDay ? "text-rose-800 font-bold" : day.is_sunday ? "text-amber-800 font-bold" : "text-slate-600"}">${day.weekday}</td>`;
 
     for (const emp of empCols) {
-      const val = manualEditMode && manualDraftDays?.[dIdx] ? manualDraftDays[dIdx].assignments[emp.id] || "FOLGA" : day.assignments[emp.id];
+      const val = manualEditMode && manualDraftDays?.[dIdx] ? manualDraftDays[dIdx].assignments[emp.id] || (isClosedDay ? "FECHADO" : "FOLGA") : day.assignments[emp.id];
       const badge = getShiftBadgeClass(val, shiftCols);
       const cellIssues = cellIssueMap.get(`${day.date}|${emp.id}`) || [];
       const hasErr = cellIssues.some((i) => i.severity === "error");
       const hasWarn = !hasErr && cellIssues.length > 0;
-      const isRemovedWork = emp.active === false && val !== "FOLGA" && val !== "FÉRIAS" && val !== "ATESTADO" && val !== "FOLGA SOLIC.";
+      const isRemovedWork = emp.active === false && val !== "FOLGA" && val !== "FECHADO" && val !== "FÉRIAS" && val !== "ATESTADO" && val !== "FOLGA SOLIC.";
       const origVal = lastResult?.days?.[dIdx]?.assignments?.[emp.id];
       const isEdited = manualEditMode && origVal !== undefined && origVal !== val;
       const issueTitle = cellIssues.map((i) => i.message).join(" | ") || (isRemovedWork ? `${emp.name} foi excluído do cadastro do posto.` : "");
 
       const dayLocked = isDayLockedForRetification(day.date);
-      const canDirectEdit = canEditCurrent() && !!activeScheduleId && !dayLocked;
+      const canDirectEdit = canEditCurrent() && !!activeScheduleId && !dayLocked && !isClosedDay;
       const ring = hasErr || isRemovedWork
         ? "ring-2 ring-red-500"
         : isEdited
@@ -3380,7 +3474,7 @@ function renderScheduleMatrix() {
           : hasWarn
             ? "ring-2 ring-amber-300"
             : "";
-      const cellTitle = issueTitle || (canDirectEdit ? "Clique para alterar o turno ou folga" : dayLocked && canEditCurrent() ? "Dia já realizado — travado" : "");
+      const cellTitle = issueTitle || (isClosedDay ? "Posto fechado nesta data — sem operação" : canDirectEdit ? "Clique para alterar o turno ou folga" : dayLocked && canEditCurrent() ? "Dia já realizado — travado" : "");
 
       if (canDirectEdit) {
         html += `<td class="p-1.5"><button type="button" onclick="openCellEditPopover(event, ${dIdx}, '${esc(emp.id)}')" title="${esc(cellTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:ring-2 hover:ring-teal-500/70 transition ${badge} ${ring}">${esc(val)}</button></td>`;
@@ -3395,7 +3489,9 @@ function renderScheduleMatrix() {
       const dispCnt = cov ? cov.allocated : cnt;
       const minIss = shiftIssueMap.get(`${day.date}|${s}`);
       const hasGoal = !!(cov && cov.desired > cov.min);
-      if (minIss && canEditCurrent() && activeScheduleId && !isDayLockedForRetification(day.date)) {
+      if (isClosedDay && !minIss) {
+        html += `<td title="Posto fechado nesta data — cobertura mínima dispensada" class="p-1.5 text-center no-print"><span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">FECHADO</span></td>`;
+      } else if (minIss && canEditCurrent() && activeScheduleId && !isDayLockedForRetification(day.date)) {
         const labelCnt = cov ? `${dispCnt}/${cov.min}` : `${dispCnt}`;
         html += `<td class="p-1 text-center no-print"><button type="button" onclick="abrirAssistenteCobertura(${dIdx}, '${esc(s)}')" title="${esc(minIss.message)} — clique: quem pode cobrir?" class="px-2 py-0.5 rounded-md cursor-pointer hover:ring-2 hover:ring-red-500 bg-red-100 text-red-800 font-extrabold whitespace-nowrap">${labelCnt} <span class="text-[10px] underline">cobrir</span></button></td>`;
       } else if (minIss) {
@@ -3776,7 +3872,7 @@ function renderLegalReport(data) {
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px] text-slate-500">
         <span>Escala #${activeScheduleId || "prévia"} • Emitido em ${esc(nowStr)} por ${esc(currentUser?.username || "sistema")}</span>
-        <span>Feriados no período: ${lr.holidays_count} (${lr.holiday_shifts_worked} plantão/ões${lr.holiday_shifts_compensated_12x36 ? ` • ${lr.holiday_shifts_compensated_12x36} comp. 12x36` : ""}) • Horas noturnas: ${lr.total_night_hours}h${lr.total_night_prorogation_hours ? ` (+${lr.total_night_prorogation_hours}h pós-05h)` : ""}${lr.total_indemnified_break_hours ? ` • Inden. intrajornada: ${lr.total_indemnified_break_hours}h` : ""} • Ausências: ${lr.total_absence_days} dia(s)</span>
+        <span>Feriados no período: ${lr.holidays_count} (${lr.holiday_shifts_worked} plantão/ões${lr.holiday_shifts_compensated_12x36 ? ` • ${lr.holiday_shifts_compensated_12x36} comp. 12x36` : ""})${lr.closed_days_count ? ` • Posto fechado: ${lr.closed_days_count} dia(s)` : ""} • Horas noturnas: ${lr.total_night_hours}h${lr.total_night_prorogation_hours ? ` (+${lr.total_night_prorogation_hours}h pós-05h)` : ""}${lr.total_indemnified_break_hours ? ` • Inden. intrajornada: ${lr.total_indemnified_break_hours}h` : ""} • Ausências: ${lr.total_absence_days} dia(s)</span>
       </div>
     </div>
   `;
@@ -3843,7 +3939,13 @@ function exportarCSV() {
   const header = ["Data", "Dia", "Feriado", ...empCols.map((e) => `${e.name} (${e.gender})`), ...shiftCols.map((s) => `Qtd ${s}`)];
   const rows = [header.join(sep)];
   for (const d of data.days) {
-    const ferTxt = d.is_holiday ? d.holiday_name || "SIM" : "";
+    const ferTxt = d.is_closed
+      ? d.holiday_name
+        ? `${d.holiday_name} (FECHADO)`
+        : "FECHADO"
+      : d.is_holiday
+        ? d.holiday_name || "SIM"
+        : "";
     rows.push([d.date_br, d.weekday, ferTxt, ...empCols.map((e) => d.assignments[e.id]), ...shiftCols.map((s) => d.shift_counts[s])].join(sep));
   }
   const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -4874,10 +4976,11 @@ function limparFiltroFerias() {
 
 function findHolidayProximityForVacation(startIso) {
   if (!startIso) return null;
-  for (const [hIso, hName] of selectedHolidays.entries()) {
+  for (const hIso of selectedHolidays.keys()) {
+    const entry = getHolidayEntry(hIso);
     const diff = diffCalendarDaysISO(startIso, hIso) - 1;
     if (diff >= 0 && diff <= 2) {
-      return { date: hIso, name: hName || "Feriado cadastrado", diff };
+      return { date: hIso, name: entry?.name || "Feriado cadastrado", diff };
     }
   }
   return null;

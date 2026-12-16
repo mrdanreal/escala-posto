@@ -913,3 +913,178 @@ def test_reparo_penalidade_soft_6_dias_consecutivos_evita_quando_ha_folga_e_acei
     assert aud_tight["consistency"]["error_count"] == 0
     e1_tight = next(e for e in aud_tight["employee_summary"] if e["id"] == "E1")
     assert e1_tight["max_consecutive_days"] == 6
+
+
+def test_posto_fechado_5x2_multiplas_datas_ferias_e_auditoria_sem_min_staff():
+    from solver import CLOSED_DAY_LABEL, compute_schedule_legal_hash, verify_schedule_legal_hash
+
+    shifts = [
+        ShiftConfig("Manhã", "05:00", "13:00", break_minutes=60, min_staff=2, desired_staff=3),
+        ShiftConfig("Tarde", "13:00", "22:00", break_minutes=60, min_staff=2),
+    ]
+    team = [
+        EmployeeConfig("E1", "Carlos", "M", "Manhã"),
+        EmployeeConfig("E2", "João", "M", "Manhã"),
+        EmployeeConfig("E3", "Ana", "F", "Manhã", prev_sundays_streak=1),
+        EmployeeConfig(
+            "E4", "Mariana", "F", "Manhã",
+            absences=[{"start": "2026-12-23", "end": "2026-12-27", "type": "ferias"}],
+        ),
+        EmployeeConfig("E5", "Pedro", "M", "Tarde"),
+        EmployeeConfig("E6", "Lucas", "M", "Tarde"),
+        EmployeeConfig("E7", "Rafael", "M", "Tarde"),
+        EmployeeConfig("E8", "Juliana", "F", "Tarde", prev_sundays_streak=1),
+        EmployeeConfig("E9", "Beatriz", "F", "Tarde"),
+    ]
+    # 2 datas fechadas na mesma semana ISO (24/12 + 25/12), 1 feriado aberto (01/01) e 1 domingo comum fechado (10/01)
+    closed_dts = [date(2026, 12, 24), date(2026, 12, 25), date(2027, 1, 10)]
+    hol_dts = [date(2026, 12, 25), date(2027, 1, 1)]
+    hol_names = {
+        date(2026, 12, 24): "Véspera de Natal",
+        date(2026, 12, 25): "Natal",
+        date(2027, 1, 1): "Confraternização Universal",
+        date(2027, 1, 10): "Manutenção programada",
+    }
+
+    res = generate_schedule(
+        team,
+        shifts,
+        date(2026, 12, 21),
+        num_days=35,
+        holidays=hol_dts,
+        holiday_names=hol_names,
+        closed_dates=closed_dts,
+    )
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["error_count"] == 0
+    assert not any(i["code"] == "MIN_STAFF" for i in aud["consistency"]["issues"])
+    assert aud["coverage_summary"]["below_min_periods"] == 0
+    assert aud["coverage_summary"]["closed_days"] == 3
+    assert aud["legal_report"]["closed_days_count"] == 3
+
+    by_date = {d["date"]: d for d in aud["days"]}
+    for iso in ("2026-12-24", "2026-12-25", "2027-01-10"):
+        d = by_date[iso]
+        assert d["is_closed"] is True
+        assert d["shift_counts"] == {"Manhã": 0, "Tarde": 0}
+        assert d["tight_lunch_shifts"] == []
+        assert d["shift_coverage"]["Manhã"]["status"] == "closed"
+        assert d["shift_coverage"]["Manhã"]["min"] == 0
+        for eid, val in d["assignments"].items():
+            if eid == "E4" and iso in ("2026-12-24", "2026-12-25"):
+                assert val == "FÉRIAS"
+            else:
+                assert val == CLOSED_DAY_LABEL
+
+    # Feriado aberto (01/01) opera normalmente com cobertura mínima exigida
+    jan1 = by_date["2027-01-01"]
+    assert jan1["is_holiday"] is True
+    assert jan1["is_closed"] is False
+    assert jan1["shift_counts"]["Manhã"] >= 2
+    assert jan1["shift_counts"]["Tarde"] >= 2
+
+    # Laudo Técnico-Trabalhista OK e menção às datas fechadas
+    hol_rule = next(r for r in aud["legal_report"]["rules"] if r["id"] == "holidays_and_coverage")
+    assert hol_rule["status"] == "ok"
+    assert "3 data(s) com posto fechado" in hol_rule["summary"]
+
+    # Assinatura criptográfica SHA-256 íntegra
+    h = compute_schedule_legal_hash(1, aud)
+    assert verify_schedule_legal_hash(1, aud, h) is True
+
+    # Edição manual alocando turno em dia fechado deve disparar erro CLOSED_DAY_WORK
+    bad_override = [{"date": "2026-12-25", "assignments": {**by_date["2026-12-25"]["assignments"], "E1": "Manhã"}}]
+    aud_bad = audit_schedule_consistency(res, shifts, team, override_days=bad_override)
+    assert aud_bad["consistency"]["error_count"] >= 1
+    assert any(i["code"] == "CLOSED_DAY_WORK" and i["employee_id"] == "E1" for i in aud_bad["consistency"]["issues"])
+
+
+def test_posto_fechado_12x36_respeita_interjornada_36h_e_auditoria_zero_erros():
+    from solver import CLOSED_DAY_LABEL, compute_schedule_legal_hash, verify_schedule_legal_hash
+
+    shifts = [
+        ShiftConfig("Diurno 12x36", "07:00", "19:00", break_minutes=60, min_staff=1, regime="12x36"),
+        ShiftConfig("Noturno 12x36", "19:00", "31:00", break_minutes=60, min_staff=1, regime="12x36", intrajornada_mode="indemnified"),
+    ]
+    team = [
+        EmployeeConfig("D1", "Carlos", "M", "Diurno 12x36", work_regime="12x36"),
+        EmployeeConfig("D2", "Ana", "F", "Diurno 12x36", work_regime="12x36"),
+        EmployeeConfig("N1", "Marcos", "M", "Noturno 12x36", work_regime="12x36"),
+        EmployeeConfig("N2", "Beatriz", "F", "Noturno 12x36", work_regime="12x36"),
+    ]
+    closed_dts = [date(2026, 12, 25), date(2027, 1, 1), date(2027, 1, 3)]
+    res = generate_schedule(
+        team,
+        shifts,
+        date(2026, 12, 21),
+        num_days=30,
+        holidays=[date(2026, 12, 25), date(2027, 1, 1)],
+        holiday_names={date(2026, 12, 25): "Natal", date(2027, 1, 1): "Ano Novo"},
+        closed_dates=closed_dts,
+        regime_12x36_legal_basis="acordo_individual",
+    )
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["error_count"] == 0
+    assert not any(i["code"] == "MIN_STAFF" for i in aud["consistency"]["issues"])
+    assert not any(i["code"] in ("CONSECUTIVE_12X36", "REST_36H_VIOLATION", "SUNDAY_STREAK") for i in aud["consistency"]["issues"])
+    assert aud["coverage_summary"]["closed_days"] == 3
+    assert aud["coverage_summary"]["below_min_periods"] == 0
+
+    by_date = {d["date"]: d for d in aud["days"]}
+    for iso in ("2026-12-25", "2027-01-01", "2027-01-03"):
+        d = by_date[iso]
+        assert d["is_closed"] is True
+        assert d["shift_counts"] == {"Diurno 12x36": 0, "Noturno 12x36": 0}
+        assert all(v == CLOSED_DAY_LABEL for v in d["assignments"].values())
+
+    h = compute_schedule_legal_hash(1, aud)
+    assert verify_schedule_legal_hash(1, aud, h) is True
+
+
+def test_reparo_mid_month_respeita_data_fechada_sem_escalar_ninguem():
+    from repair import coverage_candidates, plan_schedule_repair
+    from solver import CLOSED_DAY_LABEL
+
+    shifts = _default_shifts()
+    team = _default_team()
+    closed_dt = date(2027, 1, 8)
+    res = generate_schedule(
+        team,
+        shifts,
+        date(2026, 12, 21),
+        num_days=35,
+        holidays=[closed_dt],
+        holiday_names={closed_dt: "Fechamento programado"},
+        closed_dates=[closed_dt],
+    )
+    # Atestado para E1 (Manhã) e E5 (Tarde) cobrindo a semana que inclui o dia fechado (08/01)
+    team_sick = [
+        EmployeeConfig(
+            e.id, e.name, e.gender, e.fixed_shift,
+            absences=[{"start": "2027-01-05", "end": "2027-01-09", "type": "atestado"}] if e.id in ("E1", "E5") else [],
+        )
+        for e in team
+    ]
+    draft_days = [{"date": d["date"], "assignments": dict(d["assignments"])} for d in res["days"]]
+    plan = plan_schedule_repair(
+        draft_days,
+        shifts,
+        team_sick,
+        cutoff=date(2027, 1, 4),
+        mode="minimal",
+        closed_dates={closed_dt},
+    )
+    assert plan["feasible"] is True
+    day_closed = next(d for d in plan["days"] if d["date"] == "2027-01-08")
+    for eid, val in day_closed["assignments"].items():
+        if eid in ("E1", "E5"):
+            assert val == "ATESTADO"
+        else:
+            assert val == CLOSED_DAY_LABEL
+
+    aud = audit_schedule_consistency(res, shifts, team_sick, override_days=plan["days"])
+    assert aud["consistency"]["error_count"] == 0
+    assert not any(i["code"] == "MIN_STAFF" for i in aud["consistency"]["issues"])
+
+    with pytest.raises(ValueError, match="Posto fechado"):
+        coverage_candidates(res, plan["days"], shifts, team_sick, "2027-01-08", "Manhã")

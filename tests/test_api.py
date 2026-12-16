@@ -1,7 +1,9 @@
 import importlib
+import json
 import os
 import sqlite3
 import sys
+from datetime import date
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -1227,3 +1229,218 @@ def test_migracao_idempotente_colunas_desired_staff(tmp_path, monkeypatch):
         translated, ret_id = db_mod._translate_sql_for_postgres(ddl)
         assert translated == ddl
         assert ret_id is False
+
+
+def test_posto_fechado_api_5x2_12x36_publicacao_reparo_e_exportacao(tmp_path):
+    _, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # Salva mix de feriado fechado (Natal), feriado aberto (Ano Novo) e data comum fechada (Manutenção 08/01)
+    holidays_payload = [
+        {"date": "2026-12-25", "name": "Natal", "closed": True},
+        {"date": "2027-01-01", "name": "Confraternização Universal", "closed": False},
+        {"date": "2027-01-08", "name": "Manutenção programada", "closed": True},
+    ]
+    r_put = client.put("/api/stations/1/holidays", json={"holidays": holidays_payload})
+    assert r_put.status_code == 200
+
+    cfg = client.get("/api/stations/1/config").json()
+    hol_by_date = {h["date"]: h for h in cfg["holidays"]}
+    assert hol_by_date["2026-12-25"]["closed"] is True
+    assert hol_by_date["2027-01-01"]["closed"] is False
+    assert hol_by_date["2027-01-08"]["closed"] is True
+    assert hol_by_date["2027-01-08"]["name"] == "Manutenção programada"
+
+    # Gera escala 5x2 com datas fechadas
+    r_gen = client.post(
+        "/api/stations/1/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 35,
+            "holidays": cfg["holidays"],
+            "shifts": cfg["shifts"],
+            "employees": cfg["employees"],
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200, r_gen.text
+    gen = r_gen.json()
+    assert gen["consistency"]["error_count"] == 0
+    assert not any(i["code"] == "MIN_STAFF" for i in gen["consistency"]["issues"])
+    assert gen["coverage_summary"]["closed_days"] == 2
+    assert gen["coverage_summary"]["below_min_periods"] == 0
+    assert gen["legal_report"]["closed_days_count"] == 2
+
+    days_by_iso = {d["date"]: d for d in gen["days"]}
+    for iso in ("2026-12-25", "2027-01-08"):
+        assert days_by_iso[iso]["is_closed"] is True
+        assert all(cnt == 0 for cnt in days_by_iso[iso]["shift_counts"].values())
+        assert all(val == "FECHADO" for val in days_by_iso[iso]["assignments"].values())
+    assert days_by_iso["2027-01-01"]["is_closed"] is False
+    assert days_by_iso["2027-01-01"]["is_holiday"] is True
+    assert sum(days_by_iso["2027-01-01"]["shift_counts"].values()) >= 4
+
+    # Publicação / congelamento com 0 erros e assinatura SHA-256 íntegra
+    sid = gen["schedule_id"]
+    r_pub = client.post(f"/api/schedules/{sid}/publish")
+    assert r_pub.status_code == 200, r_pub.text
+    pub = r_pub.json()
+    assert pub["schedule_status"] == "published"
+    assert pub["integrity_valid"] is True
+    assert len(pub["legal_hash"]) == 64
+
+    # Exportações JSON e REP-P CSV refletem posto fechado
+    ej = client.get(f"/api/schedules/{sid}/export.json").json()
+    ej_by_iso = {d["date"]: d for d in ej["daily_assignments"]}
+    assert ej_by_iso["2026-12-25"]["is_closed"] is True
+    assert ej_by_iso["2027-01-01"]["is_closed"] is False
+    assert ej_by_iso["2027-01-08"]["is_closed"] is True
+
+    rep_csv = client.get(f"/api/schedules/{sid}/export-rep.csv")
+    assert rep_csv.status_code == 200
+    assert "POSTO_FECHADO" in rep_csv.text
+
+    # App do frentista recebe is_closed=True e value="FECHADO"
+    main_mod._today_local = lambda: date(2026, 12, 24)
+    link = client.post("/api/stations/1/crew/E1/link").json()
+    crew_me = client.get("/api/crew/me", headers={"X-Crew-Token": link["token"]}).json()
+    crew_days = {d["date"]: d for d in crew_me["schedules"][0]["days"]}
+    assert crew_days["2026-12-25"]["is_closed"] is True
+    assert crew_days["2026-12-25"]["value"] == "FECHADO"
+    assert crew_days["2026-12-25"]["is_work"] is False
+
+    # Reparo mid-month na semana de 08/01 (posto fechado) com atestado em E1 e E2
+    main_mod._today_local = lambda: date(2027, 1, 4)
+    for eid in ("E1", "E2"):
+        r_abs = client.post(
+            "/api/stations/1/absences",
+            json={"employee_id": eid, "start": "2027-01-05", "end": "2027-01-09", "type": "atestado", "apply_to_schedules": True},
+        )
+        assert r_abs.status_code == 200
+
+    plan = client.post(f"/api/schedules/{sid}/repair/plan", json={"days": [], "mode": "auto"}).json()
+    assert plan["feasible"] is True
+    assert plan["audit"]["error_count"] == 0
+    closed_repaired = next(d for d in plan["days"] if d["date"] == "2027-01-08")
+    for eid, val in closed_repaired["assignments"].items():
+        if eid in ("E1", "E2"):
+            assert val == "ATESTADO"
+        else:
+            assert val == "FECHADO"
+
+    ret = client.post(
+        f"/api/schedules/{sid}/retify",
+        json={"days": plan["days"], "cutoff_date": plan["cutoff_date"], "reason": "Atestado com posto fechado em 08/01", "source": "repair:minimal"},
+    )
+    assert ret.status_code == 200, ret.text
+    ret_body = ret.json()
+    assert ret_body["retification"]["republished"] is True
+    assert ret_body["schedule_status"] == "published"
+    assert ret_body["integrity_valid"] is True
+    assert ret_body["version"] == 2
+
+    # Posto 2 com regime 12x36 e data fechada -> geração 0 erros e publicação
+    r_st2 = client.post("/api/stations", json={"name": "Posto 12x36 Fechado", "code": "P12F"})
+    assert r_st2.status_code == 200
+    st2_id = r_st2.json()["id"]
+    shifts_12 = [
+        {"name": "Diurno 12x36", "start_hhmm": "07:00", "end_hhmm": "19:00", "break_minutes": 60, "min_staff": 1, "regime": "12x36", "intrajornada_mode": "granted"},
+        {"name": "Noturno 12x36", "start_hhmm": "19:00", "end_hhmm": "31:00", "break_minutes": 60, "min_staff": 1, "regime": "12x36", "intrajornada_mode": "indemnified"},
+    ]
+    emps_12 = [
+        {"id": "D1", "name": "Carlos", "gender": "M", "fixed_shift": "Diurno 12x36", "work_regime": "12x36"},
+        {"id": "D2", "name": "Ana", "gender": "F", "fixed_shift": "Diurno 12x36", "work_regime": "12x36"},
+        {"id": "N1", "name": "Pedro", "gender": "M", "fixed_shift": "Noturno 12x36", "work_regime": "12x36"},
+        {"id": "N2", "name": "Maria", "gender": "F", "fixed_shift": "Noturno 12x36", "work_regime": "12x36"},
+    ]
+    r_gen12 = client.post(
+        f"/api/stations/{st2_id}/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": [{"date": "2026-12-25", "name": "Natal", "closed": True}],
+            "shifts": shifts_12,
+            "employees": emps_12,
+            "regime_12x36_legal_basis": "acordo_individual",
+            "save_to_history": True,
+        },
+    )
+    assert r_gen12.status_code == 200, r_gen12.text
+    gen12 = r_gen12.json()
+    assert gen12["consistency"]["error_count"] == 0
+    d25 = next(d for d in gen12["days"] if d["date"] == "2026-12-25")
+    assert d25["is_closed"] is True
+    assert d25["shift_counts"] == {"Diurno 12x36": 0, "Noturno 12x36": 0}
+    assert all(v == "FECHADO" for v in d25["assignments"].values())
+    assert client.post(f"/api/schedules/{gen12['schedule_id']}/publish").status_code == 200
+
+    # Verifica contratos de UI (checkbox/toggle e legenda)
+    html_app = client.get("/app").text
+    js_app = client.get("/static/app.js").text
+    assert "Posto fechado" in html_app
+    assert "modHolidayClosed" in js_app
+    assert "Posto fechado nesta data" in js_app
+
+
+def test_retrocompatibilidade_holidays_json_legado_sem_closed(tmp_path):
+    db_mod, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    # Injeta formatos legados diretamente no banco: lista de strings e dicts sem "closed", além de dict com closed=true
+    with db_mod.get_conn() as conn:
+        conn.execute(
+            "UPDATE stations SET holidays_json = ? WHERE id = 1",
+            (json.dumps(["2026-12-24", {"date": "2026-12-25", "name": "Natal"}, {"date": "2027-01-01", "name": "Ano Novo", "closed": True}]),),
+        )
+
+    # init_db() executado duas vezes deve ser idempotente e preservar closed=True sem perder dados legados
+    db_mod.init_db()
+    db_mod.init_db()
+
+    cfg = client.get("/api/stations/1/config").json()
+    by_dt = {h["date"]: h for h in cfg["holidays"]}
+    assert by_dt["2026-12-24"] == {"date": "2026-12-24", "name": "", "closed": False}
+    assert by_dt["2026-12-25"] == {"date": "2026-12-25", "name": "Natal", "closed": False}
+    assert by_dt["2027-01-01"] == {"date": "2027-01-01", "name": "Ano Novo", "closed": True}
+
+    # Payload legado na API (omitindo "closed") continua aceito normalmente
+    r_put_legacy = client.put(
+        "/api/stations/1/holidays",
+        json={"holidays": [{"date": "2026-12-25", "name": "Natal"}]},
+    )
+    assert r_put_legacy.status_code == 200
+    cfg2 = client.get("/api/stations/1/config").json()
+    assert cfg2["holidays"] == [{"date": "2026-12-25", "name": "Natal", "closed": False}]
+
+    # Gera, publica e verifica que escala antiga sem is_closed nos dias continua com hash v1 íntegro
+    r_gen = client.post(
+        "/api/stations/1/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": [{"date": "2026-12-25", "name": "Natal"}],
+            "shifts": cfg2["shifts"],
+            "employees": cfg2["employees"],
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200
+    sid = r_gen.json()["schedule_id"]
+    pub = client.post(f"/api/schedules/{sid}/publish")
+    assert pub.status_code == 200
+    assert pub.json()["integrity_valid"] is True
+
+    # Simula result_json legado no banco sem a chave is_closed em days[] e valida leitura/integridade
+    with db_mod.get_conn() as conn:
+        row = conn.execute("SELECT result_json FROM schedules WHERE id = ?", (sid,)).fetchone()
+        raw = json.loads(row["result_json"])
+        for d in raw.get("days") or []:
+            d.pop("is_closed", None)
+        if isinstance(raw.get("published_snapshot"), dict):
+            for d in raw["published_snapshot"].get("days") or []:
+                d.pop("is_closed", None)
+        conn.execute("UPDATE schedules SET result_json = ? WHERE id = ?", (json.dumps(raw), sid))
+
+    reloaded = client.get(f"/api/schedules/{sid}").json()
+    assert reloaded["consistency"]["error_count"] == 0
+    assert reloaded["integrity_valid"] is True
