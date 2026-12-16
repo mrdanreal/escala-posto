@@ -41,11 +41,11 @@
 
 ## 4. Smoke Test Pós-Deploy (mínimo)
 
-- [ ] `GET https://escalaposto.com.br/` (Landing Page), `GET https://escalaposto.com.br/app` (SPA autenticada) e `GET https://escalaposto.com.br/equipe` (App da Equipe) respondem `200` com HTTPS válido; `GET /reset-password` responde `302` para `/app#reset`.
+- [ ] `GET https://escalaposto.com.br/` (Landing Page), `GET https://escalaposto.com.br/app` (SPA autenticada) e `GET https://escalaposto.com.br/equipe` (App da Equipe) respondem `200` com HTTPS válido; `GET /reset-password` responde `302` para `/app#reset`. No `/equipe` em viewport mobile (`<= 640px`), confirmar campos em `16px` (sem zoom automático no iOS), abas/botões `>= 44px`, altura `min-h-dvh` e datas da solicitação iniciando vazias (PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)).
 - [ ] `GET /api/public/signup-config` responde com `active_terms_version` esperado.
 - [ ] Login do `superadmin` em `/app` funciona e o cookie vem com `HttpOnly` e `Secure`.
 - [ ] `GET /api/billing/status` (autenticado) retorna plano/estado esperado (Trial, Cortesia Beta ou Asaas); se `ASAAS_API_KEY`/`ASAAS_WEBHOOK_TOKEN` estiverem ativos em produção, confirmar `configured: true` e `webhook_configured: true`; após pagar, a tela *Plano & Assinatura* deve liberar sozinha (sem F5) quando `payment_pending` voltar a `false` (PR [#30](https://github.com/mrdanreal/escala-posto/pull/30)).
-- [ ] Uma escala de teste é gerada num posto de teste e a auditoria retorna sem erro (posto criado após o PR [#27](https://github.com/mrdanreal/escala-posto/pull/27) nasce sem turnos e sem frentistas: cadastre ao menos 1 de cada antes de gerar).
+- [ ] Uma escala de teste é gerada num posto de teste e a auditoria retorna sem erro (posto criado após o PR [#27](https://github.com/mrdanreal/escala-posto/pull/27) nasce sem turnos e sem frentistas: cadastre ao menos 1 de cada antes de gerar; confirmar a barra fixa *"Próximo passo"*, feriados nacionais pré-marcados na Etapa 3, blocos `<details>` de *"Base legal"* recolhidos e que rascunho mantém o setup pendente até *"Publicar para a equipe"*, PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)).
 - [ ] Logs do Railway sem exceções no boot (`init_db()`) e sem `[MAILER FALLBACK]` se o e-mail deveria estar configurado.
 
 ## 5. Rollback e Continuidade (Backup / DR)
