@@ -239,3 +239,15 @@ Quatro causas distintas retornam `409`:
 
 ### 5.12 `integrity_valid: false` em escala publicada
 - O `schedules.legal_hash` divergiu do recomputado por `compute_schedule_legal_hash()`. Investigue edição direta no banco em `result_json` ou regressão no esquema canônico `escala-legal-hash-v1` e compare contra `schedule_versions`.
+- Desde o PR [#28](https://github.com/mrdanreal/escala-posto/pull/28), o esquema canônico inclui `"is_closed": true` **apenas** nos dias de posto fechado ([ADR-0011](adr/0011-posto-fechado-em-datas-especificas.md)); marcar ou desmarcar `is_closed` direto no `result_json` de escala publicada também quebra a integridade.
+
+### 5.13 Posto novo sem turnos/frentistas ou `HTTP 400` — "Cadastre ao menos 1 turno e 1 funcionário."
+- **Causa:** desde o PR [#27](https://github.com/mrdanreal/escala-posto/pull/27), `POST /api/signup` e `POST /api/stations` criam o posto com **0 turnos e 0 frentistas** (comportamento esperado, não é perda de dados). `POST /api/stations/{station_id}/generate` responde `400` enquanto faltar turno ou frentista.
+- **Resolução:** orientar o gerente a seguir o checklist *Configuração Inicial do Posto* em *Início & Fluxo* (ou a Etapa 2 do assistente / *Equipe & Turnos*), carregar o modelo sugerido Manhã + Tarde se quiser e **salvar**; a etapa de Turnos só fica concluída após o salvamento efetivo no banco.
+
+### 5.14 Posto fechado: dia sem cobertura, erro `CLOSED_DAY_WORK` ou "Posto fechado nesta data"
+- **Comportamento esperado (PR [#28](https://github.com/mrdanreal/escala-posto/pull/28)):** datas com `closed: true` em `stations.holidays_json` (checkbox **"Posto fechado nesta data"** no calendário da Etapa 3) saem com todos como `FECHADO`, sem exigir `min_staff`; no mural e no `/equipe` aparece o badge `FECHADO` e no REP-P o tipo `POSTO_FECHADO`.
+- **`CLOSED_DAY_WORK` na auditoria:** alguém foi escalado manualmente num dia fechado. Remova a alocação ou desmarque o fechamento da data e gere/repare de novo.
+- **"Posto fechado nesta data — não há necessidade de cobertura."** ao buscar cobertura (`coverage_candidates`): a data está fechada; não há o que cobrir.
+- **Cliente diz que o posto abre naquela data:** conferir `holidays_json` do posto (`GET /api/stations/{station_id}/config`, campo `holidays[].closed`) e corrigir em `PUT /api/stations/{station_id}/holidays`. Escalas já publicadas só mudam via `/retify`.
+- **Dúvida sobre desconto de salário/banco de horas em dia fechado:** o sistema não desconta nem compensa horas automaticamente; é decisão do empregador conforme CCT (risco **R-18**).
