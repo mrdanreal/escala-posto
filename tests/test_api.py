@@ -217,14 +217,14 @@ def test_novo_posto_consistencia_e_edicao_manual(tmp_path):
     _, _, client = _load_app_with_tmp_db(tmp_path)
     assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
 
-    # 1) Cria posto novo (vem com 2 turnos padrão e 0 funcionários)
+    # 1) Cria posto novo (inicia zerado: 0 turnos e 0 funcionários)
     r_st = client.post("/api/stations", json={"name": "Posto Novo Teste", "code": "PNT"})
     assert r_st.status_code == 200
     st_id = r_st.json()["id"]
 
     cfg0 = client.get(f"/api/stations/{st_id}/config").json()
-    assert len(cfg0["shifts"]) == 2
-    assert len(cfg0["employees"]) == 0
+    assert cfg0["shifts"] == []
+    assert cfg0["employees"] == []
     assert cfg0["latest_schedule_roster"] is None
 
     # 2) Salva turnos e equipe mínima para 5x2 (1 turno com min_staff=1, 4 frentistas)
@@ -1227,3 +1227,91 @@ def test_migracao_idempotente_colunas_desired_staff(tmp_path, monkeypatch):
         translated, ret_id = db_mod._translate_sql_for_postgres(ddl)
         assert translated == ddl
         assert ret_id is False
+
+
+def test_novo_posto_signup_e_criacao_manual_iniciam_zerados_e_suportam_shifts_explicitos(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+
+    # 1) Posto seed de demonstração da organização inicial continua íntegro (2 turnos + 9 frentistas)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    seed_cfg = client.get("/api/stations/1/config").json()
+    assert len(seed_cfg["shifts"]) == 2
+    assert len(seed_cfg["employees"]) == 9
+    client.post("/api/logout")
+
+    # 2) Cadastro público (/api/signup) cria posto zerado (0 turnos e 0 frentistas)
+    r_signup = client.post(
+        "/api/signup",
+        json={
+            "organization_name": "Auto Posto Zero",
+            "station_name": "Posto Zero Matriz",
+            "station_code": "PZ1",
+            "username": "gestor_zero",
+            "email": "zero@autopostozero.com.br",
+            "password": "Password123",
+            "accepted_terms": True,
+        },
+    )
+    assert r_signup.status_code == 200, r_signup.text
+    signup_st_id = r_signup.json()["station"]["id"]
+
+    cfg_signup = client.get(f"/api/stations/{signup_st_id}/config").json()
+    assert cfg_signup["shifts"] == []
+    assert cfg_signup["employees"] == []
+    assert cfg_signup["history"] == []
+    assert cfg_signup["latest_schedule_roster"] is None
+
+    # 3) Nenhum endpoint quebra com lista de turnos vazia ([])
+    assert client.get("/api/stations").status_code == 200
+    carry = client.get(f"/api/stations/{signup_st_id}/carryover?start_date=2026-12-21")
+    assert carry.status_code == 200
+    assert carry.json() == {"found": False, "carryover": {}}
+    assert client.get(f"/api/stations/{signup_st_id}/crew").json() == {"employees": [], "pending_requests": 0}
+    assert client.get(f"/api/stations/{signup_st_id}/crew-requests").json() == []
+    assert client.get(f"/api/stations/{signup_st_id}/integrations").status_code == 200
+    assert client.put(f"/api/stations/{signup_st_id}/config", json={"shifts": [], "employees": []}).status_code == 200
+
+    # Tentar gerar escala sem turnos retorna 400 limpo (sem 500)
+    r_gen_empty = client.post(
+        f"/api/stations/{signup_st_id}/generate",
+        json={
+            "start_date": "2026-12-21",
+            "num_days": 30,
+            "holidays": [],
+            "shifts": [],
+            "employees": [],
+            "save_to_history": True,
+        },
+    )
+    assert r_gen_empty.status_code == 400
+
+    # 4) Criação manual via POST /api/stations sem shifts ou com shifts=[] nasce zerada; com shifts explícito persiste
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+
+    r_manual_default = client.post("/api/stations", json={"name": "Posto Manual Zerado", "code": "PMZ"})
+    assert r_manual_default.status_code == 200
+    st_manual_id = r_manual_default.json()["id"]
+    cfg_manual = client.get(f"/api/stations/{st_manual_id}/config").json()
+    assert cfg_manual["shifts"] == []
+    assert cfg_manual["employees"] == []
+
+    r_manual_empty = client.post("/api/stations", json={"name": "Posto Manual Vazio", "code": "PMV", "shifts": []})
+    assert r_manual_empty.status_code == 200
+    cfg_empty = client.get(f"/api/stations/{r_manual_empty.json()['id']}/config").json()
+    assert cfg_empty["shifts"] == []
+    assert cfg_empty["employees"] == []
+
+    explicit_shifts = [
+        {"name": "Comercial", "start_hhmm": "08:00", "end_hhmm": "17:00", "break_minutes": 60, "min_staff": 2}
+    ]
+    r_manual_explicit = client.post(
+        "/api/stations",
+        json={"name": "Posto Com Turno Explicito", "code": "PTE", "shifts": explicit_shifts},
+    )
+    assert r_manual_explicit.status_code == 200
+    cfg_explicit = client.get(f"/api/stations/{r_manual_explicit.json()['id']}/config").json()
+    assert len(cfg_explicit["shifts"]) == 1
+    assert cfg_explicit["shifts"][0]["name"] == "Comercial"
+    assert cfg_explicit["employees"] == []
+

@@ -11,6 +11,9 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 
 ## [Não lançado]
 
+### Corrigido
+- **Posto recém-criado inicia zerado (0 turnos e 0 frentistas)**: removida a pré-inserção automática de 2 turnos padrão em `POST /api/signup` e `POST /api/stations` (mantendo opcional `shifts` explícito em `POST /api/stations` e preservando o posto seed inicial de demonstração em `database.py`). No frontend (`static/app.js`), o checklist colapsável **Configuração Inicial do Posto** exibe a etapa de Turnos como pendente com 0 turnos e só a marca como concluída após o salvamento efetivo no banco, enquanto a Etapa 2 do **Assistente de Configuração** e **Equipe & Turnos** oferecem carregamento rápido do modelo sugerido (Manhã + Tarde) como rascunho editável antes de salvar.
+
 ### Adicionado
 - **Cobrança recorrente com Asaas v3, Cortesia / Beta Gratuito e Gerador de Cupons de Convite Beta** ([#25](https://github.com/mrdanreal/escala-posto/pull/25)):
   - Novo módulo `billing.py` com cliente HTTP limpo para a API v3 do Asaas (`sandbox.asaas.com/api/v3` e `api.asaas.com/v3`), catálogo de planos (*Posto Único* R$ 149/mês ou R$ 119/mês no anual; *Rede até 5 postos* R$ 499/mês ou R$ 399/mês no anual), suporte a Pix, Boleto e Cartão de Crédito, variáveis `ASAAS_API_KEY`, `ASAAS_ENV`, `ASAAS_WEBHOOK_TOKEN` e `ASAAS_EMIT_NFSE` (`false` por padrão, sem NFS-e obrigatória).
