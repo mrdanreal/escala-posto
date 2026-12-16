@@ -200,6 +200,58 @@ def _verify_token(token: str) -> Optional[dict]:
         return None
 
 
+def _parse_signup_org_limit_env() -> int:
+    raw = (os.environ.get("SIGNUP_ORG_LIMIT") or "").strip()
+    if not raw:
+        return 0
+    try:
+        return max(0, min(1_000_000, int(raw)))
+    except Exception:
+        return 0
+
+
+def _count_customer_organizations(conn) -> int:
+    """Conta organizações de clientes (exclui a organização técnica da plataforma vinculada a superadmin)."""
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS c
+        FROM organizations o
+        WHERE NOT EXISTS (
+            SELECT 1 FROM users u
+            WHERE u.organization_id = o.id AND u.role = 'superadmin'
+        )
+        """
+    ).fetchone()
+    return int(row["c"] or 0) if row else 0
+
+
+def _resolve_signup_org_limit(conn, raw_settings: dict[str, str]) -> dict:
+    env_raw = (os.environ.get("SIGNUP_ORG_LIMIT") or "").strip()
+    env_limit = _parse_signup_org_limit_env()
+    panel_val = raw_settings.get("signup_org_limit")
+    if panel_val is not None and str(panel_val).strip() != "":
+        try:
+            limit = max(0, min(1_000_000, int(str(panel_val).strip())))
+        except Exception:
+            limit = 0
+        source = "panel"
+    else:
+        limit = env_limit
+        source = "env" if env_raw else "default"
+
+    org_count = _count_customer_organizations(conn)
+    limit_reached = bool(limit > 0 and org_count >= limit)
+    remaining = max(0, limit - org_count) if limit > 0 else None
+    return {
+        "signup_org_limit": limit,
+        "signup_org_limit_source": source,
+        "signup_org_limit_env": env_limit,
+        "signup_org_count": org_count,
+        "signup_org_remaining": remaining,
+        "signup_limit_reached": limit_reached,
+    }
+
+
 def _get_app_settings_raw(conn) -> dict[str, str]:
     settings = dict(DEFAULT_APP_SETTINGS)
     for r in conn.execute("SELECT key, value FROM app_settings").fetchall():
@@ -220,12 +272,14 @@ def _get_parsed_app_settings(conn) -> dict:
     signup_enabled = str(raw.get("public_signup_enabled", "true")).strip().lower() in ("1", "true", "yes", "on")
     active_terms = (raw.get("active_terms_version") or DEFAULT_TERMS_VERSION).strip() or DEFAULT_TERMS_VERSION
     support_email = (raw.get("support_email") or "suporte@escalalegal.com.br").strip()
+    quota = _resolve_signup_org_limit(conn, raw)
     return {
         "default_trial_days": trial_days,
         "public_signup_enabled": signup_enabled,
         "active_terms_version": active_terms,
         "default_max_stations_trial": max_st,
         "support_email": support_email,
+        **quota,
         "email_provider": get_email_provider_info(),
         "asaas": get_asaas_provider_info(),
         "db_backend": get_db_backend(),
@@ -1003,6 +1057,7 @@ class SuperadminSettingsPayload(BaseModel):
     active_terms_version: Optional[str] = Field(None, min_length=2, max_length=40)
     default_max_stations_trial: Optional[int] = Field(None, ge=1, le=100)
     support_email: Optional[str] = Field(None, max_length=160)
+    signup_org_limit: Optional[int] = Field(None, ge=0, le=1_000_000)
 
 
 class PromoCampaignCreatePayload(BaseModel):
@@ -1350,8 +1405,14 @@ def change_password(payload: ChangePasswordPayload, user: dict = Depends(get_cur
 def get_public_signup_config():
     with get_conn() as conn:
         settings = _get_parsed_app_settings(conn)
+    public_enabled = bool(settings["public_signup_enabled"])
+    limit_reached = bool(settings["signup_limit_reached"])
     return {
-        "public_signup_enabled": settings["public_signup_enabled"],
+        "public_signup_enabled": public_enabled,
+        "public_signup_open": bool(public_enabled and not limit_reached),
+        "signup_limit_reached": limit_reached,
+        "signup_spots_limited": settings["signup_org_limit"] > 0,
+        "beta_invite_allowed": public_enabled,
         "default_trial_days": settings["default_trial_days"],
         "default_max_stations_trial": settings["default_max_stations_trial"],
         "active_terms_version": settings["active_terms_version"],
@@ -1463,13 +1524,6 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
                 detail=f"A versão dos Termos de Uso foi atualizada para {active_terms}. Recarregue e confirme o aceite vigente.",
             )
 
-        dup_user = conn.execute(
-            "SELECT id FROM users WHERE LOWER(username) = ? OR (email != '' AND LOWER(email) = ?)",
-            (username.lower(), email),
-        ).fetchone()
-        if dup_user:
-            raise HTTPException(status_code=400, detail="Nome de usuário ou e-mail já está em uso.")
-
         promo_applied = None
         beta_coupon_applied = None
         extra_days = 0
@@ -1488,6 +1542,15 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
                     "valid_until": beta_coupon["valid_until"],
                 }
             else:
+                if settings["signup_limit_reached"]:
+                    support_email = settings["support_email"]
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            "As vagas do lote atual para cadastro público foram preenchidas e o código informado não corresponde a um convite beta válido. "
+                            f"Para entrar na lista de espera ou solicitar um convite, entre em contato pelo e-mail {support_email}."
+                        ),
+                    )
                 camp = _validate_promo_campaign(conn, promo_raw)
                 extra_days = int(camp.get("extra_trial_days") or 0)
                 grant_plan = (camp.get("grant_plan") or "").strip()
@@ -1501,6 +1564,22 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
                     "grant_plan": grant_plan,
                     "grant_max_stations": grant_max_stations,
                 }
+        elif settings["signup_limit_reached"]:
+            support_email = settings["support_email"]
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "As vagas do lote atual para cadastro público foram preenchidas. "
+                    f"Para entrar na lista de espera ou solicitar um convite, entre em contato pelo e-mail {support_email}."
+                ),
+            )
+
+        dup_user = conn.execute(
+            "SELECT id FROM users WHERE LOWER(username) = ? OR (email != '' AND LOWER(email) = ?)",
+            (username.lower(), email),
+        ).fetchone()
+        if dup_user:
+            raise HTTPException(status_code=400, detail="Nome de usuário ou e-mail já está em uso.")
 
         if beta_coupon_applied:
             comp_days = int(beta_coupon_applied["complimentary_days"])
@@ -4417,6 +4496,8 @@ def superadmin_update_settings(payload: SuperadminSettingsPayload, user: dict = 
         if payload.support_email is not None:
             em = _normalize_email(payload.support_email, required=True)
             _set_app_setting(conn, "support_email", em, user["username"])
+        if payload.signup_org_limit is not None:
+            _set_app_setting(conn, "signup_org_limit", str(payload.signup_org_limit), user["username"])
         return _get_parsed_app_settings(conn)
 
 

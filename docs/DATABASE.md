@@ -39,7 +39,7 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 ### 1.2 `app_settings` — Parâmetros globais da plataforma
 | Coluna | Tipo / Restrição | Descrição |
 | --- | --- | --- |
-| `key` | `TEXT PRIMARY KEY` | Chaves padrão (`DEFAULT_APP_SETTINGS`): `default_trial_days` (`14`), `public_signup_enabled` (`true`), `active_terms_version` (`2026.1`), `default_max_stations_trial` (`1`), `support_email` (`suporte@escalalegal.com.br`). |
+| `key` | `TEXT PRIMARY KEY` | Chaves padrão (`DEFAULT_APP_SETTINGS`): `default_trial_days` (`14`), `public_signup_enabled` (`true`), `active_terms_version` (`2026.2`), `default_max_stations_trial` (`1`), `support_email` (`suporte@escalalegal.com.br`). Chave opcional gravada via painel Superadmin: `signup_org_limit` (inteiro `>= 0`; prevalece sobre a env var `SIGNUP_ORG_LIMIT`, sendo `0` = sem limite). |
 | `value` | `TEXT NOT NULL` | Valor serializado em texto. |
 | `updated_at`, `updated_by` | `TEXT NOT NULL` | Auditoria da última alteração pelo `superadmin`. |
 
