@@ -8,7 +8,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 
 | KPI | Definição | Meta proposta | Fonte |
 | --- | --- | --- | --- |
-| **Cadastros (signups)** | Organizações criadas no mês (acompanhar origem via Landing Page `/` entregue no PR [#23](https://github.com/mrdanreal/escala-posto/pull/23), Convites Beta `?convite=CODIGO` do PR [#25](https://github.com/mrdanreal/escala-posto/pull/25) e campanha Google Ads isolada de `escalaposto.com.br`) | Linha de base no 1º mês | `organizations.created_at`, `organizations.beta_coupon_code` |
+| **Cadastros (signups)** | Organizações clientes criadas no mês (acompanhar origem via Landing Page `/` entregue no PR [#23](https://github.com/mrdanreal/escala-posto/pull/23), Convites Beta `?convite=CODIGO` do PR [#25](https://github.com/mrdanreal/escala-posto/pull/25) — com bypass do teto —, campanha Google Ads isolada de `escalaposto.com.br` e ocupação do lote de soft-launch `signup_org_count` / `signup_org_limit` entregue no PR [#34](https://github.com/mrdanreal/escala-posto/pull/34)) | Linha de base no 1º mês (e ocupação controlada por lote no soft-launch) | `organizations.created_at`, `organizations.beta_coupon_code`, `app_settings.signup_org_limit` |
 | **Ativação** | % de organizações novas que publicaram ≥ 1 escala em até 7 dias (desde o PR [#27](https://github.com/mrdanreal/escala-posto/pull/27) o posto nasce com 0 turnos e 0 frentistas, e desde o PR [#32](https://github.com/mrdanreal/escala-posto/pull/32) rascunho não conclui mais o checklist *Configuração Inicial do Posto* — a barra *"Próximo passo"*, os feriados nacionais pré-marcados e a linguagem simples conduzem até a publicação efetiva) | ≥ 50% | `organizations` + `shifts` + `employees` + `schedules.published_at` |
 | **Conversão trial / beta → pago** | % de organizações cujo trial ou **Cortesia Beta** terminou e que migraram para assinatura paga ativa via **Asaas v3** (`billing_provider = 'asaas'`, `stations.billing_status = 'active'`, PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)) | ≥ 15% | `organizations.status`, `trial_ends_at`, `complimentary_until`, `stations.billing_status` |
 | **Churn mensal** | % de organizações pagantes que foram para `past_due`/`suspended` ou cancelaram | ≤ 3% | `organizations.status` |
@@ -24,7 +24,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
 | **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
 | **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 6h (alinhado ao RTO) | Revisões pós-incidente |
-| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **111 testes** cobrindo solver/soft constraints, posto fechado (`CLOSED_DAY_WORK`), reparo, onboarding de posto zerado, condução UX *"Próximo passo"* / feriados nacionais / linguagem simples / mobile `/equipe` (PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)), CTAs da SPA, Landing/roteamento `/app`, cobrança Asaas/Beta e `payment_pending`) | 100% | `tests/test_solver.py` + suíte `tests/` |
+| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **117 testes** cobrindo solver/soft constraints, posto fechado (`CLOSED_DAY_WORK`), reparo, onboarding de posto zerado, condução UX *"Próximo passo"* / feriados nacionais / linguagem simples / mobile `/equipe` (PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)), limite configurável de organizações no signup / soft-launch (PR [#34](https://github.com/mrdanreal/escala-posto/pull/34)), CTAs da SPA, Landing/roteamento `/app`, cobrança Asaas/Beta e `payment_pending`) | 100% | `tests/test_solver.py` + suíte `tests/` |
 
 ## 3. Operação
 
@@ -67,6 +67,13 @@ GROUP BY billing_provider, complimentary_active, status;
 SELECT code, plan, used_count, max_uses, valid_until, complimentary_days, active
 FROM beta_coupons
 ORDER BY created_at DESC;
+
+-- Ocupação do lote de soft-launch (organizações clientes, excluindo conta técnica superadmin)
+SELECT COUNT(*) AS orgs_clientes
+FROM organizations o
+WHERE NOT EXISTS (
+  SELECT 1 FROM users u WHERE u.organization_id = o.id AND u.role = 'superadmin'
+);
 ```
 
 > As consultas funcionam em SQLite e PostgreSQL (datas são texto ISO-8601). Exporte apenas números agregados; não copie dados pessoais para planilhas.
