@@ -677,20 +677,20 @@
           <!-- ETAPA 3: FERIADOS & FÉRIAS / FOLGAS -->
           <div id="wizardStep-3" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="border-b border-slate-100 pb-4">
-              <h2 class="font-display text-lg font-bold text-slate-900">3. Feriados do posto e férias / folgas no período</h2>
-              <p class="text-xs text-slate-500">Marque feriados locais e confira férias programadas (inclusive parceladas), folgas solicitadas ou afastamentos em curso que entram nesta nova escala.</p>
+              <h2 class="font-display text-lg font-bold text-slate-900">3. Feriados, datas de posto fechado e férias / folgas</h2>
+              <p class="text-xs text-slate-500">Marque feriados locais ou datas em que o posto ficará fechado (sem operação) e confira férias programadas, folgas solicitadas ou afastamentos no período.</p>
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <!-- Calendário de Feriados -->
+              <!-- Calendário de Feriados e Datas Fechadas -->
               <div class="lg:col-span-7 border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 class="text-sm font-bold text-slate-800">
-                      Feriados — <span id="calStationName" class="text-teal-700"></span>
+                      Feriados &amp; Posto Fechado — <span id="calStationName" class="text-teal-700"></span>
                       <span id="calHolidayCount" class="ml-1 text-xs font-normal text-slate-500"></span>
                     </h3>
-                    <p class="text-[11px] text-slate-500">Clique em qualquer dia para marcar ou desmarcar. Dias destacados estão no período da escala.</p>
+                    <p class="text-[11px] text-slate-500">Clique em qualquer dia para nomear feriado ou marcar <strong>Posto fechado</strong>. Dias destacados estão no período da escala.</p>
                   </div>
                   <div class="flex items-center gap-1.5">
                     <button id="btnSuggestHolidays" type="button" onclick="sugerirFeriadosPeriodo(true)" class="text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 rounded-lg font-semibold cursor-pointer">
@@ -712,6 +712,11 @@
                     <div>Seg</div><div>Ter</div><div>Qua</div><div>Qui</div><div>Sex</div><div>Sáb</div><div class="text-amber-700">Dom</div>
                   </div>
                   <div id="calDaysGrid" class="grid grid-cols-7 gap-1 text-xs"></div>
+                  <div class="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3 text-[10px] text-slate-600">
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded bg-violet-600 inline-block"></span> Feriado (operação normal)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded bg-rose-600 inline-block"></span> Posto fechado (sem operação)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded bg-teal-100 border border-teal-300 inline-block"></span> Período da escala</span>
+                  </div>
                 </div>
 
                 <div id="selectedHolidaysTags" class="flex flex-wrap gap-1.5 text-[11px]"></div>

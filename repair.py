@@ -13,12 +13,13 @@ sempre explícito na resposta.
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import Optional, Union
+from typing import Iterable, Optional, Union
 
 from ortools.sat.python import cp_model
 
 from solver import (
     ABSENCE_LABELS,
+    CLOSED_DAY_LABEL,
     DEFAULT_MAX_12X36_SHIFT_MIN,
     REST_12X36_MIN,
     WEIGHT_CONSECUTIVE_6_DAYS,
@@ -43,7 +44,7 @@ REPAIR_MODE_LABELS = {
 }
 
 _ABSENCE_VALUES = set(ABSENCE_LABELS.values())
-_NON_WORK = {"FOLGA", "", *_ABSENCE_VALUES}
+_NON_WORK = {"FOLGA", "", CLOSED_DAY_LABEL, *_ABSENCE_VALUES}
 
 Cell = Union[int, cp_model.IntVar]
 
@@ -89,6 +90,7 @@ def plan_schedule_repair(
     mode: str = "minimal",
     pinned: Optional[dict[tuple[str, str], str]] = None,
     baseline_days: Optional[list[dict]] = None,
+    closed_dates: Optional[Iterable[Union[str, date]]] = None,
     allow_8h_revezamento_cct: bool = False,
     prevent_24h_window_overtime: bool = True,
     allow_8h24_transition: bool = True,
@@ -114,6 +116,11 @@ def plan_schedule_repair(
     dates = [date.fromisoformat(d["date"]) for d in days]
     isos = [d["date"] for d in days]
     num_days = len(dates)
+    closed_isos: set[str] = {
+        cd.isoformat() if isinstance(cd, date) else str(cd)
+        for cd in (closed_dates or [])
+    }
+    closed_indices = {d for d, iso in enumerate(isos) if iso in closed_isos or bool(days[d].get("is_closed"))}
     cut_idx = next((i for i, dt in enumerate(dates) if dt >= cutoff), num_days)
     if cut_idx >= num_days:
         raise ValueError("A data de corte está após o fim da escala: não há período futuro para reparar.")
@@ -163,6 +170,8 @@ def plan_schedule_repair(
             if (emp.id, iso) in absence_labels:
                 # Ausência registrada é fato (inclusive atestado retroativo): prevalece até no passado.
                 label = absence_labels[(emp.id, iso)]
+            elif d in closed_indices:
+                label = CLOSED_DAY_LABEL
             elif d < cut_idx:
                 label = str(work_assign[d].get(emp.id, "FOLGA") or "FOLGA")
             elif (emp.id, iso) in pinned:
@@ -244,11 +253,13 @@ def plan_schedule_repair(
                     out.append((coef, work[e, d, s]))
         return out
 
-    # 1. Cobertura mínima (rígida) e reforço desejado (soft) por dia da semana (futuro)
+    # 1. Cobertura mínima (rígida) e reforço desejado (soft) por dia da semana (futuro; dispensado em dias fechados)
     shortfall_vars: dict[tuple[int, int], cp_model.IntVar] = {}
     desired_deficit_vars: list[cp_model.IntVar] = []
     desired_zero_reinf_vars: list[cp_model.IntVar] = []
     for d in range(cut_idx, num_days):
+        if d in closed_indices:
+            continue
         wd_idx = dates[d].weekday()
         for s, sh in enumerate(shifts):
             min_req = sh.min_staff_for_weekday(wd_idx)
@@ -291,10 +302,16 @@ def plan_schedule_repair(
             wk_labels = {d: labels_fixed.get((e, d)) for d in week_days}
             u_af = sum(1 for lbl in wk_labels.values() if lbl in (ABSENCE_LABELS["ferias"], ABSENCE_LABELS["atestado"]))
             u_total = sum(1 for lbl in wk_labels.values() if lbl in _ABSENCE_VALUES)
-            avail = len(week_days) - u_total
+            u_closed = sum(1 for d in week_days if d in closed_indices and wk_labels.get(d) not in _ABSENCE_VALUES)
+            u_unavail = u_total + u_closed
+            avail = len(week_days) - u_unavail
             max_work = min(avail, max(0, 5 - u_af))
             if len(week_days) == 7:
-                min_work = min(max_work, max(0, 5 - u_total)) if u_af > 0 else min(avail, 5)
+                min_work = (
+                    min(max_work, max(0, 5 - u_unavail))
+                    if (u_af > 0 or u_closed > 0)
+                    else min(avail, 5)
+                )
                 add_le(wd_terms(e, week_days), max_work)
                 add_ge(wd_terms(e, week_days), min_work, soft=True)
                 cap_units = int(legal_weekly_hours_for_date(dates[week_days[-1]]) * 60 * 7)
@@ -305,7 +322,7 @@ def plan_schedule_repair(
                 )
             else:
                 add_le(wd_terms(e, week_days), max_work)
-                add_ge(wd_terms(e, week_days), max(0, min(max_work, len(week_days) - 2 - u_total)), soft=True)
+                add_ge(wd_terms(e, week_days), max(0, min(max_work, len(week_days) - 2 - u_unavail)), soft=True)
 
     # 3. Máximo 6 dias seguidos (OJ 410 — exclusivo 5x2) + penalidade soft para blocos de 6 dias seguidos
     run6_vars: list[cp_model.IntVar] = []
@@ -508,7 +525,7 @@ def plan_schedule_repair(
         if d >= cut_idx:
             for eid in list(assign.keys()):
                 if eid not in active_ids:
-                    assign[eid] = "FOLGA"
+                    assign[eid] = CLOSED_DAY_LABEL if d in closed_indices else "FOLGA"
         new_days.append({"date": isos[d], "assignments": assign})
 
     shortfall = []
@@ -573,6 +590,9 @@ def coverage_candidates(
     ]
     if target_iso not in {d["date"] for d in base_days}:
         raise ValueError("Data fora do período da escala.")
+    orig_target = next((d for d in (schedule_data.get("days") or []) if d.get("date") == target_iso), None)
+    if orig_target and orig_target.get("is_closed"):
+        raise ValueError("Posto fechado nesta data — não há necessidade de cobertura.")
 
     before = audit_schedule_consistency(schedule_data, shifts, employees, override_days=base_days)
     before_keys = {_issue_key(i) for i in before["consistency"]["issues"]}

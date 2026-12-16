@@ -319,13 +319,23 @@ def _normalize_legacy_holidays_json(raw_json: Optional[str]) -> str:
         raw = json.loads(raw_json)
         if not isinstance(raw, list):
             return "[]"
-        by_date: dict[str, str] = {}
+        by_date: dict[str, dict[str, Any]] = {}
         for item in raw:
             if isinstance(item, str) and len(item) == 10:
-                by_date[item] = by_date.get(item, "")
+                prev = by_date.get(item)
+                by_date[item] = {
+                    "name": prev["name"] if prev else "",
+                    "closed": prev["closed"] if prev else False,
+                }
             elif isinstance(item, dict) and isinstance(item.get("date"), str):
-                by_date[item["date"]] = str(item.get("name", "")).strip()
-        return json.dumps([{"date": d, "name": by_date[d]} for d in sorted(by_date.keys())])
+                by_date[item["date"]] = {
+                    "name": str(item.get("name", "")).strip(),
+                    "closed": bool(item.get("closed", False)),
+                }
+        return json.dumps([
+            {"date": d, "name": by_date[d]["name"], "closed": bool(by_date[d]["closed"])}
+            for d in sorted(by_date.keys())
+        ])
     except Exception:
         return "[]"
 
@@ -789,8 +799,8 @@ def init_db():
         row = conn.execute("SELECT COUNT(*) AS c FROM stations").fetchone()
         if row["c"] == 0:
             initial_holidays = json.dumps([
-                {"date": "2026-12-25", "name": "Natal"},
-                {"date": "2027-01-01", "name": "Confraternização Universal"},
+                {"date": "2026-12-25", "name": "Natal", "closed": False},
+                {"date": "2027-01-01", "name": "Confraternização Universal", "closed": False},
             ])
             cur = conn.execute(
                 "INSERT INTO stations (organization_id, name, code, holidays_json, default_start_date, default_num_days, created_at) VALUES (?, ?, ?, ?, '2026-12-21', 35, ?)",
