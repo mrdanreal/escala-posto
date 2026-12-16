@@ -150,6 +150,68 @@ h1, h2, h3, h4, .font-display {
   background: #F0FDFA;
 }
 
+.rule-rec-tag {
+  display: inline-block;
+  margin-top: 0.25rem;
+  padding: 0.05rem 0.5rem;
+  border-radius: 9999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.rule-rec-on {
+  background: #D1FAE5;
+  color: #065F46;
+}
+
+.rule-rec-off {
+  background: #F1F5F9;
+  color: #475569;
+}
+
+/* Base legal / detalhes técnicos recolhidos */
+.legal-details {
+  font-size: 0.75rem;
+  color: #475569;
+}
+
+.legal-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  cursor: pointer;
+  font-weight: 600;
+  color: #0F766E;
+  list-style: none;
+  user-select: none;
+}
+
+.legal-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.legal-details > summary::before {
+  content: "▸";
+  transition: transform 0.15s ease;
+}
+
+.legal-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.legal-details-body {
+  margin-top: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border-left: 2px solid #CBD5E1;
+  background: #F8FAFC;
+  border-radius: 0.375rem;
+  line-height: 1.45;
+}
+
+.legal-details-body p + p {
+  margin-top: 0.25rem;
+}
+
 /* Custom subtle scrollbars */
 .thin-scroll::-webkit-scrollbar {
   height: 8px;
@@ -399,4 +461,15 @@ html.compact-ui .rule-card {
     border: 1px solid #CBD5E1 !important;
     padding: 4px 6px !important;
   }
+}
+
+/* App da Equipe (/equipe) no celular: alvo de toque ≥ 44px e campos ≥ 16px (evita zoom automático do iOS) */
+.crew-page .crew-tab {
+  min-height: 44px;
+}
+
+.crew-page input,
+.crew-page select,
+.crew-page textarea {
+  font-size: 16px;
 }

@@ -198,7 +198,7 @@ async function loadNotices() {
         ${
           n.acknowledged_at
             ? `<span class="text-[11px] font-semibold text-emerald-700">Ciente em ${esc(formatDateTimeBR(n.acknowledged_at))}</span>`
-            : `<button type="button" onclick="ackNotice(${n.id})" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-teal-700 text-white cursor-pointer">Estou ciente</button>`
+            : `<button type="button" onclick="ackNotice(${n.id})" class="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold bg-teal-700 text-white cursor-pointer">Estou ciente</button>`
         }
       </div>
     </div>`
@@ -248,29 +248,29 @@ function renderRequests() {
     <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
       <div>
         <div class="text-sm font-bold">Nova solicitação</div>
-        <p class="text-[11px] text-slate-500">Toda folga, troca ou férias é pedida por aqui e fica registrada. O gerente responde no sistema e você recebe o aviso.</p>
+        <p class="text-xs text-slate-500">Toda folga, troca ou férias é pedida por aqui e fica registrada. O gerente responde no sistema e você recebe o aviso.</p>
       </div>
       <label class="block text-xs font-semibold text-slate-700">Tipo
-        <select id="reqType" onchange="onReqTypeChange()" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm bg-white">
+        <select id="reqType" onchange="onReqTypeChange()" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-base bg-white">
           ${Object.entries(types).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("")}
         </select>
       </label>
       <div class="grid grid-cols-2 gap-2">
         <label class="block text-xs font-semibold text-slate-700">De
-          <input id="reqStart" type="date" min="${esc(d.today)}" value="${esc(addDays(d.today, 1))}" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+          <input id="reqStart" type="date" min="${esc(d.today)}" onchange="onReqStartChange()" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-base" />
         </label>
         <label class="block text-xs font-semibold text-slate-700">Até
-          <input id="reqEnd" type="date" min="${esc(d.today)}" value="${esc(addDays(d.today, 1))}" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+          <input id="reqEnd" type="date" min="${esc(d.today)}" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-base" />
         </label>
       </div>
       <label id="reqShiftWrap" class="hidden block text-xs font-semibold text-slate-700">Turno desejado
-        <select id="reqShift" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm bg-white">${shiftOpts}</select>
+        <select id="reqShift" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-base bg-white">${shiftOpts}</select>
       </label>
       <label class="block text-xs font-semibold text-slate-700">Observação
-        <textarea id="reqNote" rows="2" maxlength="500" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" placeholder="Ex.: consulta médica, combinei troca com o João..."></textarea>
+        <textarea id="reqNote" rows="2" maxlength="500" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-base" placeholder="Ex.: consulta médica, combinei troca com o João..."></textarea>
       </label>
-      <p id="reqHint" class="text-[11px] text-slate-500"></p>
-      <button type="button" id="btnSendRequest" onclick="sendRequest()" class="w-full py-3 rounded-xl text-sm font-bold bg-teal-700 text-white cursor-pointer">Enviar solicitação</button>
+      <p id="reqHint" class="text-xs text-slate-500"></p>
+      <button type="button" id="btnSendRequest" onclick="sendRequest()" class="w-full min-h-[48px] py-3 rounded-xl text-base font-bold bg-teal-700 text-white cursor-pointer">Enviar solicitação</button>
     </div>
     <div class="space-y-2">
       <div class="text-xs font-semibold text-slate-500 uppercase px-1">Minhas solicitações</div>
@@ -288,7 +288,7 @@ function renderRequests() {
                 </div>
                 <div class="text-sm text-slate-700">${esc(period)}${r.desired_shift ? ` • ${esc(r.desired_shift)}` : ""}</div>
                 ${r.response_note ? `<div class="text-xs text-slate-600">Gerente: ${esc(r.response_note)}</div>` : ""}
-                ${r.status === "pending" ? `<button type="button" onclick="cancelRequest(${r.id})" class="text-xs font-semibold text-red-700 underline cursor-pointer">Cancelar pedido</button>` : ""}
+                ${r.status === "pending" ? `<button type="button" onclick="cancelRequest(${r.id})" class="min-h-[44px] px-3 -ml-3 text-sm font-semibold text-red-700 underline cursor-pointer">Cancelar pedido</button>` : ""}
               </div>`;
               })
               .join("")
@@ -317,6 +317,12 @@ function onReqTypeChange() {
   document.getElementById("reqHint").textContent = hints[type] || "";
 }
 
+function onReqStartChange() {
+  const start = document.getElementById("reqStart");
+  const end = document.getElementById("reqEnd");
+  if (start.value && (!end.value || end.value < start.value)) end.value = start.value;
+}
+
 async function sendRequest() {
   const btn = document.getElementById("btnSendRequest");
   const payload = {
@@ -327,6 +333,11 @@ async function sendRequest() {
     note: document.getElementById("reqNote").value.trim(),
   };
   if (payload.type !== "troca_turno") payload.desired_shift = "";
+  if (!payload.start) {
+    showToast("Escolha a data em “De”.", "error");
+    document.getElementById("reqStart").focus();
+    return;
+  }
   btn.disabled = true;
   try {
     await api("/api/crew/requests", { method: "POST", body: JSON.stringify(payload) });
