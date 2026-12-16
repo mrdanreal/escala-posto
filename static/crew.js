@@ -85,6 +85,9 @@ function switchTab(tab) {
 
 function dayBadge(day) {
   if (!day.is_work) {
+    if (day.value === "FECHADO" || (day.is_closed && day.value === "FOLGA")) {
+      return `<span class="px-2 py-1 rounded-lg text-xs font-extrabold bg-rose-100 text-rose-900 border border-rose-300">Posto fechado</span>`;
+    }
     const absence = ["FÉRIAS", "ATESTADO", "FOLGA SOLIC."].includes(day.value);
     return `<span class="px-2 py-1 rounded-lg text-xs font-bold ${absence ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-900"}">${esc(day.value === "FOLGA" ? "Folga" : day.value)}</span>`;
   }
@@ -105,7 +108,7 @@ function renderHeader() {
     <div class="grid grid-cols-2 gap-2">
       <div class="bg-white/10 rounded-xl p-2.5">
         <div class="text-[10px] uppercase text-teal-200 font-semibold">Hoje</div>
-        <div class="text-sm font-bold">${todayDay ? esc(todayDay.is_work ? `${todayDay.value} ${todayDay.start_hhmm}–${todayDay.end_hhmm}` : todayDay.value === "FOLGA" ? "Folga" : todayDay.value) : "—"}</div>
+        <div class="text-sm font-bold">${todayDay ? esc(todayDay.is_work ? `${todayDay.value} ${todayDay.start_hhmm}–${todayDay.end_hhmm}` : todayDay.value === "FECHADO" || (todayDay.is_closed && todayDay.value === "FOLGA") ? "Posto fechado" : todayDay.value === "FOLGA" ? "Folga" : todayDay.value) : "—"}</div>
       </div>
       <div class="bg-white/10 rounded-xl p-2.5">
         <div class="text-[10px] uppercase text-teal-200 font-semibold">Próximo turno</div>
@@ -149,6 +152,7 @@ function renderSchedule() {
               <div class="text-sm">
                 <span class="font-semibold ${day.is_sunday ? "text-amber-700" : ""}">${esc(day.weekday)}</span>
                 <span class="text-slate-500">${esc(day.date_br.slice(0, 5))}</span>
+                ${day.is_closed ? `<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-600 text-white font-extrabold">FECHADO</span>` : ""}
                 ${day.is_holiday ? `<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-100 text-violet-900 font-semibold">${esc(day.holiday_name || "Feriado")}</span>` : ""}
                 ${day.date === d.today ? `<span class="ml-1 text-[10px] font-bold text-teal-700">HOJE</span>` : ""}
               </div>
