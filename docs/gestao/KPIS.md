@@ -15,6 +15,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Postos por organização** | Média de postos nas organizações ativas | Acompanhar (upsell Rede) | `stations` |
 | **Ciência da equipe** | % de avisos com `acknowledged_at` em até 48h (apoiado pela abertura automática do modal de envio de links ao publicar e pelas correções mobile `16px`/`>= 44px`/`min-h-dvh` em `/equipe` no PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)) | ≥ 80% | `crew_notifications` |
 | **Uso de cupons / Convites Beta** | Resgates por campanha promocional e por convite beta (com validade obrigatória) | Acompanhar | `promo_campaigns.uses_count`, `beta_coupons.used_count` |
+| **Fila de espera (demanda reprimida)** | Leads únicos capturados em `waitlist_leads` quando `signup_org_limit` é atingido e taxa de progressão (`pending` → `contacted` → `invited`, PR [#41](https://github.com/mrdanreal/escala-posto/pull/41)) | Acompanhar (sinal para ampliar lote ou abrir próxima onda) | `waitlist_leads.status`, `waitlist_leads.created_at` |
 
 ## 2. Qualidade e Engenharia
 
@@ -24,7 +25,7 @@ Indicadores para acompanhar o sucesso do produto, a saúde da engenharia e a ope
 | **Frequência de deploy** | Releases em produção por mês | ≥ 2 | GitHub Releases / Railway |
 | **Taxa de falha de mudança** | % de releases que exigiram *revert* ou hotfix | ≤ 15% | CHANGELOG + PRs de correção |
 | **Tempo de restauração (MTTR)** | Tempo médio para mitigar P1/P2 | ≤ 6h (alinhado ao RTO) | Revisões pós-incidente |
-| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **132 testes** em 13 arquivos cobrindo solver/soft constraints, fronteira CLT 5x2/12x36 + semana ISO parcial + `carryover_snapshot` + fluxo condicional de virada externa Caminho B (PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)), isenção de limite de postos e UI para `superadmin` vs. bloqueio `HTTP 402` para `admin` cliente (PR [#38](https://github.com/mrdanreal/escala-posto/pull/38)), endpoint público `GET/HEAD /health` + `check_db_connection()` + trava `DATABASE_URL` em `popular_teste.py` (PR [#39](https://github.com/mrdanreal/escala-posto/pull/39)), posto fechado (`CLOSED_DAY_WORK`), reparo, onboarding de posto zerado, condução UX *"Próximo passo"* / feriados nacionais / linguagem simples / mobile `/equipe` (PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)), limite configurável de organizações no signup / soft-launch (PR [#34](https://github.com/mrdanreal/escala-posto/pull/34)), CTAs da SPA, Landing/roteamento `/app`, cobrança Asaas/Beta e `payment_pending`) | 100% | `tests/test_solver.py` + suíte `tests/` |
+| **Cobertura de regras CLT por teste** | % das regras do laudo com teste de violação dedicado (10 regras `5x2` + 3 regras `12x36` entregues no PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), [ADR-0009](../adr/0009-escala-12x36-hibrida-e-hash-dual.md); suíte atual de **138 testes** em **14 arquivos** cobrindo solver/soft constraints, fronteira CLT 5x2/12x36 + semana ISO parcial + `carryover_snapshot` + fluxo condicional de virada externa Caminho B (PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)), isenção de limite de postos e UI para `superadmin` vs. bloqueio `HTTP 402` para `admin` cliente (PR [#38](https://github.com/mrdanreal/escala-posto/pull/38)), endpoint público `GET/HEAD /health` + `check_db_connection()` + trava `DATABASE_URL` em `popular_teste.py` (PR [#39](https://github.com/mrdanreal/escala-posto/pull/39)), fila de espera real `waitlist_leads` + e-mails *best-effort* + gestão Superadmin + UI `/app#signup` e Landing (PR [#41](https://github.com/mrdanreal/escala-posto/pull/41)), posto fechado (`CLOSED_DAY_WORK`), reparo, onboarding de posto zerado, condução UX *"Próximo passo"* / feriados nacionais / linguagem simples / mobile `/equipe` (PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)), limite configurável de organizações no signup / soft-launch (PR [#34](https://github.com/mrdanreal/escala-posto/pull/34)), CTAs da SPA, Landing/roteamento `/app`, cobrança Asaas/Beta e `payment_pending`) | 100% | `tests/test_solver.py` + suíte `tests/` |
 
 ## 3. Operação
 
@@ -74,6 +75,12 @@ FROM organizations o
 WHERE NOT EXISTS (
   SELECT 1 FROM users u WHERE u.organization_id = o.id AND u.role = 'superadmin'
 );
+
+-- Fila de espera por status (agregado, sem exportar dados pessoais)
+SELECT status, COUNT(*) AS leads
+FROM waitlist_leads
+GROUP BY status
+ORDER BY status;
 ```
 
 > As consultas funcionam em SQLite e PostgreSQL (datas são texto ISO-8601). Exporte apenas números agregados; não copie dados pessoais para planilhas.

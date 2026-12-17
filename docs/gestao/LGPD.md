@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | **Controlador** dos dados dos frentistas | O **empregador** (organização cliente) | Decide cadastrar a equipe e para quê (escala, folha, ponto). |
 | **Operador** dos dados dos frentistas | Escala Legal (plataforma) | Trata os dados por conta e conforme instruções do cliente. |
-| **Controlador** dos dados de conta | Escala Legal | Usuários do painel (`admin`, `gerente`, `usuario`), aceites legais, logs de acesso. |
+| **Controlador** dos dados de conta e fila de espera | Escala Legal | Usuários do painel (`admin`, `gerente`, `usuario`), aceites legais, logs de acesso e leads cadastrados voluntariamente na fila de espera (`waitlist_leads`). |
 
 ## 2. Inventário de Dados Pessoais
 
@@ -23,6 +23,7 @@
 | Usuário, e-mail, hash de senha | Usuário do painel | `users` | Autenticação e recuperação de senha | Execução de contrato |
 | IP e User-Agent | Usuário do painel | `legal_acceptances`, `password_reset_tokens.request_ip` | Prova do aceite dos Termos e segurança | Legítimo interesse / exercício regular de direitos |
 | Nome da organização, plano, cobrança e CPF/CNPJ de faturamento | Cliente (PJ, com dados de contato PF) | `organizations` (`billing_customer_id`, `billing_subscription_id`, `complimentary_*`, `beta_coupon_code`); enviado ao **Asaas** na assinatura | Gestão comercial do SaaS, Cortesia Beta e cobrança recorrente | Execução de contrato |
+| **Nome, nome do posto/rede, e-mail, WhatsApp (opcional) e notas internas** | Interessado / potencial cliente (lead) | `waitlist_leads` (`POST /api/public/waitlist`, PR [#41](https://github.com/mrdanreal/escala-posto/pull/41)) | Registrar interesse quando o lote público (`signup_org_limit`) estiver preenchido e contatar/enviar convite beta quando abrir vaga | Procedimentos preliminares relacionados a contrato a pedido do titular / consentimento (a validar) |
 
 ## 3. Controles Já Implementados
 
@@ -32,6 +33,7 @@
 - Segredos de integração exibidos mascarados; valores em claro só no momento da geração; webhook de cobrança Asaas (`POST /api/billing/asaas/webhook`) protegido por validação `hmac.compare_digest` do header `asaas-access-token` contra `ASAAS_WEBHOOK_TOKEN` (`401`/`403` se ausente ou inválido, PR [#25](https://github.com/mrdanreal/escala-posto/pull/25)).
 - Resposta genérica no "esqueci minha senha" (evita enumeração de contas).
 - Aceite versionado e auditável dos Termos/Marco Legal com data, IP e navegador (`2026.2` vigente desde o PR [#17](https://github.com/mrdanreal/escala-posto/pull/17), com re-aceite obrigatório `HTTP 428`).
+- Fila de espera (`waitlist_leads`, PR [#41](https://github.com/mrdanreal/escala-posto/pull/41)) protegida por rate limit por IP (`MAX_WAITLIST_PER_IP`), idempotência case-insensitive por `email` enquanto `pending` (evitando duplicação de registros), acesso administrativo restrito exclusivamente ao perfil `superadmin`, confirmação transparente enviada ao e-mail do interessado via `suporte@escalaposto.com.br` e exclusão direta por registro (`DELETE /api/superadmin/waitlist/{lead_id}`).
 - Backups do PostgreSQL fora do Railway criptografados na origem (AES-256-CBC + HMAC-SHA256) antes do envio ao bucket privado Cloudflare R2, sem uso de artifacts públicos no GitHub Actions — ativos e validados ponta a ponta em produção desde 15/12/2026 com PostgreSQL no Railway (`airy-hope`) e bucket `escalaposto` em jurisdição EU (`<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`) (PR [#15](https://github.com/mrdanreal/escala-posto/pull/15), PR [#20](https://github.com/mrdanreal/escala-posto/pull/20)).
 
 ## 4. Lacunas e Ações
@@ -39,7 +41,7 @@
 | # | Lacuna | Ação proposta | Prioridade |
 | --- | --- | --- | --- |
 | L-1 | **Observações livres de atestado** podem conter CID ou diagnóstico (dado sensível). | Texto de orientação no campo ("não informe CID/diagnóstico") e revisão jurídica da necessidade do campo. | Alta |
-| L-2 | **Sem política de retenção**: dados de frentistas desligados, tokens de reset usados, `last_seen_at` e IPs ficam para sempre. | Definir prazos com o Jurídico (ex.: escalas e laudos pelo prazo prescricional trabalhista; tokens expirados expurgados periodicamente). | Alta |
+| L-2 | **Sem política de retenção**: dados de frentistas desligados, tokens de reset usados, `last_seen_at`, IPs e leads arquivados/antigos em `waitlist_leads` ficam para sempre. | Definir prazos com o Jurídico (ex.: escalas e laudos pelo prazo prescricional trabalhista; tokens expirados e leads antigos/arquivados de `waitlist_leads` expurgados periodicamente). | Alta |
 | L-3 | **Conflito entre imutabilidade e exclusão**: escalas publicadas guardam nome e CPF dentro do snapshot assinado (SHA-256). | Documentar que a retenção se apoia em obrigação legal/defesa em processo; para pedidos de eliminação após o prazo, anonimizar mantendo o hash histórico registrado à parte (requer ADR). | Média |
 | L-4 | **Sem fluxo para pedidos de titulares** (acesso, correção, eliminação, portabilidade). | Canal publicado + procedimento no §5; como operador, encaminhar pedidos de frentistas ao empregador (controlador). | Alta |
 | L-5 | **Sem plano de resposta a incidente de dados**. | Seguir §6; incidentes de dados são sempre **P1** em [Suporte e SLA](SUPORTE-E-SLA.md). | Alta |
@@ -52,7 +54,7 @@
 1. Receber pelo canal publicado e registrar a data (prazo de referência: resposta simplificada imediata; completa em até 15 dias, conforme Art. 19 da LGPD).
 2. Confirmar a identidade do solicitante.
 3. Se o titular for **frentista**, encaminhar ao **empregador** (controlador) e apoiá-lo tecnicamente.
-4. Se for **usuário do painel**, executar diretamente: exportar dados, corrigir ou excluir/anonimizar conforme a base legal.
+4. Se for **usuário do painel** ou **lead da fila de espera (`waitlist_leads`)**, executar diretamente: exportar dados, corrigir ou excluir/anonimizar conforme a base legal (para leads da fila de espera, há exclusão direta via `DELETE /api/superadmin/waitlist/{lead_id}`).
 5. Registrar a resposta e o que foi feito.
 
 ## 6. Resposta a Incidente de Dados
