@@ -1,12 +1,67 @@
+import argparse
 import json
+import os
 import random
+import sys
 from datetime import date, datetime, timezone
+from typing import Mapping, Optional, Sequence
 
-from database import get_conn, hash_password, init_db
-from solver import EmployeeConfig, ShiftConfig, generate_schedule
+OVERRIDE_ENV_VAR = "ALLOW_DESTRUCTIVE_SEED"
+OVERRIDE_ENV_VALUE = "I_UNDERSTAND"
 
 
-def main():
+def check_database_url_safety(
+    *,
+    allow_database_url: bool = False,
+    env: Optional[Mapping[str, str]] = None,
+) -> None:
+    """Bloqueia execução quando DATABASE_URL está definida, salvo override explícito de dev/homologação."""
+    src = os.environ if env is None else env
+    database_url = (src.get("DATABASE_URL") or "").strip()
+    if not database_url:
+        return
+    override_val = (src.get(OVERRIDE_ENV_VAR) or "").strip()
+    if allow_database_url and override_val == OVERRIDE_ENV_VALUE:
+        return
+    raise RuntimeError(
+        "Execução bloqueada por segurança: a variável de ambiente DATABASE_URL está definida.\n"
+        "O script popular_teste.py é destrutivo (apaga escalas, funcionários, turnos, usuários "
+        "e postos) e foi feito apenas para bancos locais de teste em SQLite.\n"
+        "Nunca execute este script contra o banco de produção.\n"
+        "Para uso consciente exclusivamente em ambiente de desenvolvimento ou homologação, "
+        f"informe simultaneamente {OVERRIDE_ENV_VAR}={OVERRIDE_ENV_VALUE} e a flag --allow-database-url."
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Popula banco local de testes com 4 postos fictícios e escalas de demonstração. "
+            "Bloqueado por padrão quando DATABASE_URL está definida."
+        )
+    )
+    parser.add_argument(
+        "--allow-database-url",
+        action="store_true",
+        help=(
+            "Permite execução mesmo com DATABASE_URL definida (apenas dev/homologação; "
+            f"exige também {OVERRIDE_ENV_VAR}={OVERRIDE_ENV_VALUE})."
+        ),
+    )
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        check_database_url_safety(allow_database_url=args.allow_database_url)
+    except RuntimeError as exc:
+        print(f"[ERRO] {exc}", file=sys.stderr)
+        return 1
+
+    from database import get_conn, hash_password, init_db
+    from solver import EmployeeConfig, ShiftConfig, generate_schedule
+
     init_db()
     now = datetime.now(timezone.utc).isoformat()
 
@@ -167,7 +222,8 @@ def main():
         print(f"  Feriados: {hol_txt}")
         print(f"  Dias com apenas 2 no turno (alerta almoco): {alertas} dias\n")
     print("Usuario extra leitura (Posto 1): usuario1 (senha: senha123)")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
