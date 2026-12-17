@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, model_validator
 from database import (
     DB_INTEGRITY_ERRORS,
     DEFAULT_APP_SETTINGS,
+    WAITLIST_VALID_STATUSES,
     check_db_connection,
     get_app_secret,
     get_conn,
@@ -53,6 +54,8 @@ from mailer import (
     get_email_provider_info,
     send_password_reset_email,
     send_schedule_published_email,
+    send_waitlist_admin_notification_email,
+    send_waitlist_confirmation_email,
     send_welcome_email,
 )
 from solver import (
@@ -106,6 +109,7 @@ MAX_IP_ATTEMPTS = 15
 LOGIN_WINDOW_SEC = 300
 PUBLIC_ACTION_WINDOW_SEC = 600
 MAX_SIGNUPS_PER_IP = 10
+MAX_WAITLIST_PER_IP = 10
 MAX_PASSWORD_RESETS_PER_IP = 10
 PASSWORD_RESET_TTL_MINUTES = 60
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -1131,6 +1135,19 @@ class SuperadminSettingsPayload(BaseModel):
     signup_org_limit: Optional[int] = Field(None, ge=0, le=1_000_000)
 
 
+class WaitlistLeadPayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    station_name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=160)
+    whatsapp: str = Field("", max_length=40)
+    source: str = Field("signup_limit", max_length=60)
+
+
+class WaitlistLeadUpdatePayload(BaseModel):
+    status: Optional[str] = Field(None, pattern="^(pending|contacted|invited|archived)$")
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
 class PromoCampaignCreatePayload(BaseModel):
     code: str = Field(..., min_length=2, max_length=40)
     description: str = Field("", max_length=250)
@@ -1350,6 +1367,72 @@ def _normalize_email(raw: str, required: bool = False) -> str:
     return em
 
 
+def _normalize_whatsapp(raw: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (raw or "").strip())
+    if not cleaned:
+        return ""
+    digits = re.sub(r"\D+", "", cleaned)
+    if len(digits) < 8 or len(digits) > 15:
+        raise HTTPException(
+            status_code=400,
+            detail="Informe um número de WhatsApp válido (com DDD) ou deixe o campo em branco.",
+        )
+    return cleaned[:40]
+
+
+def _format_waitlist_lead(row) -> dict:
+    d = dict(row)
+    return {
+        "id": int(d["id"]),
+        "name": d.get("name") or "",
+        "station_name": d.get("station_name") or "",
+        "email": d.get("email") or "",
+        "whatsapp": d.get("whatsapp") or "",
+        "notes": d.get("notes") or "",
+        "status": d.get("status") or "pending",
+        "source": d.get("source") or "signup_limit",
+        "created_at": d.get("created_at") or "",
+        "updated_at": d.get("updated_at") or "",
+    }
+
+
+def _dispatch_waitlist_emails(
+    *,
+    support_email: str,
+    name: str,
+    station_name: str,
+    lead_email: str,
+    whatsapp: str,
+    source: str,
+    is_update: bool,
+) -> dict:
+    admin_res: dict = {"sent": False, "provider": "none", "error": None}
+    lead_res: dict = {"sent": False, "provider": "none", "error": None}
+    if support_email:
+        try:
+            admin_res = send_waitlist_admin_notification_email(
+                to_email=support_email,
+                name=name,
+                station_name=station_name,
+                lead_email=lead_email,
+                whatsapp=whatsapp,
+                source=source,
+                is_update=is_update,
+            )
+        except Exception as exc:
+            admin_res = {"sent": False, "provider": "error", "error": str(exc)}
+    try:
+        lead_res = send_waitlist_confirmation_email(
+            to_email=lead_email,
+            name=name,
+            station_name=station_name,
+            support_email=support_email or "suporte@escalalegal.com.br",
+        )
+    except Exception as exc:
+        lead_res = {"sent": False, "provider": "error", "error": str(exc)}
+    return {"admin": admin_res, "lead": lead_res}
+
+
 def _is_campaign_expired(valid_until: Optional[str]) -> bool:
     if not valid_until:
         return False
@@ -1513,6 +1596,82 @@ def get_public_signup_config():
         "active_terms_version": settings["active_terms_version"],
         "support_email": settings["support_email"],
         "legal_terms": get_legal_terms_document(settings["active_terms_version"]),
+    }
+
+
+@app.post("/api/public/waitlist")
+def public_join_waitlist(payload: WaitlistLeadPayload, request: Request):
+    ip = _get_client_ip(request)
+    _check_public_rate_limit(
+        "waitlist",
+        ip,
+        MAX_WAITLIST_PER_IP,
+        "Muitas solicitações para a fila de espera a partir deste IP. Aguarde alguns minutos.",
+    )
+    name = re.sub(r"\s+", " ", payload.name.strip())
+    station_name = re.sub(r"\s+", " ", payload.station_name.strip())
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Informe seu nome completo (mínimo 2 caracteres).")
+    if len(station_name) < 2:
+        raise HTTPException(status_code=400, detail="Informe o nome do posto ou rede (mínimo 2 caracteres).")
+    email = _normalize_email(payload.email, required=True)
+    whatsapp = _normalize_whatsapp(payload.whatsapp)
+    source = re.sub(r"\s+", "_", (payload.source or "signup_limit").strip())[:60] or "signup_limit"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+        support_email = settings["support_email"]
+        existing = conn.execute(
+            "SELECT * FROM waitlist_leads WHERE LOWER(email) = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
+            (email,),
+        ).fetchone()
+        if existing:
+            merged_whatsapp = whatsapp if whatsapp else (existing["whatsapp"] or "")
+            merged_source = source or (existing["source"] or "signup_limit")
+            conn.execute(
+                """
+                UPDATE waitlist_leads
+                SET name = ?, station_name = ?, email = ?, whatsapp = ?, source = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (name, station_name, email, merged_whatsapp, merged_source, now_iso, existing["id"]),
+            )
+            row = conn.execute("SELECT * FROM waitlist_leads WHERE id = ?", (existing["id"],)).fetchone()
+            is_update = True
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO waitlist_leads (name, station_name, email, whatsapp, notes, status, source, created_at, updated_at)
+                VALUES (?, ?, ?, ?, '', 'pending', ?, ?, ?)
+                """,
+                (name, station_name, email, whatsapp, source, now_iso, now_iso),
+            )
+            row = conn.execute("SELECT * FROM waitlist_leads WHERE id = ?", (cur.lastrowid,)).fetchone()
+            is_update = False
+
+    lead = _format_waitlist_lead(row)
+    email_dispatch = _dispatch_waitlist_emails(
+        support_email=support_email,
+        name=lead["name"],
+        station_name=lead["station_name"],
+        lead_email=lead["email"],
+        whatsapp=lead["whatsapp"],
+        source=lead["source"],
+        is_update=is_update,
+    )
+    message = (
+        "Você já está na nossa fila de espera! Atualizamos seus dados e entraremos em contato assim que uma nova vaga abrir."
+        if is_update
+        else "Você está na nossa fila de espera! Recebemos seus dados e entraremos em contato assim que uma nova vaga abrir."
+    )
+    return {
+        "ok": True,
+        "updated": is_update,
+        "lead": lead,
+        "message": message,
+        "support_email": support_email,
+        "email_dispatch": email_dispatch,
     }
 
 
@@ -4720,6 +4879,74 @@ def superadmin_delete_campaign(campaign_id: int, user: dict = Depends(require_su
         cur = conn.execute("DELETE FROM promo_campaigns WHERE id = ?", (campaign_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Campanha promocional não encontrada.")
+    return {"ok": True}
+
+
+@app.get("/api/superadmin/waitlist")
+def superadmin_list_waitlist(
+    status: Optional[str] = None,
+    user: dict = Depends(require_superadmin),
+):
+    status_filter = (status or "").strip().lower()
+    if status_filter and status_filter not in WAITLIST_VALID_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Status inválido. Use um dos valores: {', '.join(WAITLIST_VALID_STATUSES)}.",
+        )
+    with get_conn() as conn:
+        if status_filter:
+            rows = conn.execute(
+                "SELECT * FROM waitlist_leads WHERE status = ? ORDER BY created_at DESC, id DESC",
+                (status_filter,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM waitlist_leads ORDER BY created_at DESC, id DESC"
+            ).fetchall()
+        count_rows = conn.execute(
+            "SELECT status, COUNT(*) AS c FROM waitlist_leads GROUP BY status"
+        ).fetchall()
+    counts_by_status = {st: 0 for st in WAITLIST_VALID_STATUSES}
+    for r in count_rows:
+        st = r["status"]
+        if st in counts_by_status:
+            counts_by_status[st] = int(r["c"] or 0)
+    total_count = sum(counts_by_status.values())
+    return {
+        "leads": [_format_waitlist_lead(r) for r in rows],
+        "pending_count": counts_by_status["pending"],
+        "total_count": total_count,
+        "counts_by_status": counts_by_status,
+    }
+
+
+@app.put("/api/superadmin/waitlist/{lead_id}")
+def superadmin_update_waitlist_lead(
+    lead_id: int,
+    payload: WaitlistLeadUpdatePayload,
+    user: dict = Depends(require_superadmin),
+):
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM waitlist_leads WHERE id = ?", (lead_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Lead da fila de espera não encontrado.")
+        new_status = payload.status if payload.status is not None else row["status"]
+        new_notes = payload.notes.strip() if payload.notes is not None else (row["notes"] or "")
+        conn.execute(
+            "UPDATE waitlist_leads SET status = ?, notes = ?, updated_at = ? WHERE id = ?",
+            (new_status, new_notes, now_iso, lead_id),
+        )
+        updated = conn.execute("SELECT * FROM waitlist_leads WHERE id = ?", (lead_id,)).fetchone()
+    return _format_waitlist_lead(updated)
+
+
+@app.delete("/api/superadmin/waitlist/{lead_id}")
+def superadmin_delete_waitlist_lead(lead_id: int, user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM waitlist_leads WHERE id = ?", (lead_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Lead da fila de espera não encontrado.")
     return {"ok": True}
 
 

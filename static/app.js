@@ -821,6 +821,8 @@ function navigateTo(view) {
 
 let publicSignupConfig = null;
 let signupValidatedKind = "";
+let signupBetaFormMode = false;
+let waitlistSubmittedData = null;
 
 function _updateSignupSubmitButtonLabel() {
   const btn = document.getElementById("btnSignupSubmit");
@@ -834,6 +836,50 @@ function _updateSignupSubmitButtonLabel() {
   }
 }
 
+function _syncSignupWaitlistVisibility() {
+  const limitReached = !!(publicSignupConfig && publicSignupConfig.signup_limit_reached);
+  const showWaitlist = limitReached && !signupBetaFormMode;
+
+  document.getElementById("signupWaitlistSection")?.classList.toggle("hidden", !showWaitlist);
+  document.getElementById("signupAccountForm")?.classList.toggle("hidden", showWaitlist);
+  document.getElementById("signupBackToWaitlistBar")?.classList.toggle("hidden", !(limitReached && signupBetaFormMode));
+
+  const wlForm = document.getElementById("waitlistForm");
+  const wlSuccess = document.getElementById("waitlistSuccessCard");
+  if (wlForm) wlForm.classList.toggle("hidden", !!waitlistSubmittedData);
+  if (wlSuccess) wlSuccess.classList.toggle("hidden", !waitlistSubmittedData);
+
+  const titleEl = document.getElementById("signupPanelTitle");
+  if (titleEl) {
+    titleEl.textContent = showWaitlist ? "Fila de espera" : "Criar conta grátis";
+  }
+
+  const sub = document.getElementById("signupTrialSubtitle");
+  if (sub && publicSignupConfig) {
+    if (showWaitlist) {
+      sub.textContent = "O lote atual foi preenchido — entre na fila de espera para receber prioridade assim que abrir vaga.";
+    } else if (limitReached) {
+      sub.textContent = "As vagas públicas deste lote foram preenchidas — cadastros com convite beta continuam liberados.";
+    } else {
+      sub.textContent = `Teste gratuito de ${publicSignupConfig.default_trial_days} dias (até ${publicSignupConfig.default_max_stations_trial} posto(s)) — sem cartão.`;
+    }
+  }
+}
+
+function alternarModoCadastroBeta(showBetaForm) {
+  signupBetaFormMode = !!showBetaForm;
+  ["signupError", "waitlistError"].forEach((id) => {
+    document.getElementById(id)?.classList.add("hidden");
+  });
+  _syncSignupWaitlistVisibility();
+  if (signupBetaFormMode) {
+    const promoEl = document.getElementById("signupPromoCode");
+    if (promoEl && !promoEl.value && typeof promoEl.focus === "function") {
+      promoEl.focus();
+    }
+  }
+}
+
 function switchAuthMode(mode) {
   const panels = {
     login: "authLoginPanel",
@@ -844,11 +890,15 @@ function switchAuthMode(mode) {
   Object.entries(panels).forEach(([k, id]) => {
     document.getElementById(id)?.classList.toggle("hidden", k !== mode);
   });
-  ["loginError", "signupError", "forgotFeedback", "resetFeedback"].forEach((id) => {
+  ["loginError", "signupError", "waitlistError", "forgotFeedback", "resetFeedback"].forEach((id) => {
     document.getElementById(id)?.classList.add("hidden");
   });
-  if (mode === "signup" && !publicSignupConfig) {
-    carregarConfigSignupPublico();
+  if (mode === "signup") {
+    if (!publicSignupConfig) {
+      carregarConfigSignupPublico();
+    } else {
+      _syncSignupWaitlistVisibility();
+    }
   }
 }
 
@@ -861,6 +911,11 @@ async function carregarConfigSignupPublico() {
     const limitReached = !!publicSignupConfig.signup_limit_reached;
     const supportEmail = (publicSignupConfig.support_email || "suporte@escalalegal.com.br").trim();
 
+    if (!limitReached) {
+      signupBetaFormMode = false;
+      waitlistSubmittedData = null;
+    }
+
     document.getElementById("signupCtaBox")?.classList.toggle("hidden", !enabled);
     const badge = document.getElementById("signupCtaTrialBadge");
     const ctaText = document.getElementById("signupCtaText");
@@ -872,18 +927,11 @@ async function carregarConfigSignupPublico() {
     }
     if (ctaText) {
       ctaText.textContent = limitReached
-        ? "As vagas públicas deste lote foram preenchidas. Você ainda pode entrar com um código de convite beta ou falar com o suporte para entrar na lista de espera."
+        ? "As vagas públicas deste lote foram preenchidas. Entre na nossa fila de espera em segundos ou use seu código de convite beta."
         : "Crie sua organização e monte a primeira escala CLT 5x2 auditada em menos de 3 minutos — sem cartão.";
     }
     if (ctaBtn) {
-      ctaBtn.textContent = limitReached ? "Usar Convite Beta / Lista de Espera →" : "Criar Conta Grátis →";
-    }
-
-    const sub = document.getElementById("signupTrialSubtitle");
-    if (sub) {
-      sub.textContent = limitReached
-        ? "As vagas públicas deste lote foram preenchidas — cadastros com convite beta continuam liberados."
-        : `Teste gratuito de ${publicSignupConfig.default_trial_days} dias (até ${publicSignupConfig.default_max_stations_trial} posto(s)) — sem cartão.`;
+      ctaBtn.textContent = limitReached ? "Entrar na Fila de Espera / Convite Beta →" : "Criar Conta Grátis →";
     }
 
     const limitBanner = document.getElementById("signupLimitBanner");
@@ -891,8 +939,8 @@ async function carregarConfigSignupPublico() {
       if (limitReached) {
         limitBanner.innerHTML = `
           <div class="font-bold text-amber-950">Vagas do lote atual preenchidas</div>
-          <p class="leading-relaxed">O cadastro público atingiu o limite de organizações deste lote. Para entrar na lista de espera ou solicitar um convite, fale com <a href="mailto:${esc(supportEmail)}" class="font-semibold underline text-amber-950">${esc(supportEmail)}</a>.</p>
-          <p class="text-[11px] text-amber-900">Já recebeu um <strong>código de convite beta</strong>? Informe o código no campo abaixo para criar sua conta normalmente.</p>
+          <p class="leading-relaxed">O cadastro público atingiu o limite de organizações deste lote. Preencha a fila de espera abaixo ou fale com <a href="mailto:${esc(supportEmail)}" class="font-semibold underline text-amber-950">${esc(supportEmail)}</a>.</p>
+          <p class="text-[11px] text-amber-900">Já recebeu um <strong>código de convite beta</strong>? Clique em <em>"Já tenho um código de convite beta"</em> para criar sua conta normalmente.</p>
         `;
         limitBanner.classList.remove("hidden");
       } else {
@@ -915,6 +963,7 @@ async function carregarConfigSignupPublico() {
       promoWrapper.classList.toggle("border-indigo-200", limitReached);
     }
 
+    _syncSignupWaitlistVisibility();
     _updateSignupSubmitButtonLabel();
 
     const terms = publicSignupConfig.legal_terms;
@@ -932,6 +981,86 @@ async function carregarConfigSignupPublico() {
     }
   } catch {
     // silencioso
+  }
+}
+
+async function enviarFilaEspera() {
+  const errEl = document.getElementById("waitlistError");
+  const btn = document.getElementById("btnWaitlistSubmit");
+  const successCard = document.getElementById("waitlistSuccessCard");
+  if (errEl) errEl.classList.add("hidden");
+
+  const name = (document.getElementById("waitlistName")?.value || "").trim();
+  const stationName = (document.getElementById("waitlistStationName")?.value || "").trim();
+  const email = (document.getElementById("waitlistEmail")?.value || "").trim();
+  const whatsapp = (document.getElementById("waitlistWhatsapp")?.value || "").trim();
+
+  if (name.length < 2 || stationName.length < 2 || !email) {
+    if (errEl) {
+      errEl.textContent = "Preencha seu nome, o nome do posto e um e-mail válido.";
+      errEl.classList.remove("hidden");
+    }
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Enviando...";
+  }
+  try {
+    const res = await fetch("/api/public/waitlist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        station_name: stationName,
+        email,
+        whatsapp,
+        source: "signup_limit",
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (errEl) {
+        errEl.textContent = extractApiError(body, `Não foi possível registrar seu interesse (HTTP ${res.status}).`);
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+    waitlistSubmittedData = body;
+    const supportEmail = (body.support_email || publicSignupConfig?.support_email || "suporte@escalalegal.com.br").trim();
+    const lead = body.lead || { name, station_name: stationName, email, whatsapp };
+    if (successCard) {
+      successCard.innerHTML = `
+        <div class="flex items-center gap-2 font-bold text-emerald-950 text-sm">
+          <span>&#10003;</span>
+          <span>Você está na fila de espera!</span>
+        </div>
+        <p class="leading-relaxed text-emerald-900">${esc(body.message || "Recebemos seus dados e entraremos em contato assim que uma nova vaga abrir.")}</p>
+        <div class="rounded-lg bg-white/80 border border-emerald-200 p-2.5 text-[11px] text-slate-700 space-y-0.5">
+          <div><strong>Nome:</strong> ${esc(lead.name || name)}</div>
+          <div><strong>Posto:</strong> ${esc(lead.station_name || stationName)}</div>
+          <div><strong>E-mail:</strong> ${esc(lead.email || email)}</div>
+          ${lead.whatsapp ? `<div><strong>WhatsApp:</strong> ${esc(lead.whatsapp)}</div>` : ""}
+        </div>
+        <p class="text-[11px] text-emerald-900">Precisa falar com nossa equipe antes? Escreva para <a href="mailto:${esc(supportEmail)}" class="font-semibold underline text-emerald-950">${esc(supportEmail)}</a>.</p>
+        <button type="button" onclick="switchAuthMode('login')"
+          class="w-full bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-950 font-semibold py-2 rounded-lg text-xs transition cursor-pointer">
+          Voltar para o Login
+        </button>
+      `;
+    }
+    _syncSignupWaitlistVisibility();
+  } catch {
+    if (errEl) {
+      errEl.textContent = "Erro de conexão ao enviar seus dados. Tente novamente.";
+      errEl.classList.remove("hidden");
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Entrar na fila de espera";
+    }
   }
 }
 
@@ -1331,6 +1460,7 @@ async function init() {
       const tkEl = document.getElementById("resetToken");
       if (tkEl && route.token) tkEl.value = route.token;
     } else if (route.mode === "signup" && publicSignupConfig?.public_signup_enabled !== false) {
+      signupBetaFormMode = !!inviteCode;
       switchAuthMode("signup");
       const promoEl = document.getElementById("signupPromoCode");
       if (promoEl && inviteCode) {
@@ -8963,6 +9093,7 @@ async function cancelarAssinaturaAsaas() {
 /* ===================== PAINEL SUPERADMIN (SAAS GLOBAL) ===================== */
 
 let superadminOrgs = [];
+let superadminWaitlist = { leads: [], pending_count: 0, total_count: 0, counts_by_status: {} };
 let superadminBetaCoupons = [];
 let superadminCampaigns = [];
 let superadminSettings = null;
@@ -8971,7 +9102,7 @@ let currentSuperadminTab = "orgs";
 
 function switchSuperadminTab(tab) {
   currentSuperadminTab = tab;
-  ["orgs", "beta", "campaigns", "settings"].forEach((t) => {
+  ["orgs", "waitlist", "beta", "campaigns", "settings"].forEach((t) => {
     const btn = document.getElementById(`saTab-${t}`);
     const panel = document.getElementById(`saPanel-${t}`);
     if (panel) panel.classList.toggle("hidden", t !== tab);
@@ -8986,25 +9117,203 @@ function switchSuperadminTab(tab) {
 
 async function carregarSuperadminDados() {
   if (!isSuperadminUser()) return;
-  const [orgRes, betaRes, campRes, setRes, legRes] = await Promise.all([
+  const [orgRes, wlRes, betaRes, campRes, setRes, legRes] = await Promise.all([
     fetch("/api/superadmin/organizations", noCache),
+    fetch("/api/superadmin/waitlist", noCache),
     fetch("/api/superadmin/beta-coupons", noCache),
     fetch("/api/superadmin/campaigns", noCache),
     fetch("/api/superadmin/settings", noCache),
     fetch("/api/superadmin/legal-acceptances", noCache),
   ]);
   if (orgRes.ok) superadminOrgs = await orgRes.json();
+  if (wlRes.ok) superadminWaitlist = await wlRes.json();
   if (betaRes.ok) superadminBetaCoupons = await betaRes.json();
   if (campRes.ok) superadminCampaigns = await campRes.json();
   if (setRes.ok) superadminSettings = await setRes.json();
   if (legRes.ok) superadminLegalLogs = await legRes.json();
 
   renderSuperadminOrgs();
+  renderSuperadminWaitlist();
   renderSuperadminBetaCoupons();
   renderSuperadminCampaigns();
   renderSuperadminSettings();
   renderSuperadminLegalAcceptances();
   switchSuperadminTab(currentSuperadminTab);
+}
+
+function _buildWhatsappWaMeUrl(rawPhone, name, stationName) {
+  const digits = String(rawPhone || "").replace(/\D+/g, "");
+  if (digits.length < 8) return "";
+  const normalized = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+  const greeting = `Olá${name ? ` ${name}` : ""}! Tudo bem? Vi seu interesse na fila de espera do Escala Legal${stationName ? ` para o posto ${stationName}` : ""}.`;
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(greeting)}`;
+}
+
+function renderSuperadminWaitlist() {
+  const data = superadminWaitlist || { leads: [], pending_count: 0, total_count: 0, counts_by_status: {} };
+  const leads = Array.isArray(data.leads) ? data.leads : [];
+  const counts = data.counts_by_status || {};
+  const pendingCount = Number(data.pending_count ?? counts.pending ?? leads.filter((l) => l.status === "pending").length);
+  const totalCount = Number(data.total_count ?? leads.length);
+
+  const badgeEl = document.getElementById("saWaitlistPendingBadge");
+  if (badgeEl) {
+    badgeEl.textContent = String(pendingCount);
+    badgeEl.classList.toggle("hidden", pendingCount <= 0);
+  }
+
+  const kpiEl = document.getElementById("saWaitlistKpiGrid");
+  if (kpiEl) {
+    const contactedCount = Number(counts.contacted ?? leads.filter((l) => l.status === "contacted").length);
+    const invitedCount = Number(counts.invited ?? leads.filter((l) => l.status === "invited").length);
+    kpiEl.innerHTML = `
+      <div class="bg-white rounded-xl border border-slate-200 p-4"><div class="text-[11px] font-semibold uppercase text-slate-500">Total na Fila</div><div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${totalCount}</div></div>
+      <div class="bg-white rounded-xl border border-amber-200 p-4"><div class="text-[11px] font-semibold uppercase text-amber-700">Pendentes</div><div class="font-display text-2xl font-extrabold text-amber-800 mt-1">${pendingCount}</div></div>
+      <div class="bg-white rounded-xl border border-sky-200 p-4"><div class="text-[11px] font-semibold uppercase text-sky-700">Contatados</div><div class="font-display text-2xl font-extrabold text-sky-800 mt-1">${contactedCount}</div></div>
+      <div class="bg-white rounded-xl border border-emerald-200 p-4"><div class="text-[11px] font-semibold uppercase text-emerald-700">Convidados</div><div class="font-display text-2xl font-extrabold text-emerald-800 mt-1">${invitedCount}</div></div>
+    `;
+  }
+
+  const listEl = document.getElementById("saWaitlistList");
+  if (!listEl) return;
+
+  const statusFilter = (document.getElementById("saWaitlistStatusFilter")?.value || "").trim().toLowerCase();
+  const q = (document.getElementById("saWaitlistSearch")?.value || "").trim().toLowerCase();
+
+  const filtered = leads.filter((l) => {
+    if (statusFilter && l.status !== statusFilter) return false;
+    if (!q) return true;
+    const hay = `${l.name} ${l.station_name} ${l.email} ${l.whatsapp} ${l.notes || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhum lead encontrado na fila de espera.</div>`;
+    return;
+  }
+
+  const statusStyles = {
+    pending: { label: "Pendente", cls: "bg-amber-100 text-amber-900 border-amber-200" },
+    contacted: { label: "Contatado", cls: "bg-sky-100 text-sky-900 border-sky-200" },
+    invited: { label: "Convidado", cls: "bg-emerald-100 text-emerald-900 border-emerald-200" },
+    archived: { label: "Arquivado", cls: "bg-slate-200 text-slate-700 border-slate-300" },
+  };
+
+  listEl.innerHTML = filtered
+    .map((l) => {
+      const st = statusStyles[l.status] || statusStyles.pending;
+      const waUrl = _buildWhatsappWaMeUrl(l.whatsapp, l.name, l.station_name);
+      return `
+      <div class="rounded-xl border ${l.status === "pending" ? "border-amber-200 bg-amber-50/30" : "border-slate-200 bg-slate-50/60"} p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-display text-sm font-bold text-slate-900">${esc(l.name)}</span>
+            <span class="text-slate-400">•</span>
+            <span class="font-semibold text-teal-900">${esc(l.station_name)}</span>
+            <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${st.cls}">${esc(st.label)}</span>
+          </div>
+          <div class="text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <a href="mailto:${esc(l.email)}" class="text-teal-800 hover:underline font-medium">${esc(l.email)}</a>
+            ${
+              l.whatsapp
+                ? `<span class="inline-flex items-center gap-1.5">
+                    <span>${esc(l.whatsapp)}</span>
+                    ${
+                      waUrl
+                        ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded-md bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 text-[10px] font-bold">WhatsApp &rarr;</a>`
+                        : ""
+                    }
+                  </span>`
+                : `<span class="text-slate-400">Sem WhatsApp</span>`
+            }
+            <span class="text-[11px] text-slate-500">Registrado em ${esc(formatDateTimeBR(l.created_at))}</span>
+          </div>
+          ${
+            l.notes
+              ? `<div class="text-[11px] text-slate-700 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5"><strong>Obs.:</strong> ${esc(l.notes)}</div>`
+              : ""
+          }
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <select aria-label="Status do lead ${esc(l.name)}" onchange="atualizarStatusWaitlist(${l.id}, this.value)"
+            class="border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-slate-800 font-semibold outline-none focus:border-teal-600">
+            <option value="pending" ${l.status === "pending" ? "selected" : ""}>Pendente</option>
+            <option value="contacted" ${l.status === "contacted" ? "selected" : ""}>Contatado</option>
+            <option value="invited" ${l.status === "invited" ? "selected" : ""}>Convidado</option>
+            <option value="archived" ${l.status === "archived" ? "selected" : ""}>Arquivado</option>
+          </select>
+          <button type="button" onclick="abrirNotasWaitlist(${l.id})"
+            class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold cursor-pointer">
+            Notas
+          </button>
+          <button type="button" onclick="excluirLeadWaitlist(${l.id})"
+            class="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-semibold cursor-pointer">
+            Excluir
+          </button>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function atualizarStatusWaitlist(leadId, newStatus) {
+  const res = await fetch(`/api/superadmin/waitlist/${leadId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: newStatus }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao atualizar status do lead."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast("Status do lead atualizado.", "success");
+}
+
+function abrirNotasWaitlist(leadId) {
+  const leads = superadminWaitlist?.leads || [];
+  const lead = leads.find((l) => l.id === leadId);
+  if (!lead) return;
+  openGenericModal({
+    title: `Notas — ${lead.name}`,
+    bodyHtml: `<div class="space-y-2 text-xs">
+      <div class="text-slate-600"><strong>${esc(lead.station_name)}</strong> • ${esc(lead.email)}</div>
+      <label for="saWaitlistNotesInput" class="block font-semibold text-slate-700">Observações internas</label>
+      <textarea id="saWaitlistNotesInput" rows="4" maxlength="1000" placeholder="Ex.: Conversamos pelo WhatsApp, enviar convite beta na segunda-feira."
+        class="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-teal-600">${esc(lead.notes || "")}</textarea>
+    </div>`,
+    footerHtml: `<button type="button" onclick="closeGenericModal()" class="px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer">Cancelar</button>
+     <button type="button" onclick="salvarNotasWaitlist(${lead.id})" class="px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer">Salvar Notas</button>`,
+  });
+}
+
+async function salvarNotasWaitlist(leadId) {
+  const notes = (document.getElementById("saWaitlistNotesInput")?.value || "").trim();
+  const res = await fetch(`/api/superadmin/waitlist/${leadId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ notes }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao salvar notas do lead."), "error");
+    return;
+  }
+  closeGenericModal();
+  await carregarSuperadminDados();
+  showToast("Notas salvas com sucesso.", "success");
+}
+
+async function excluirLeadWaitlist(leadId) {
+  const res = await fetch(`/api/superadmin/waitlist/${leadId}`, { method: "DELETE" });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    showToast(extractApiError(body, "Erro ao excluir lead."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast("Lead removido da fila de espera.", "success");
 }
 
 function _formatSignupQuotaText(settings) {

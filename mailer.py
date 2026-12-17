@@ -1,3 +1,4 @@
+import html as html_lib
 import json
 import logging
 import os
@@ -219,3 +220,69 @@ def send_schedule_published_email(
         f"Assinatura SHA-256: {legal_hash}\n"
     )
     return send_email(to_emails, subject, html, text)
+
+
+def send_waitlist_admin_notification_email(
+    to_email: str,
+    name: str,
+    station_name: str,
+    lead_email: str,
+    whatsapp: str = "",
+    source: str = "signup_limit",
+    is_update: bool = False,
+) -> dict[str, Any]:
+    action_lbl = "Atualização de lead" if is_update else "Novo lead"
+    subject = f"Escala Legal — {action_lbl} na fila de espera ({station_name})"
+    whatsapp_display = whatsapp.strip() if whatsapp and whatsapp.strip() else "Não informado"
+    safe_name = html_lib.escape(name)
+    safe_station = html_lib.escape(station_name)
+    safe_email = html_lib.escape(lead_email)
+    safe_whatsapp = html_lib.escape(whatsapp_display)
+    safe_source = html_lib.escape(source or "signup_limit")
+    html = (
+        f"<p><strong>{html_lib.escape(action_lbl)} na fila de espera do Escala Legal</strong></p>"
+        "<ul>"
+        f"<li><strong>Nome:</strong> {safe_name}</li>"
+        f"<li><strong>Posto / Rede:</strong> {safe_station}</li>"
+        f"<li><strong>E-mail:</strong> {safe_email}</li>"
+        f"<li><strong>WhatsApp:</strong> {safe_whatsapp}</li>"
+        f"<li><strong>Origem:</strong> {safe_source}</li>"
+        "</ul>"
+        "<p>Acesse o Painel Superadmin (&rarr; <strong>Fila de Espera</strong>) para acompanhar o lead e enviar um convite beta quando abrir vaga.</p>"
+    )
+    text = (
+        f"{action_lbl} na fila de espera do Escala Legal\n\n"
+        f"Nome: {name}\n"
+        f"Posto / Rede: {station_name}\n"
+        f"E-mail: {lead_email}\n"
+        f"WhatsApp: {whatsapp_display}\n"
+        f"Origem: {source or 'signup_limit'}\n"
+    )
+    return send_email(to_email, subject, html, text)
+
+
+def send_waitlist_confirmation_email(
+    to_email: str,
+    name: str,
+    station_name: str,
+    support_email: str = "suporte@escalalegal.com.br",
+) -> dict[str, Any]:
+    subject = "Escala Legal — Você está na nossa fila de espera!"
+    safe_name = html_lib.escape(name)
+    safe_station = html_lib.escape(station_name)
+    safe_support = html_lib.escape(support_email)
+    html = (
+        f"<p>Olá, <strong>{safe_name}</strong>!</p>"
+        f"<p>Recebemos seus dados para o posto <strong>{safe_station}</strong> e confirmamos que você já está na nossa <strong>fila de espera</strong> do Escala Legal.</p>"
+        "<p>Nosso lote atual de cadastros públicos foi preenchido, mas assim que uma nova vaga abrir entraremos em contato com você por e-mail ou WhatsApp.</p>"
+        f'<p>Se precisar falar com a gente antes disso, basta responder ou escrever para <a href="mailto:{safe_support}">{safe_support}</a>.</p>'
+        "<p>Um abraço,<br/>Equipe Escala Legal</p>"
+    )
+    text = (
+        f"Olá, {name}!\n\n"
+        f"Recebemos seus dados para o posto {station_name} e confirmamos que você está na nossa fila de espera do Escala Legal.\n"
+        "Entraremos em contato assim que uma nova vaga abrir.\n\n"
+        f"Qualquer dúvida, fale com a gente em {support_email}.\n"
+        "Equipe Escala Legal\n"
+    )
+    return send_email(to_email, subject, html, text)

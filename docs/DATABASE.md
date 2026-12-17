@@ -177,6 +177,9 @@ Armazena cópias integrais de versões publicadas arquivadas por `/reopen` ou `/
 ### 1.15 `crew_requests` — Solicitações enviadas pelos frentistas
 `id`, `station_id` (`FK CASCADE`), `employee_ext_id`, `employee_name`, `type` (`folga` \| `ferias` \| `troca_turno` \| `atestado` \| `outro`), `start_date`, `end_date`, `desired_shift`, `note`, `status` (`pending` \| `approved` \| `rejected` \| `cancelled`), `response_note`, `decided_by`, `decided_at`, `created_at`. Índice: `idx_crew_requests_station (station_id, status)`.
 
+### 1.16 `waitlist_leads` — Fila de espera pública (`signup_org_limit`)
+`id` (`INTEGER PK AUTOINCREMENT` / `SERIAL PRIMARY KEY`), `name`, `station_name`, `email`, `whatsapp`, `notes`, `status` (`CHECK(status IN ('pending', 'contacted', 'invited', 'archived'))`, padrão `'pending'`), `source` (padrão `'signup_limit'`), `created_at`, `updated_at`. Índices: `idx_waitlist_leads_email (email)` e `idx_waitlist_leads_status (status)`. Reenvios públicos com o mesmo `email` (case-insensitive) enquanto `status = 'pending'` atualizam o registro existente em vez de duplicar.
+
 ---
 
 ## 2. Estrutura de `schedules.result_json`
