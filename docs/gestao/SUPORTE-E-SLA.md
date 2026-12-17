@@ -8,7 +8,7 @@ Define como pedidos de clientes e incidentes são recebidos, classificados, aten
 
 | Canal | Quem usa | Observação |
 | --- | --- | --- |
-| E-mail de suporte (`app_settings.support_email`) | Clientes (`admin`, `gerente`) | Exibido na UI e nas mensagens de conta suspensa. Domínio próprio `https://escalaposto.com.br/` já ativo com HTTPS (Railway) e DNS (Cloudflare). **Canal provisório atual:** `criaescalafacil@gmail.com` (acesso de MrDan — atualizar `app_settings.support_email` no painel superadmin, pois o padrão do banco é `suporte@escalalegal.com.br`). **Pendência:** criar conta de e-mail dedicada `@escalaposto.com.br` e atualizar `app_settings.support_email`, `MAIL_FROM` e `APP_BASE_URL=https://escalaposto.com.br`. |
+| E-mail de suporte (`app_settings.support_email`) | Clientes (`admin`, `gerente`) | Exibido na UI e nas mensagens de conta suspensa. Domínio próprio `https://escalaposto.com.br/` já ativo com HTTPS (Railway) e DNS (Cloudflare). **Canal provisório atual:** `criaescalafacil@gmail.com` (acesso de MrDan). **E-mail dedicado `suporte@escalaposto.com.br`:** Cloudflare Email Routing ativo e domínio verificado no Resend, aguardando Passo 4 no Railway (`RESEND_API_KEY`, `MAIL_FROM`, `APP_BASE_URL=https://escalaposto.com.br` e `app_settings.support_email` no painel superadmin). |
 | WhatsApp prioritário | Clientes do plano Rede/Corporativo | Previsto nos planos comerciais; **a implantar**. |
 | Issues do GitHub (templates em `.github/ISSUE_TEMPLATE/`) | Equipe interna | Registro técnico de bugs e melhorias; **nunca** colar dados pessoais de clientes. |
 | Monitoramento / logs do Railway | Mantenedor | Fonte de detecção de incidentes (ver §5). |
@@ -44,12 +44,12 @@ Horário de suporte padrão aprovado: dias úteis, 08h–18h (horário de Brasí
 5. **Corrigir:** PR com teste de regressão cobrindo o defeito (ver [CONTRIBUTING](../../CONTRIBUTING.md)).
 6. **Encerrar:** confirmar com o cliente; para P1/P2, fazer **revisão pós-incidente** (§6).
 
-## 5. Detecção Proativa (a implantar)
+## 5. Detecção Proativa
 
-| Item | Situação | Proposta |
+| Item | Situação | Proposta / Controle |
 | --- | --- | --- |
-| Monitor de disponibilidade externo | Não existe | Monitor HTTP a cada 1–5 min em `GET https://escalaposto.com.br/` (Landing) e `GET https://escalaposto.com.br/app` (SPA) — ou `/health` — com alerta por e-mail/WhatsApp. |
-| Endpoint de saúde que valide o banco | Não existe (`/` só serve HTML da Landing) | Criar `GET /health` executando `SELECT 1` e retornando `200`/`503`. |
+| Endpoint de saúde que valide o banco | **Entregue na `main` (PR [#39](https://github.com/mrdanreal/escala-posto/pull/39))** | `GET /health` e `HEAD /health` executando `SELECT 1` via `database.check_db_connection()` (SQLite e PostgreSQL), sem autenticação nem rate limit e com `Cache-Control: no-store`, retornando `200` (`{"status": "ok", "database": "ok"}`) ou `503` (`{"status": "error", "database": "unavailable"}`) sem expor credenciais/DSN/stack traces. |
+| Monitor de disponibilidade externo | Na fila operacional de go-live | Apontar monitor HTTP (ex.: UptimeRobot, Better Stack, Healthchecks) a cada 1–5 min para `GET/HEAD https://escalaposto.com.br/health` (e opcionalmente `/` e `/app`) com alerta por e-mail/WhatsApp. |
 | Alerta de erros 5xx e falhas de billing/webhook Asaas | Não existe | Rastreamento de exceções (ex.: Sentry) ou alerta sobre logs do Railway (incluindo `401`/`403` ou erros de sincronização em `POST /api/billing/asaas/webhook`). |
 | Registro de entregas de webhook/e-mail | Não persistido | Tabela de entregas com status e reenvio (ver ADR-0007). |
 
