@@ -257,6 +257,10 @@ function closeGenericModal() {
   billingActiveModalMode = null;
   billingIntegrationsStationId = null;
   document.getElementById("genericModal").classList.add("hidden");
+  if (pendingFirstPublishFeedbackPrompt) {
+    pendingFirstPublishFeedbackPrompt = false;
+    maybePromptFeedbackAfterFirstPublish();
+  }
 }
 
 function legalDetailsHtml(summary, innerHtml) {
@@ -1398,6 +1402,317 @@ function renderSidebarOrgCard() {
     }
   }
   card.classList.remove("hidden");
+  renderBillingTrialBanners();
+}
+
+let betaFeedbackSelectedRating = 0;
+let betaFeedbackSelectedIntent = "talvez";
+let betaFeedbackTriggerContext = "manual";
+let betaFeedbackDismissedSession = false;
+let billingExpiredModalDismissedSession = false;
+let pendingFirstPublishFeedbackPrompt = false;
+let pendingPostLoginFeedbackDeepLink = false;
+
+function _readSessionFlag(key) {
+  try {
+    if (typeof sessionStorage !== "undefined" && sessionStorage && typeof sessionStorage.getItem === "function") {
+      return sessionStorage.getItem(key) === "1";
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+function _writeSessionFlag(key, val) {
+  try {
+    if (typeof sessionStorage !== "undefined" && sessionStorage) {
+      if (val && typeof sessionStorage.setItem === "function") {
+        sessionStorage.setItem(key, "1");
+      } else if (!val && typeof sessionStorage.removeItem === "function") {
+        sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isBillingExpiredLock() {
+  if (!currentUser || isSuperadminUser()) return false;
+  const org = currentUser.organization || {};
+  if (org.status === "suspended") return false;
+  if (typeof currentUser.billing_expired_lock === "boolean") {
+    return currentUser.billing_expired_lock;
+  }
+  const mode = org.billing_mode || org.status || "";
+  if (org.status === "active" || mode === "active" || mode === "asaas_active" || mode === "complimentary") {
+    return false;
+  }
+  return Boolean((org.status === "trial" && org.trial_expired) || mode === "complimentary_expired" || org.complimentary_expired);
+}
+
+function _hasSubmittedBetaFeedback() {
+  return Boolean(currentUser && currentUser.beta_feedback_submitted);
+}
+
+function _wasFeedbackPromptDismissed() {
+  return betaFeedbackDismissedSession || _readSessionFlag("beta_feedback_dismissed_session");
+}
+
+function _canAutoPromptBetaFeedback() {
+  if (!currentUser || isSuperadminUser()) return false;
+  if (currentUser.organization?.status === "suspended") return false;
+  if (_hasSubmittedBetaFeedback()) return false;
+  if (_wasFeedbackPromptDismissed()) return false;
+  return true;
+}
+
+function renderBillingTrialBanners() {
+  const countdownEl = document.getElementById("trialCountdownBanner");
+  const countdownText = document.getElementById("trialCountdownText");
+  const countdownSubBtn = document.getElementById("btnTrialCountdownSubscribe");
+  const countdownFbBtn = document.getElementById("btnTrialCountdownFeedback");
+  const expiredEl = document.getElementById("billingExpiredBanner");
+  const expiredText = document.getElementById("billingExpiredBannerText");
+  const expiredFbBtn = document.getElementById("btnExpiredBannerFeedback");
+  const sidebarFbBtn = document.getElementById("btnSidebarBetaFeedback");
+  const sidebarFbLbl = document.getElementById("lblSidebarBetaFeedback");
+
+  const isClient = Boolean(currentUser && !isSuperadminUser());
+  if (sidebarFbBtn) {
+    sidebarFbBtn.classList.toggle("hidden", !isClient);
+  }
+  if (sidebarFbLbl && isClient) {
+    sidebarFbLbl.textContent = _hasSubmittedBetaFeedback() ? "Feedback enviado ✓" : "Avaliar Beta";
+  }
+
+  if (!isClient || currentUser?.organization?.status === "suspended") {
+    countdownEl?.classList.add("hidden");
+    expiredEl?.classList.add("hidden");
+    return;
+  }
+
+  const org = currentUser.organization || {};
+  const mode = org.billing_mode || org.status || "";
+  const feedbackSubmitted = _hasSubmittedBetaFeedback();
+
+  if (isBillingExpiredLock()) {
+    countdownEl?.classList.add("hidden");
+    if (expiredEl) {
+      if (expiredText) {
+        expiredText.textContent =
+          mode === "complimentary_expired" || org.complimentary_expired
+            ? "Sua Cortesia Beta terminou. Seu histórico continua disponível para consulta; efetive uma assinatura para gerar, editar, publicar ou exportar escalas."
+            : "Seu período de teste gratuito terminou. Seu histórico continua disponível para consulta; efetive uma assinatura para gerar, editar, publicar ou exportar escalas.";
+      }
+      if (expiredFbBtn) expiredFbBtn.classList.toggle("hidden", feedbackSubmitted);
+      expiredEl.classList.remove("hidden");
+    }
+    return;
+  }
+
+  expiredEl?.classList.add("hidden");
+
+  let showCountdown = false;
+  let countdownMsg = "";
+  let isComp = false;
+
+  if (mode === "trial" && !org.trial_expired) {
+    const rawDays = currentUser.trial_days_remaining !== undefined && currentUser.trial_days_remaining !== null
+      ? currentUser.trial_days_remaining
+      : org.trial_days_remaining;
+    if (rawDays !== null && rawDays !== undefined && Number.isFinite(Number(rawDays))) {
+      const days = Math.max(0, Math.floor(Number(rawDays)));
+      if (days <= 5) {
+        showCountdown = true;
+        countdownMsg =
+          days === 0
+            ? "Seu período de teste gratuito termina hoje. Efetive sua assinatura para continuar operando sem interrupção."
+            : days === 1
+              ? "Falta 1 dia para o fim do seu período de teste gratuito. Efetive agora para não interromper a operação do posto."
+              : `Faltam ${days} dias para o fim do seu período de teste gratuito. Efetive agora para continuar operando sem interrupção.`;
+      }
+    }
+  } else if (mode === "complimentary") {
+    const rawDays = currentUser.complimentary_days_remaining !== undefined && currentUser.complimentary_days_remaining !== null
+      ? currentUser.complimentary_days_remaining
+      : org.complimentary_days_remaining;
+    if (rawDays !== null && rawDays !== undefined && Number.isFinite(Number(rawDays))) {
+      const days = Math.max(0, Math.floor(Number(rawDays)));
+      if (days <= 5) {
+        showCountdown = true;
+        isComp = true;
+        countdownMsg =
+          days === 0
+            ? "Sua Cortesia Beta termina hoje. Efetive sua assinatura para manter o posto liberado sem interrupção."
+            : days === 1
+              ? "Falta 1 dia para o fim da sua Cortesia Beta. Efetive sua assinatura para continuar sem interrupção."
+              : `Faltam ${days} dias para o fim da sua Cortesia Beta. Efetive sua assinatura para continuar sem interrupção.`;
+      }
+    }
+  }
+
+  if (countdownEl) {
+    if (showCountdown) {
+      if (countdownText) countdownText.textContent = countdownMsg;
+      if (countdownSubBtn) {
+        countdownSubBtn.setAttribute("onclick", `abrirModalAssinatura(${isComp ? "true" : "false"})`);
+      }
+      if (countdownFbBtn) countdownFbBtn.classList.toggle("hidden", feedbackSubmitted);
+      countdownEl.classList.remove("hidden");
+    } else {
+      countdownEl.classList.add("hidden");
+    }
+  }
+}
+
+function abrirModalBillingExpirado(customDetail = "") {
+  if (!currentUser || isSuperadminUser()) return;
+  const modal = document.getElementById("billingExpiredModal");
+  if (!modal) return;
+  const org = currentUser.organization || {};
+  const isComp = org.billing_mode === "complimentary_expired" || Boolean(org.complimentary_expired);
+  const titleEl = document.getElementById("billingExpiredModalTitle");
+  const descEl = document.getElementById("billingExpiredModalDesc");
+  const fbBtn = document.getElementById("btnExpiredModalFeedback");
+  if (titleEl) {
+    titleEl.textContent = isComp ? "Sua Cortesia Beta foi encerrada" : "Seu período de teste terminou";
+  }
+  if (descEl) {
+    descEl.textContent =
+      (customDetail || "").trim() ||
+      (isComp
+        ? "Sua Cortesia Beta chegou ao fim. Todas as escalas e laudos já gerados continuam disponíveis no seu histórico para consulta."
+        : "Seu período de teste gratuito chegou ao fim. Todas as escalas e laudos já gerados continuam disponíveis no seu histórico para consulta.");
+  }
+  if (fbBtn) {
+    fbBtn.classList.toggle("hidden", _hasSubmittedBetaFeedback());
+  }
+  modal.classList.remove("hidden");
+}
+
+function fecharModalBillingExpirado() {
+  billingExpiredModalDismissedSession = true;
+  document.getElementById("billingExpiredModal")?.classList.add("hidden");
+}
+
+function abrirAssinaturaPeloModalExpirado() {
+  fecharModalBillingExpirado();
+  abrirModalAssinatura(false);
+}
+
+function abrirFeedbackPeloModalExpirado() {
+  fecharModalBillingExpirado();
+  abrirModalFeedbackBeta("trial_expired");
+}
+
+function tratarErro402Vencimento(res, data) {
+  if (!res || res.status !== 402 || isSuperadminUser()) return false;
+  if (currentUser) {
+    currentUser.billing_expired_lock = true;
+  }
+  renderBillingTrialBanners();
+  abrirModalBillingExpirado(extractApiError(data, ""));
+  return true;
+}
+
+function selecionarNotaFeedbackBeta(rating) {
+  const val = Math.max(1, Math.min(5, Number(rating) || 0));
+  betaFeedbackSelectedRating = val;
+  document.querySelectorAll(".beta-rating-btn").forEach((btn) => {
+    const r = Number(btn.dataset?.rating || btn.getAttribute("data-rating") || 0);
+    const active = r === val;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function selecionarIntencaoFeedbackBeta(intent) {
+  const norm = ["sim", "talvez", "nao"].includes(intent) ? intent : "talvez";
+  betaFeedbackSelectedIntent = norm;
+  document.querySelectorAll(".beta-intent-btn").forEach((btn) => {
+    const it = btn.dataset?.intent || btn.getAttribute("data-intent") || "";
+    const active = it === norm;
+    btn.classList.toggle("active-sim", active && norm === "sim");
+    btn.classList.toggle("active-talvez", active && norm === "talvez");
+    btn.classList.toggle("active-nao", active && norm === "nao");
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function abrirModalFeedbackBeta(triggerContext = "manual") {
+  if (!currentUser || isSuperadminUser()) return;
+  const modal = document.getElementById("betaFeedbackModal");
+  if (!modal) return;
+  const validTriggers = ["first_publish", "trial_ending", "trial_expired", "manual", "email_link"];
+  betaFeedbackTriggerContext = validTriggers.includes(triggerContext) ? triggerContext : "manual";
+  betaFeedbackSelectedRating = 0;
+  document.querySelectorAll(".beta-rating-btn").forEach((btn) => {
+    btn.classList.remove("active");
+    btn.setAttribute("aria-pressed", "false");
+  });
+  selecionarIntencaoFeedbackBeta("talvez");
+  const bestEl = document.getElementById("betaFbBestPart");
+  const blockEl = document.getElementById("betaFbBlocker");
+  if (bestEl) bestEl.value = "";
+  if (blockEl) blockEl.value = "";
+  modal.classList.remove("hidden");
+}
+
+function fecharModalFeedbackBeta(dismissed = false) {
+  const modal = document.getElementById("betaFeedbackModal");
+  if (modal) modal.classList.add("hidden");
+  if (dismissed) {
+    betaFeedbackDismissedSession = true;
+    _writeSessionFlag("beta_feedback_dismissed_session", true);
+  }
+}
+
+function maybePromptFeedbackAfterFirstPublish() {
+  if (!_canAutoPromptBetaFeedback()) return false;
+  abrirModalFeedbackBeta("first_publish");
+  return true;
+}
+
+async function enviarFeedbackBeta() {
+  if (!betaFeedbackSelectedRating || betaFeedbackSelectedRating < 1 || betaFeedbackSelectedRating > 5) {
+    showToast("Escolha uma nota de 1 a 5 para enviar seu feedback.", "warning");
+    return;
+  }
+  const btn = document.getElementById("btnBetaFeedbackSubmit");
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      rating: betaFeedbackSelectedRating,
+      would_subscribe: betaFeedbackSelectedIntent || "talvez",
+      best_part: (document.getElementById("betaFbBestPart")?.value || "").trim(),
+      improvement_or_blocker: (document.getElementById("betaFbBlocker")?.value || "").trim(),
+      trigger_context: betaFeedbackTriggerContext || "manual",
+      station_id: currentStationId || null,
+    };
+    const res = await fetch("/api/beta-feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Não foi possível enviar seu feedback."), "error");
+      return;
+    }
+    if (currentUser) {
+      currentUser.beta_feedback_submitted = true;
+    }
+    if (billingStatusCache) {
+      billingStatusCache.beta_feedback_submitted = true;
+    }
+    fecharModalFeedbackBeta(false);
+    renderBillingTrialBanners();
+    showToast("Muito obrigado pelo feedback! Sua opinião ajuda a evoluir o Escala Legal.", "success", 6000);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function resolveInitialAuthRoute() {
@@ -1445,6 +1760,13 @@ function resolveInitialAuthRoute() {
 async function init() {
   document.getElementById("legalAcceptModal")?.classList.add("hidden");
   document.getElementById("suspendedView")?.classList.add("hidden");
+  document.getElementById("billingExpiredModal")?.classList.add("hidden");
+
+  const initialHashNorm = (location.hash || "").trim().toLowerCase();
+  if (initialHashNorm === "#feedback") {
+    pendingPostLoginFeedbackDeepLink = true;
+    _writeSessionFlag("beta_feedback_deeplink", true);
+  }
 
   const res = await fetch("/api/me", noCache);
   if (!res.ok) {
@@ -1476,10 +1798,15 @@ async function init() {
   }
 
   currentUser = await res.json();
+  const wantsFeedbackDeepLink =
+    initialHashNorm === "#feedback" ||
+    pendingPostLoginFeedbackDeepLink ||
+    _readSessionFlag("beta_feedback_deeplink");
+
   if (
     typeof history !== "undefined" &&
     typeof history.replaceState === "function" &&
-    ((location.hash || "").match(/^#(signup|cadastro|login|forgot|reset|reset-token=)/i) || (location.search || "").includes("mode="))
+    ((location.hash || "").match(/^#(signup|cadastro|login|forgot|reset|reset-token=|feedback)/i) || (location.search || "").includes("mode="))
   ) {
     history.replaceState(null, "", location.pathname || "/app");
   }
@@ -1524,6 +1851,16 @@ async function init() {
     stopBillingStatusPolling();
   }
   navigateTo(canEdit ? "overview" : "schedule");
+
+  if (wantsFeedbackDeepLink) {
+    pendingPostLoginFeedbackDeepLink = false;
+    _writeSessionFlag("beta_feedback_deeplink", false);
+    if (!isSuper) {
+      abrirModalFeedbackBeta("email_link");
+    }
+  } else if (isBillingExpiredLock() && !billingExpiredModalDismissedSession) {
+    abrirModalBillingExpirado();
+  }
 }
 
 async function fazerLogin() {
@@ -3949,6 +4286,7 @@ async function gerarEscala() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (tratarErro402Vencimento(res, data)) return;
       showWizardError(extractApiError(data, "Não foi possível gerar a escala com os parâmetros atuais."));
       return;
     }
@@ -4217,9 +4555,11 @@ async function publicarEscalaAtual() {
        <p>Em postos com plano ativo e envio automático configurado, os webhooks/integrações são notificados.</p>${missingNote}`
     ),
     onConfirm: async () => {
+      const hadPublishedBefore = (stationHistory || []).some((h) => h.status === "published");
       const res = await fetch(`/api/schedules/${activeScheduleId}/publish`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (tratarErro402Vencimento(res, data)) return;
         showToast(extractApiError(data, "Não foi possível publicar a escala."), "error", 6000);
         return;
       }
@@ -4247,8 +4587,14 @@ async function publicarEscalaAtual() {
       }
       renderOverview();
       await carregarResumoAcessosEquipe();
-      if ((crewAccessSummary?.employees || []).some((e) => !e.has_link)) {
+      const willOpenCrewModal = (crewAccessSummary?.employees || []).some((e) => !e.has_link);
+      if (willOpenCrewModal) {
+        if (!hadPublishedBefore && _canAutoPromptBetaFeedback()) {
+          pendingFirstPublishFeedbackPrompt = true;
+        }
         abrirModalAppEquipe();
+      } else if (!hadPublishedBefore && _canAutoPromptBetaFeedback()) {
+        maybePromptFeedbackAfterFirstPublish();
       }
     },
   });
@@ -4265,6 +4611,7 @@ async function reabrirEscalaAtual() {
       const res = await fetch(`/api/schedules/${activeScheduleId}/reopen`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (tratarErro402Vencimento(res, data)) return;
         showToast(extractApiError(data, "Não foi possível reabrir a escala."), "error");
         return;
       }
@@ -4499,6 +4846,7 @@ async function salvarEdicaoManual() {
       });
       const saved = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (tratarErro402Vencimento(res, saved)) return;
         showToast(extractApiError(saved, "Erro ao salvar alterações manuais."), "error");
         return;
       }
@@ -4912,14 +5260,31 @@ function onAuditCompetenceChange() {
   if (data) renderAuditTable(data);
 }
 
-function baixarExportacaoCsv(kind) {
+async function baixarExportacaoCsv(kind) {
   if (!activeScheduleId) {
     showToast("Salve a escala antes de exportar.", "warning");
     return;
   }
   const qs = selectedAuditCompetence ? `?competence=${encodeURIComponent(selectedAuditCompetence)}` : "";
   const endpoint = kind === "rep" ? "export-rep.csv" : "export-payroll.csv";
-  window.location.href = `/api/schedules/${activeScheduleId}/${endpoint}${qs}`;
+  const url = `/api/schedules/${activeScheduleId}/${endpoint}${qs}`;
+  const res = await fetch(url, noCache);
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    if (tratarErro402Vencimento(res, errData)) return;
+    showToast(extractApiError(errData, "Erro ao exportar arquivo CSV."), "error");
+    return;
+  }
+  const csvText = await res.text();
+  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  const suffix = selectedAuditCompetence ? `_${selectedAuditCompetence}` : "";
+  a.download =
+    kind === "rep"
+      ? `escala_${activeScheduleId}${suffix}_ponto_rep_p671.csv`
+      : `escala_${activeScheduleId}${suffix}_contabilidade_folha.csv`;
+  a.click();
   showToast(
     kind === "rep"
       ? "Exportando CSV de Ponto (REP-P Portaria 671)..."
@@ -5271,7 +5636,9 @@ async function exportarLaudoJSON() {
   const qs = selectedAuditCompetence ? `?competence=${encodeURIComponent(selectedAuditCompetence)}` : "";
   const res = await fetch(`/api/schedules/${activeScheduleId}/export.json${qs}`, noCache);
   if (!res.ok) {
-    showToast("Erro ao gerar JSON de integração.", "error");
+    const errData = await res.json().catch(() => ({}));
+    if (tratarErro402Vencimento(res, errData)) return;
+    showToast(extractApiError(errData, "Erro ao gerar JSON de integração."), "error");
     return;
   }
   const payload = await res.json();
@@ -7912,6 +8279,10 @@ async function executarPlanoReparo(mode) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 402) {
+      closeGenericModal();
+      if (tratarErro402Vencimento(res, data)) return;
+    }
     repairState.plan = { feasible: false, cutoff_date: repairState.cutoff, attempts: [], message: extractApiError(data, "Não foi possível calcular o reparo.") };
   } else {
     repairState.plan = data;
@@ -7954,6 +8325,10 @@ async function enviarRetificacao(days, cutoff, reason, source) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 402) {
+        closeGenericModal();
+        if (tratarErro402Vencimento(res, data)) return;
+      }
       showToast(extractApiError(data, "Não foi possível retificar a escala."), "error", 7000);
       return;
     }
@@ -8044,6 +8419,10 @@ async function abrirAssistenteCobertura(dayIdx, shiftName) {
   });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 402) {
+      closeGenericModal();
+      if (tratarErro402Vencimento(res, out)) return;
+    }
     document.getElementById("genericModalBody").innerHTML = `<div class="text-xs text-red-700">${esc(extractApiError(out, "Erro ao consultar candidatos."))}</div>`;
     return;
   }
@@ -8561,6 +8940,15 @@ function _onBillingSubscriptionActivated(bs) {
   stopBillingStatusPolling();
   billingJustActivated = true;
   billingLastRenderSignature = _computeBillingRenderSignature(bs);
+  if (currentUser) {
+    currentUser.billing_expired_lock = Boolean(bs?.billing_expired_lock);
+    if (bs?.trial_days_remaining !== undefined) currentUser.trial_days_remaining = bs.trial_days_remaining;
+    if (bs?.complimentary_days_remaining !== undefined) currentUser.complimentary_days_remaining = bs.complimentary_days_remaining;
+    if (typeof bs?.beta_feedback_submitted === "boolean") currentUser.beta_feedback_submitted = bs.beta_feedback_submitted;
+  }
+  if (!isBillingExpiredLock()) {
+    document.getElementById("billingExpiredModal")?.classList.add("hidden");
+  }
   renderSidebarOrgCard();
   renderBillingPanel("adminBillingBody");
 
@@ -8601,6 +8989,21 @@ async function carregarBillingStatus(options = {}) {
     billingStatusCache = nextBs;
     if (currentUser && billingStatusCache.organization) {
       currentUser.organization = billingStatusCache.organization;
+      if (typeof billingStatusCache.billing_expired_lock === "boolean") {
+        currentUser.billing_expired_lock = billingStatusCache.billing_expired_lock;
+      }
+      if (billingStatusCache.trial_days_remaining !== undefined) {
+        currentUser.trial_days_remaining = billingStatusCache.trial_days_remaining;
+      }
+      if (billingStatusCache.complimentary_days_remaining !== undefined) {
+        currentUser.complimentary_days_remaining = billingStatusCache.complimentary_days_remaining;
+      }
+      if (typeof billingStatusCache.beta_feedback_submitted === "boolean") {
+        currentUser.beta_feedback_submitted = billingStatusCache.beta_feedback_submitted;
+      }
+      if (!isBillingExpiredLock()) {
+        document.getElementById("billingExpiredModal")?.classList.add("hidden");
+      }
       renderSidebarOrgCard();
     }
     _syncStationsBillingFromStatus(nextBs);
@@ -9094,6 +9497,7 @@ async function cancelarAssinaturaAsaas() {
 
 let superadminLaunch = null;
 let superadminSupport = { requests: [], counts: {} };
+let superadminBetaFeedback = { feedbacks: [], counts: {} };
 let superadminOrgs = [];
 let superadminWaitlist = { leads: [], pending_count: 0, total_count: 0, counts_by_status: {} };
 let superadminBetaCoupons = [];
@@ -9143,7 +9547,7 @@ const _LAUNCH_BILLING_META = {
 
 function switchSuperadminTab(tab) {
   currentSuperadminTab = tab;
-  ["launch", "support", "orgs", "waitlist", "beta", "campaigns", "settings"].forEach((t) => {
+  ["launch", "support", "feedback", "orgs", "waitlist", "beta", "campaigns", "settings"].forEach((t) => {
     const btn = document.getElementById(`saTab-${t}`);
     const panel = document.getElementById(`saPanel-${t}`);
     if (panel) panel.classList.toggle("hidden", t !== tab);
@@ -9158,9 +9562,10 @@ function switchSuperadminTab(tab) {
 
 async function carregarSuperadminDados() {
   if (!isSuperadminUser()) return;
-  const [launchRes, supRes, orgRes, wlRes, betaRes, campRes, setRes, legRes] = await Promise.all([
+  const [launchRes, supRes, fbRes, orgRes, wlRes, betaRes, campRes, setRes, legRes] = await Promise.all([
     fetch("/api/superadmin/launch-overview", noCache),
     fetch("/api/superadmin/support-requests", noCache),
+    fetch("/api/superadmin/beta-feedback", noCache),
     fetch("/api/superadmin/organizations", noCache),
     fetch("/api/superadmin/waitlist", noCache),
     fetch("/api/superadmin/beta-coupons", noCache),
@@ -9176,6 +9581,10 @@ async function carregarSuperadminDados() {
     const d = await supRes.json();
     if (d && !Array.isArray(d)) superadminSupport = d;
   }
+  if (fbRes.ok) {
+    const d = await fbRes.json();
+    if (d && !Array.isArray(d)) superadminBetaFeedback = d;
+  }
   if (orgRes.ok) superadminOrgs = await orgRes.json();
   if (wlRes.ok) superadminWaitlist = await wlRes.json();
   if (betaRes.ok) superadminBetaCoupons = await betaRes.json();
@@ -9185,6 +9594,7 @@ async function carregarSuperadminDados() {
 
   renderSuperadminLaunch();
   renderSuperadminSupport();
+  renderSuperadminBetaFeedback();
   renderSuperadminOrgs();
   renderSuperadminWaitlist();
   renderSuperadminBetaCoupons();
@@ -9253,6 +9663,8 @@ function renderSuperadminLaunch() {
   const wlPending = Number(s.waitlist_pending ?? 0);
   const supOpen = Number(s.support_open ?? 0);
   const sup7d = Number(s.support_total_7d ?? 0);
+  const fbCount = Number(s.beta_feedback_count ?? 0);
+  const fbAvg = s.beta_feedback_avg_rating !== null && s.beta_feedback_avg_rating !== undefined ? `${Number(s.beta_feedback_avg_rating).toFixed(1)}/5` : "—";
 
   kpiEl.innerHTML = `
     <div class="bg-white rounded-xl border border-slate-200 p-4">
@@ -9286,6 +9698,11 @@ function renderSuperadminLaunch() {
       <div class="text-[11px] font-semibold uppercase ${supOpen > 0 ? "text-red-700" : "text-slate-500"}">Suporte Aberto</div>
       <div class="font-display text-2xl font-extrabold ${supOpen > 0 ? "text-red-700" : "text-slate-900"} mt-1">${supOpen}</div>
       <div class="text-[11px] text-slate-500 mt-1">${sup7d} chamado(s) nos últimos 7d &rarr;</div>
+    </button>
+    <button type="button" onclick="switchSuperadminTab('feedback')" class="text-left bg-white hover:bg-teal-50/40 rounded-xl border border-teal-200 p-4 transition cursor-pointer">
+      <div class="text-[11px] font-semibold uppercase text-teal-700">Feedback Beta</div>
+      <div class="font-display text-2xl font-extrabold text-teal-900 mt-1">${fbCount}</div>
+      <div class="text-[11px] text-slate-600 mt-1">Média: <strong>${esc(fbAvg)}</strong> &rarr;</div>
     </button>
   `;
 
@@ -9378,6 +9795,7 @@ function renderSuperadminLaunch() {
               <span class="font-display text-sm font-bold text-slate-900">#${c.id} • ${esc(c.name)}</span>
               <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${billMeta.cls}">${esc(billMeta.label)}</span>
               <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${stageMeta.cls}">${esc(stageMeta.label)}</span>
+              ${c.has_beta_feedback && c.beta_feedback_rating ? `<button type="button" onclick="switchSuperadminTab('feedback')" class="px-2 py-0.5 rounded-full bg-teal-50 border border-teal-300 text-teal-900 text-[10px] font-bold cursor-pointer">★ ${c.beta_feedback_rating}/5 Beta</button>` : ""}
               ${c.open_support_count > 0 ? `<span class="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold">${c.open_support_count} chamado(s)</span>` : ""}
             </div>
             ${
@@ -9398,9 +9816,15 @@ function renderSuperadminLaunch() {
               <span><strong>Admin:</strong> ${esc(c.admin_name || "—")}${c.admin_email ? ` (${esc(c.admin_email)})` : ""}</span>
               <span><strong>Último login:</strong> ${c.last_login_at ? esc(formatDateTimeBR(c.last_login_at)) : "Nunca"}</span>
               <span><strong>Última escala:</strong> ${c.last_schedule_at ? esc(formatDateTimeBR(c.last_schedule_at)) : "—"}</span>
+              ${c.feedback_email_sent_at ? `<span class="text-teal-700 font-semibold"><strong>Convite feedback:</strong> ${esc(formatDateTimeBR(c.feedback_email_sent_at))}</span>` : ""}
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
+            ${
+              !c.has_beta_feedback
+                ? `<button type="button" onclick="enviarEmailFeedbackOrg(${c.id})" class="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-300 text-teal-900 font-semibold cursor-pointer">${c.feedback_email_sent_at ? "Reenviar feedback" : "Pedir feedback"}</button>`
+                : ""
+            }
             ${
               mailtoHref
                 ? `<a href="${mailtoHref}" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold">E-mail</a>`
@@ -9413,6 +9837,179 @@ function renderSuperadminLaunch() {
       `;
     })
     .join("");
+}
+
+const _BETA_FEEDBACK_INTENT_META = {
+  sim: { label: "Sim, assinaria", cls: "bg-emerald-100 text-emerald-900 border-emerald-300" },
+  talvez: { label: "Talvez", cls: "bg-amber-100 text-amber-900 border-amber-300" },
+  nao: { label: "Não assinaria", cls: "bg-red-100 text-red-900 border-red-300" },
+};
+
+const _BETA_FEEDBACK_TRIGGER_LABELS = {
+  first_publish: "1ª escala publicada",
+  trial_ending: "Contagem regressiva",
+  trial_expired: "Fim do teste/cortesia",
+  manual: "Botão no menu",
+  email_link: "Link no e-mail",
+};
+
+async function enviarEmailFeedbackOrg(orgId) {
+  const res = await fetch(`/api/superadmin/organizations/${orgId}/send-feedback-email`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Não foi possível enviar o pedido de feedback."), "error");
+    return;
+  }
+  const sent = Number(body.sent_count || 0);
+  if (sent > 0) {
+    showToast(`Pedido de feedback enviado para ${sent} e-mail(s) da organização.`, "success", 5500);
+  } else {
+    showToast("Convite registrado, mas o envio de e-mail não foi confirmado (verifique a configuração de e-mail).", "warning", 6500);
+  }
+  await carregarSuperadminDados();
+}
+
+function renderSuperadminBetaFeedback() {
+  const listEl = document.getElementById("saFeedbackList");
+  const kpiEl = document.getElementById("saFeedbackKpiGrid");
+  const badgeEl = document.getElementById("saFeedbackCountBadge");
+  if (!listEl) return;
+
+  const data = superadminBetaFeedback && !Array.isArray(superadminBetaFeedback) ? superadminBetaFeedback : { feedbacks: [], counts: {} };
+  const items = Array.isArray(data.feedbacks) ? data.feedbacks : [];
+  const counts = data.counts || {};
+  const total = Number(counts.total ?? items.length);
+  const avg = counts.avg_rating !== null && counts.avg_rating !== undefined ? `${Number(counts.avg_rating).toFixed(1)}/5` : "—";
+  const sim = Number(counts.sim ?? items.filter((f) => f.would_subscribe === "sim").length);
+  const talvez = Number(counts.talvez ?? items.filter((f) => f.would_subscribe === "talvez").length);
+  const nao = Number(counts.nao ?? items.filter((f) => f.would_subscribe === "nao").length);
+  const orgsResp = Number(counts.orgs_responded ?? 0);
+  const orgsPend = Number(counts.orgs_pending ?? 0);
+
+  if (badgeEl) {
+    badgeEl.textContent = String(total);
+    badgeEl.classList.toggle("hidden", total === 0);
+  }
+
+  if (kpiEl) {
+    kpiEl.innerHTML = `
+      <div class="bg-white rounded-xl border border-slate-200 p-3.5">
+        <div class="text-[11px] font-semibold uppercase text-slate-500">Respostas</div>
+        <div class="font-display text-2xl font-extrabold text-slate-900 mt-0.5">${total}</div>
+      </div>
+      <div class="bg-white rounded-xl border border-teal-200 p-3.5">
+        <div class="text-[11px] font-semibold uppercase text-teal-700">Nota Média</div>
+        <div class="font-display text-2xl font-extrabold text-teal-900 mt-0.5">${esc(avg)}</div>
+      </div>
+      <div class="bg-white rounded-xl border border-emerald-200 p-3.5">
+        <div class="text-[11px] font-semibold uppercase text-emerald-700">Intenção</div>
+        <div class="text-xs font-bold text-slate-800 mt-1.5">Sim: ${sim} • Talvez: ${talvez} • Não: ${nao}</div>
+      </div>
+      <div class="bg-white rounded-xl border border-slate-200 p-3.5">
+        <div class="text-[11px] font-semibold uppercase text-slate-500">Cobertura Beta</div>
+        <div class="text-xs font-bold text-slate-800 mt-1.5">${orgsResp} respondida(s) • ${orgsPend} pendente(s)</div>
+      </div>
+    `;
+  }
+
+  const intentFilter = (document.getElementById("saFeedbackIntentFilter")?.value || "").trim().toLowerCase();
+  const q = (document.getElementById("saFeedbackSearch")?.value || "").trim().toLowerCase();
+
+  const filtered = items.filter((f) => {
+    if (intentFilter && f.would_subscribe !== intentFilter) return false;
+    if (!q) return true;
+    const hay = `${f.organization_name || ""} ${f.station_name || ""} ${f.respondent_name || ""} ${f.respondent_email || ""} ${f.best_part || ""} ${f.improvement_or_blocker || ""} ${f.admin_notes || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhum feedback encontrado com os filtros selecionados.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map((f) => {
+      const intentMeta = _BETA_FEEDBACK_INTENT_META[f.would_subscribe] || { label: f.would_subscribe || "—", cls: "bg-slate-100 text-slate-700 border-slate-200" };
+      const triggerLbl = _BETA_FEEDBACK_TRIGGER_LABELS[f.trigger_context] || f.trigger_context || "manual";
+      const stars = `${"★".repeat(Number(f.rating || 0))}${"☆".repeat(Math.max(0, 5 - Number(f.rating || 0)))}`;
+      return `
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-display text-sm font-bold text-slate-900">#${f.id} • ${esc(f.organization_name || "Organização removida")}</span>
+              ${f.station_name ? `<span class="text-[11px] text-slate-500">(${esc(f.station_name)})</span>` : ""}
+              <span class="px-2 py-0.5 rounded-full bg-teal-50 border border-teal-300 text-teal-900 font-bold text-[11px]">${stars} ${f.rating}/5</span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${intentMeta.cls}">${esc(intentMeta.label)}</span>
+              <span class="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 text-[10px] font-semibold">${esc(triggerLbl)}</span>
+            </div>
+            <div class="text-[11px] text-slate-500">${esc(formatDateTimeBR(f.created_at))}</div>
+          </div>
+          <div class="text-[11px] text-slate-600">
+            <strong>Respondente:</strong> ${esc(f.respondent_name || "—")}${f.respondent_email ? ` (${esc(f.respondent_email)})` : ""}
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div class="rounded-lg bg-white border border-slate-200 p-2.5">
+              <div class="text-[10px] font-bold uppercase text-emerald-700 mb-1">O que mais ajudou</div>
+              <div class="text-slate-800 whitespace-pre-wrap">${esc(f.best_part || "—")}</div>
+            </div>
+            <div class="rounded-lg bg-white border border-slate-200 p-2.5">
+              <div class="text-[10px] font-bold uppercase text-amber-700 mb-1">O que travou ou faltou</div>
+              <div class="text-slate-800 whitespace-pre-wrap">${esc(f.improvement_or_blocker || "—")}</div>
+            </div>
+          </div>
+          <div class="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+            <input id="saFbNotes-${f.id}" type="text" value="${esc(f.admin_notes || "")}" placeholder="Notas internas do acompanhamento..."
+              class="flex-1 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500" />
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="salvarNotasFeedbackBetaSuperadmin(${f.id})"
+                class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer">Salvar nota</button>
+              <button type="button" onclick="excluirFeedbackBetaSuperadmin(${f.id})"
+                class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-red-200 text-red-700 text-xs font-semibold cursor-pointer">Excluir</button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function salvarNotasFeedbackBetaSuperadmin(feedbackId) {
+  const notesEl = document.getElementById(`saFbNotes-${feedbackId}`);
+  const admin_notes = (notesEl?.value || "").trim();
+  const res = await fetch(`/api/superadmin/beta-feedback/${feedbackId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ admin_notes }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao salvar nota interna."), "error");
+    return;
+  }
+  showToast("Nota interna salva.", "success");
+  await carregarSuperadminDados();
+}
+
+async function excluirFeedbackBetaSuperadmin(feedbackId) {
+  openConfirmModal({
+    title: "Excluir feedback do beta?",
+    message: "Esta ação remove definitivamente a resposta selecionada.",
+    confirmLabel: "Excluir",
+    danger: true,
+    onConfirm: async () => {
+      const res = await fetch(`/api/superadmin/beta-feedback/${feedbackId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        showToast(extractApiError(body, "Erro ao excluir feedback."), "error");
+        return;
+      }
+      showToast("Feedback excluído.", "info");
+      await carregarSuperadminDados();
+    },
+  });
 }
 
 function limparFiltroOrgSuporte() {
@@ -10700,6 +11297,14 @@ document.addEventListener("keydown", (e) => {
     const supModal = document.getElementById("supportModal");
     if (supModal && !supModal.classList.contains("hidden")) {
       fecharModalSuporteCliente();
+    }
+    const expModal = document.getElementById("billingExpiredModal");
+    if (expModal && !expModal.classList.contains("hidden")) {
+      fecharModalBillingExpirado();
+    }
+    const fbModal = document.getElementById("betaFeedbackModal");
+    if (fbModal && !fbModal.classList.contains("hidden")) {
+      fecharModalFeedbackBeta(true);
     }
   }
 });

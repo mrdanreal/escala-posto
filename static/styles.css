@@ -494,3 +494,29 @@ html.compact-ui .rule-card {
   color: #FFFFFF;
   border-color: #0F172A;
 }
+
+/* Modal Feedback Beta: botões de nota e intenção selecionados */
+.beta-rating-btn.active {
+  border-color: #D97706;
+  background-color: #FEF3C7;
+  color: #92400E;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.16);
+}
+
+.beta-intent-btn.active-sim {
+  border-color: #059669;
+  background-color: #ECFDF5;
+  color: #065F46;
+}
+
+.beta-intent-btn.active-talvez {
+  border-color: #D97706;
+  background-color: #FFFBEB;
+  color: #92400E;
+}
+
+.beta-intent-btn.active-nao {
+  border-color: #E11D48;
+  background-color: #FFF1F2;
+  color: #9F1239;
+}
