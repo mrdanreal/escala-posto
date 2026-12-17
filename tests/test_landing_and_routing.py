@@ -77,8 +77,11 @@ def test_landing_page_raiz_conteudo_planos_faq_e_ctas(tmp_path, monkeypatch):
     assert 'id="faqAccordion"' in html
     assert "FAQ Jurídico" in html
 
-    # CTAs claros apontando para /app#signup e /app
-    assert "Testar grátis por 14 dias (sem cartão)" in html
+    # CTAs claros apontando para /app#signup e /app (com prazo dinâmico data-trial-days e fallback 14)
+    plain_html = re.sub(r"<[^>]+>", "", html)
+    assert "data-trial-days" in html
+    assert "14 dias" not in html
+    assert "Testar grátis por 14 dias (sem cartão)" in plain_html
     assert 'href="/app#signup"' in html
     assert "Já tenho conta / Entrar" in html
     assert 'href="/app"' in html

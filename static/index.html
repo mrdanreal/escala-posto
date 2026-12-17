@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 
@@ -454,6 +454,11 @@
           <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           <span>Ajuda / Suporte</span>
         </button>
+        <button id="btnSidebarBetaFeedback" type="button" onclick="abrirModalFeedbackBeta('manual')"
+          class="hidden w-full flex items-center justify-center gap-1.5 text-xs bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/25 text-amber-100 font-medium py-1.5 px-2.5 rounded-lg transition cursor-pointer">
+          <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"/></svg>
+          <span id="lblSidebarBetaFeedback">Avaliar Beta</span>
+        </button>
         <div class="grid grid-cols-2 gap-1.5">
           <button onclick="abrirModalTrocarSenha()" class="text-xs bg-white/10 hover:bg-white/15 text-slate-200 py-1.5 px-2 rounded-lg transition cursor-pointer">
             Alterar Senha
@@ -478,6 +483,42 @@
           <span><strong>Alerta de Segurança:</strong> Você está usando a senha padrão inicial. Troque agora para proteger o sistema.</span>
         </div>
         <button onclick="abrirModalTrocarSenha()" class="bg-white text-amber-800 hover:bg-amber-50 font-bold px-3 py-1 rounded-lg text-xs cursor-pointer shrink-0">Trocar Senha</button>
+      </div>
+
+      <!-- Banner Contagem Regressiva Trial / Cortesia (<= 5 dias) -->
+      <div id="trialCountdownBanner" class="hidden bg-amber-50 border-b border-amber-200 text-amber-950 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm no-print">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>
+          <span id="trialCountdownText" class="font-medium"></span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button id="btnTrialCountdownFeedback" type="button" onclick="abrirModalFeedbackBeta('trial_ending')"
+            class="hidden bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-semibold px-3 py-1 rounded-lg text-xs cursor-pointer transition">
+            Enviar feedback
+          </button>
+          <button id="btnTrialCountdownSubscribe" type="button" onclick="abrirModalAssinatura(false)"
+            class="bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1 rounded-lg text-xs cursor-pointer transition">
+            Efetivar agora
+          </button>
+        </div>
+      </div>
+
+      <!-- Banner Fixo de Vencimento (billing_expired_lock) -->
+      <div id="billingExpiredBanner" class="hidden bg-rose-700 text-white px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm no-print">
+        <div class="flex items-center gap-2 min-w-0">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+          <span id="billingExpiredBannerText" class="font-medium">Seu período de teste terminou. Seu histórico continua disponível para consulta; efetive uma assinatura para gerar, editar, publicar ou exportar escalas.</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button id="btnExpiredBannerFeedback" type="button" onclick="abrirModalFeedbackBeta('trial_expired')"
+            class="hidden bg-rose-800/80 hover:bg-rose-900 border border-white/25 text-white font-semibold px-3 py-1 rounded-lg text-xs cursor-pointer transition">
+            Deixar feedback do beta
+          </button>
+          <button type="button" onclick="abrirModalAssinatura(false)"
+            class="bg-white hover:bg-rose-50 text-rose-800 font-bold px-3 py-1 rounded-lg text-xs cursor-pointer transition">
+            Efetivar assinatura agora
+          </button>
+        </div>
       </div>
 
       <!-- Topbar Contextual -->
@@ -1478,6 +1519,10 @@
               <button type="button" id="saTab-launch" onclick="switchSuperadminTab('launch')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs cursor-pointer">
                 Lançamento
               </button>
+              <button type="button" id="saTab-feedback" onclick="switchSuperadminTab('feedback')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer inline-flex items-center gap-1.5">
+                <span>Feedback Beta</span>
+                <span id="saFeedbackCountBadge" class="hidden px-1.5 py-0.5 rounded-full bg-teal-600 text-white text-[10px] font-bold leading-none">0</span>
+              </button>
               <button type="button" id="saTab-support" onclick="switchSuperadminTab('support')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer inline-flex items-center gap-1.5">
                 <span>Suporte</span>
                 <span id="saSupportOpenBadge" class="hidden px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-bold leading-none">0</span>
@@ -1503,7 +1548,7 @@
 
           <!-- Sub-aba: Andamento do Lançamento -->
           <div id="saPanel-launch" class="space-y-4">
-            <div id="saLaunchKpiGrid" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5"></div>
+            <div id="saLaunchKpiGrid" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3.5"></div>
 
             <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1530,6 +1575,32 @@
               </div>
               <div id="saLaunchQuickFilters" class="flex flex-wrap items-center gap-1.5"></div>
               <div id="saLaunchClientsList" class="space-y-2.5"></div>
+            </div>
+          </div>
+
+          <!-- Sub-aba: Feedback Beta -->
+          <div id="saPanel-feedback" class="hidden space-y-4">
+            <div id="saFeedbackKpiGrid" class="grid grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 class="font-display text-sm font-bold text-slate-900">Respostas de Feedback do Beta</h3>
+                  <p class="text-[11px] text-slate-500 mt-0.5">Avaliações enviadas pelos clientes no painel (1ª publicação, banners de trial, botão Avaliar Beta ou link por e-mail).</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <select id="saFeedbackIntentFilter" onchange="renderSuperadminBetaFeedback()"
+                    class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white outline-none focus:border-teal-600">
+                    <option value="">Todas as intenções</option>
+                    <option value="sim">Sim (assinaria)</option>
+                    <option value="talvez">Talvez</option>
+                    <option value="nao">Não</option>
+                  </select>
+                  <input id="saFeedbackSearch" type="text" oninput="renderSuperadminBetaFeedback()" placeholder="Buscar cliente, texto ou notas..."
+                    class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600 w-60" />
+                  <button type="button" onclick="carregarSuperadminDados()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer">Atualizar</button>
+                </div>
+              </div>
+              <div id="saFeedbackList" class="space-y-2.5"></div>
             </div>
           </div>
 
@@ -1935,6 +2006,102 @@
     </div>
   </div>
 
+  <!-- ================= MODAL DE ENCERRAMENTO DO TRIAL / CORTESIA (HTTP 402) ================= -->
+  <div id="billingExpiredModal" class="hidden fixed inset-0 bg-slate-950/65 backdrop-blur-[1px] flex items-center justify-center p-4 z-[70] no-print">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
+      <div class="px-5 py-4 bg-rose-700 text-white flex items-center justify-between gap-3">
+        <div>
+          <div class="text-[11px] font-bold uppercase tracking-wider text-rose-100">Período encerrado</div>
+          <h3 id="billingExpiredModalTitle" class="font-display text-base font-bold">Seu período de teste terminou</h3>
+        </div>
+        <button type="button" onclick="fecharModalBillingExpirado()" class="text-rose-100 hover:text-white text-xl leading-none font-bold cursor-pointer" aria-label="Fechar">&times;</button>
+      </div>
+      <div class="p-5 space-y-4 text-xs sm:text-sm text-slate-700">
+        <p id="billingExpiredModalDesc" class="leading-relaxed">
+          Seu período de teste gratuito chegou ao fim. Todas as escalas e laudos já gerados continuam disponíveis no seu histórico para consulta.
+        </p>
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 space-y-1.5">
+          <div class="font-semibold text-slate-800">O que continua liberado e o que exige assinatura:</div>
+          <p><strong class="text-emerald-700">Continua liberado:</strong> consulta ao histórico de escalas e laudos, acesso da equipe em <code>/equipe</code>, suporte e Plano &amp; Assinatura.</p>
+          <p><strong class="text-rose-700">Requer assinatura ativa:</strong> gerar novas escalas, editar manualmente, publicar, reparar/retificar e exportar arquivos (JSON, CSV Folha e REP-P).</p>
+        </div>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <button id="btnExpiredModalFeedback" type="button" onclick="abrirFeedbackPeloModalExpirado()"
+          class="hidden px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold transition cursor-pointer">
+          Deixar feedback do beta
+        </button>
+        <div class="flex flex-wrap items-center gap-2 ml-auto">
+          <button type="button" onclick="fecharModalBillingExpirado()"
+            class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer">
+            Consultar histórico
+          </button>
+          <button type="button" onclick="abrirAssinaturaPeloModalExpirado()"
+            class="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition cursor-pointer">
+            Efetivar assinatura agora
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL RÁPIDO DE FEEDBACK DO BETA (30s) ================= -->
+  <div id="betaFeedbackModal" class="hidden fixed inset-0 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4 z-[72] no-print">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+        <div>
+          <span class="inline-block px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold uppercase tracking-wider">Leva 30 segundos</span>
+          <h3 class="font-display text-base font-bold text-slate-900 mt-1">Como está sendo sua experiência no Beta?</h3>
+        </div>
+        <button type="button" onclick="fecharModalFeedbackBeta(true)" class="text-slate-400 hover:text-slate-700 text-xl leading-none font-bold cursor-pointer" aria-label="Fechar">&times;</button>
+      </div>
+      <form id="betaFeedbackForm" onsubmit="event.preventDefault(); enviarFeedbackBeta();" class="p-5 overflow-y-auto thin-scroll space-y-4 text-xs">
+        <div>
+          <label class="block font-semibold text-slate-800 mb-2">1. Qual nota você dá para o Escala Legal hoje? *</label>
+          <div id="betaFbRatingGroup" class="grid grid-cols-5 gap-2" role="radiogroup" aria-label="Nota de 1 a 5">
+            <button type="button" data-rating="1" onclick="selecionarNotaFeedbackBeta(1)" class="beta-rating-btn py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 text-slate-700 font-bold text-sm cursor-pointer transition" aria-pressed="false">1 ★</button>
+            <button type="button" data-rating="2" onclick="selecionarNotaFeedbackBeta(2)" class="beta-rating-btn py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 text-slate-700 font-bold text-sm cursor-pointer transition" aria-pressed="false">2 ★</button>
+            <button type="button" data-rating="3" onclick="selecionarNotaFeedbackBeta(3)" class="beta-rating-btn py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 text-slate-700 font-bold text-sm cursor-pointer transition" aria-pressed="false">3 ★</button>
+            <button type="button" data-rating="4" onclick="selecionarNotaFeedbackBeta(4)" class="beta-rating-btn py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 text-slate-700 font-bold text-sm cursor-pointer transition" aria-pressed="false">4 ★</button>
+            <button type="button" data-rating="5" onclick="selecionarNotaFeedbackBeta(5)" class="beta-rating-btn py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 text-slate-700 font-bold text-sm cursor-pointer transition" aria-pressed="false">5 ★</button>
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-semibold text-slate-800 mb-2">2. Se o teste terminasse hoje, você assinaria um plano? *</label>
+          <div id="betaFbIntentGroup" class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Intenção de assinatura">
+            <button type="button" data-intent="sim" onclick="selecionarIntencaoFeedbackBeta('sim')" class="beta-intent-btn py-2 rounded-xl border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 font-semibold cursor-pointer transition" aria-pressed="false">Sim</button>
+            <button type="button" data-intent="talvez" onclick="selecionarIntencaoFeedbackBeta('talvez')" class="beta-intent-btn py-2 rounded-xl border border-slate-300 bg-white hover:bg-amber-50 text-slate-700 font-semibold cursor-pointer transition" aria-pressed="true">Talvez</button>
+            <button type="button" data-intent="nao" onclick="selecionarIntencaoFeedbackBeta('nao')" class="beta-intent-btn py-2 rounded-xl border border-slate-300 bg-white hover:bg-rose-50 text-slate-700 font-semibold cursor-pointer transition" aria-pressed="false">Não</button>
+          </div>
+        </div>
+
+        <div>
+          <label for="betaFbBestPart" class="block font-semibold text-slate-800 mb-1">3. O que mais ajudou na rotina do seu posto? <span class="text-slate-400 font-normal">(opcional)</span></label>
+          <textarea id="betaFbBestPart" maxlength="2000" rows="2" placeholder="Ex.: Montar a escala 5x2 em segundos, conferência de domingos, link para os frentistas..."
+            class="w-full border border-slate-300 rounded-xl p-2.5 outline-none focus:border-teal-600"></textarea>
+        </div>
+
+        <div>
+          <label for="betaFbBlocker" class="block font-semibold text-slate-800 mb-1">4. O que travou ou faltou? <span class="text-slate-400 font-normal">(opcional)</span></label>
+          <textarea id="betaFbBlocker" maxlength="2000" rows="2" placeholder="Conte qualquer dificuldade no cadastro, regra local ou recurso que você sentiu falta..."
+            class="w-full border border-slate-300 rounded-xl p-2.5 outline-none focus:border-teal-600"></textarea>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="fecharModalFeedbackBeta(true)"
+            class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold transition cursor-pointer">
+            Agora não
+          </button>
+          <button id="btnBetaFeedbackSubmit" type="submit"
+            class="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold transition cursor-pointer">
+            Enviar feedback
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ================= SPLASH BLOQUEANTE: ACEITE DE MARCO LEGAL E TERMOS ================= -->
   <div id="legalAcceptModal" class="hidden fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 z-[80] no-print">
     <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -1985,6 +2152,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=17"></script>
+  <script src="/static/app.js?v=18"></script>
 </body>
 </html>

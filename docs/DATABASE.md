@@ -20,7 +20,7 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 
 ---
 
-## 1. Schema das 18 Tabelas
+## 1. Schema das 19 Tabelas
 
 ### 1.1 `organizations` — Tenants (empresas/redes clientes)
 | Coluna | Tipo / Restrição | Padrão | Descrição |
@@ -33,6 +33,8 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 | `max_stations` | `INTEGER NOT NULL` | `1` | Limite de postos permitidos na organização. |
 | `promo_code` | `TEXT NOT NULL` | `''` | Cupom aplicado no signup (se houver). |
 | `billing_customer_id` | `TEXT NOT NULL` | `''` | Referência externa de cobrança (gateway). |
+| `complimentary_active`, `complimentary_until`, `complimentary_reason`, `complimentary_granted_by`, `complimentary_granted_at` | `INTEGER` / `TEXT` | `0` / `NULL` / `''` | Controle de Cortesia Beta com expiração automática (`_sync_expired_complimentary_if_needed`). |
+| `feedback_email_sent_at` | `TEXT` | `NULL` | Timestamp ISO-8601 UTC do último pedido de feedback do beta enviado por e-mail pelo `superadmin`. |
 | `suspended_reason`, `suspended_at` | `TEXT` | `''` / `NULL` | Motivo e timestamp de suspensão manual pelo `superadmin`. |
 | `created_at` | `TEXT NOT NULL` | — | Timestamp ISO-8601 UTC. |
 
@@ -186,6 +188,9 @@ Armazena cópias integrais de versões publicadas arquivadas por `/reopen` ou `/
 
 ### 1.18 `support_requests` — Chamados de suporte in-app e registros externos
 `id` (`INTEGER PK AUTOINCREMENT` / `SERIAL PRIMARY KEY`), `organization_id` (`FK -> organizations(id) ON DELETE SET NULL`, nullable), `station_id` (`FK -> stations(id) ON DELETE SET NULL`, nullable), `user_id` (`FK -> users(id) ON DELETE SET NULL`, nullable), `requester_name`, `requester_email`, `requester_phone`, `category` (`CHECK(category IN ('setup', 'escala', 'cobranca', 'bug', 'duvida'))`, padrão `'duvida'`), `subject`, `message`, `context_view`, `status` (`CHECK(status IN ('open', 'in_progress', 'resolved'))`, padrão `'open'`), `priority` (`CHECK(priority IN ('normal', 'high'))`, padrão `'normal'`), `admin_notes` (uso interno exclusivo do `superadmin`), `created_at`, `updated_at`, `resolved_at` (preenchido ao resolver e limpo ao reabrir). Índices: `idx_support_requests_org (organization_id)`, `idx_support_requests_status (status)` e `idx_support_requests_created (created_at)`.
+
+### 1.19 `beta_feedback` — Avaliações e coleta de feedback do Beta
+`id` (`INTEGER PK AUTOINCREMENT` / `SERIAL PRIMARY KEY`, incluída em `_PG_ID_TABLES`), `organization_id` (`FK -> organizations(id) ON DELETE SET NULL`, nullable), `station_id` (`FK -> stations(id) ON DELETE SET NULL`, nullable), `user_id` (`FK -> users(id) ON DELETE SET NULL`, nullable), `respondent_name` (`TEXT NOT NULL DEFAULT ''`), `respondent_email` (`TEXT NOT NULL DEFAULT ''`), `rating` (`INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5)`), `would_subscribe` (`TEXT NOT NULL DEFAULT 'talvez' CHECK(would_subscribe IN ('sim', 'talvez', 'nao'))`), `best_part` (`TEXT NOT NULL DEFAULT ''`), `improvement_or_blocker` (`TEXT NOT NULL DEFAULT ''`), `trigger_context` (`TEXT NOT NULL DEFAULT 'manual' CHECK(trigger_context IN ('first_publish', 'trial_ending', 'trial_expired', 'manual', 'email_link'))`), `admin_notes` (`TEXT NOT NULL DEFAULT ''`, uso interno exclusivo do `superadmin`), `created_at` (`TEXT NOT NULL`). Índices: `idx_beta_feedback_org (organization_id)` e `idx_beta_feedback_created (created_at)`.
 
 ---
 

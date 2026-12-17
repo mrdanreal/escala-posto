@@ -23,6 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 from database import (
+    BETA_FEEDBACK_VALID_INTENTS,
+    BETA_FEEDBACK_VALID_TRIGGERS,
     DB_INTEGRITY_ERRORS,
     DEFAULT_APP_SETTINGS,
     SUPPORT_VALID_CATEGORIES,
@@ -55,6 +57,8 @@ from billing import (
 )
 from mailer import (
     get_email_provider_info,
+    send_beta_feedback_invitation_email,
+    send_beta_feedback_notification_email,
     send_password_reset_email,
     send_schedule_published_email,
     send_support_request_notification_email,
@@ -115,6 +119,7 @@ PUBLIC_ACTION_WINDOW_SEC = 600
 MAX_SIGNUPS_PER_IP = 10
 MAX_WAITLIST_PER_IP = 10
 MAX_SUPPORT_PER_IP = 10
+MAX_FEEDBACK_PER_IP = 10
 MAX_PASSWORD_RESETS_PER_IP = 10
 PASSWORD_RESET_TTL_MINUTES = 60
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -541,6 +546,7 @@ def _format_org_summary(org_row) -> Optional[dict]:
         "complimentary_granted_by": comp["granted_by"],
         "complimentary_granted_at": comp["granted_at"],
         "beta_coupon_code": comp["beta_coupon_code"],
+        "feedback_email_sent_at": d.get("feedback_email_sent_at"),
         "created_at": d.get("created_at"),
         "suspended_reason": d.get("suspended_reason") or "",
         "suspended_at": d.get("suspended_at"),
@@ -629,6 +635,66 @@ def _is_superadmin(user: Optional[dict]) -> bool:
     return bool(user and user.get("role") == "superadmin")
 
 
+def _is_platform_org(conn, org_id: Optional[int]) -> bool:
+    if org_id is None:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM users WHERE organization_id = ? AND role = 'superadmin' LIMIT 1",
+        (org_id,),
+    ).fetchone()
+    return row is not None
+
+
+def _compute_billing_expired_lock(org_summary: Optional[dict], *, is_exempt: bool = False) -> bool:
+    if is_exempt or not org_summary:
+        return False
+    status = org_summary.get("status") or ""
+    billing_mode = org_summary.get("billing_mode") or ""
+    if status in ("active", "suspended") or billing_mode in ("active", "asaas_active", "complimentary", "suspended"):
+        return False
+    if status == "trial" and bool(org_summary.get("trial_expired")):
+        return True
+    if billing_mode == "complimentary_expired" or (bool(org_summary.get("complimentary_expired")) and status != "active"):
+        return True
+    return False
+
+
+def _has_org_submitted_beta_feedback(conn, org_id: Optional[int]) -> bool:
+    if org_id is None:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM beta_feedback WHERE organization_id = ? LIMIT 1",
+        (org_id,),
+    ).fetchone()
+    return row is not None
+
+
+def _assert_org_not_billing_expired(conn, user: dict) -> None:
+    if _is_superadmin(user):
+        return
+    org_id = user.get("organization_id")
+    if org_id is None or _is_platform_org(conn, org_id):
+        return
+    org_row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    if not org_row:
+        return
+    org_row = _sync_expired_complimentary_if_needed(conn, org_row)
+    org_summary = _format_org_summary(org_row)
+    if not _compute_billing_expired_lock(org_summary, is_exempt=False):
+        return
+    if org_summary.get("billing_mode") == "complimentary_expired" or org_summary.get("complimentary_expired"):
+        detail = (
+            "Seu período de cortesia beta foi encerrado. Seu histórico continua disponível para consulta, "
+            "mas gerar, editar, publicar ou exportar escalas exige efetivar uma assinatura em Plano & Assinatura."
+        )
+    else:
+        detail = (
+            "Seu período de teste gratuito foi encerrado. Seu histórico continua disponível para consulta, "
+            "mas gerar, editar, publicar ou exportar escalas exige efetivar uma assinatura em Plano & Assinatura."
+        )
+    raise HTTPException(status_code=402, detail=detail)
+
+
 def _build_user_context(conn, user_row) -> dict:
     raw = dict(user_row)
     u_dict = {
@@ -662,11 +728,17 @@ def _build_user_context(conn, user_row) -> dict:
     ).fetchone()
 
     is_superadmin = u_dict["role"] == "superadmin"
+    is_exempt = is_superadmin or _is_platform_org(conn, org_id)
+    org_summary = _format_org_summary(org_row)
     u_dict["station_ids"] = _get_user_station_ids(conn, u_dict["id"], u_dict["station_id"], u_dict["role"], org_id)
-    u_dict["organization"] = _format_org_summary(org_row)
+    u_dict["organization"] = org_summary
     u_dict["is_superadmin"] = is_superadmin
     u_dict["is_org_admin"] = u_dict["role"] in ("admin", "superadmin")
     u_dict["station_limit_exempt"] = is_superadmin
+    u_dict["billing_expired_lock"] = _compute_billing_expired_lock(org_summary, is_exempt=is_exempt)
+    u_dict["trial_days_remaining"] = org_summary["trial_days_remaining"] if org_summary else None
+    u_dict["complimentary_days_remaining"] = org_summary["complimentary_days_remaining"] if org_summary else None
+    u_dict["beta_feedback_submitted"] = _has_org_submitted_beta_feedback(conn, org_id)
     u_dict["active_terms_version"] = active_terms
     u_dict["accepted_terms_version"] = latest_acc["terms_version"] if latest_acc else None
     u_dict["accepted_terms_at"] = latest_acc["accepted_at"] if latest_acc else None
@@ -1202,6 +1274,19 @@ class SuperadminSupportRequestUpdatePayload(BaseModel):
     admin_notes: Optional[str] = Field(None, max_length=2000)
 
 
+class BetaFeedbackCreatePayload(BaseModel):
+    rating: int = Field(..., ge=1, le=5)
+    would_subscribe: str = Field("talvez", pattern="^(sim|talvez|nao)$")
+    best_part: str = Field("", max_length=2000)
+    improvement_or_blocker: str = Field("", max_length=2000)
+    trigger_context: str = Field("manual", pattern="^(first_publish|trial_ending|trial_expired|manual|email_link)$")
+    station_id: Optional[int] = None
+
+
+class SuperadminBetaFeedbackUpdatePayload(BaseModel):
+    admin_notes: str = Field("", max_length=2000)
+
+
 class PromoCampaignCreatePayload(BaseModel):
     code: str = Field(..., min_length=2, max_length=40)
     description: str = Field("", max_length=250)
@@ -1543,6 +1628,63 @@ def _dispatch_support_email(
             subject_line=subject_line,
             message=message,
             context_view=context_view,
+        )
+    except Exception as exc:
+        return {"sent": False, "provider": "error", "error": str(exc)}
+
+
+def _format_beta_feedback(row, *, include_admin_fields: bool = False) -> dict:
+    d = dict(row)
+    out = {
+        "id": int(d["id"]),
+        "organization_id": int(d["organization_id"]) if d.get("organization_id") is not None else None,
+        "station_id": int(d["station_id"]) if d.get("station_id") is not None else None,
+        "user_id": int(d["user_id"]) if d.get("user_id") is not None else None,
+        "organization_name": d.get("organization_name") or "",
+        "station_name": d.get("station_name") or "",
+        "respondent_name": d.get("respondent_name") or "",
+        "respondent_email": d.get("respondent_email") or "",
+        "rating": int(d["rating"]),
+        "would_subscribe": d.get("would_subscribe") or "talvez",
+        "best_part": d.get("best_part") or "",
+        "improvement_or_blocker": d.get("improvement_or_blocker") or "",
+        "trigger_context": d.get("trigger_context") or "manual",
+        "created_at": d.get("created_at") or "",
+    }
+    if include_admin_fields:
+        out["admin_notes"] = d.get("admin_notes") or ""
+    return out
+
+
+def _dispatch_beta_feedback_email(
+    *,
+    support_email: str,
+    feedback_id: int,
+    organization_name: str,
+    station_name: str,
+    respondent_name: str,
+    respondent_email: str,
+    rating: int,
+    would_subscribe: str,
+    best_part: str,
+    improvement_or_blocker: str,
+    trigger_context: str,
+) -> dict:
+    if not support_email:
+        return {"sent": False, "provider": "none", "error": "Sem destinatário de suporte."}
+    try:
+        return send_beta_feedback_notification_email(
+            to_email=support_email,
+            feedback_id=feedback_id,
+            organization_name=organization_name,
+            station_name=station_name,
+            respondent_name=respondent_name,
+            respondent_email=respondent_email,
+            rating=rating,
+            would_subscribe=would_subscribe,
+            best_part=best_part,
+            improvement_or_blocker=improvement_or_blocker,
+            trigger_context=trigger_context,
         )
     except Exception as exc:
         return {"sent": False, "provider": "error", "error": str(exc)}
@@ -2995,6 +3137,8 @@ def delete_station_absence(
 @app.post("/api/stations/{station_id}/generate")
 def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
+    with get_conn() as conn:
+        _assert_org_not_billing_expired(conn, user)
     if not req.shifts or not req.employees:
         raise HTTPException(status_code=400, detail="Cadastre ao menos 1 turno e 1 funcionário.")
     save_station_config(station_id, StationConfigPayload(shifts=req.shifts, employees=req.employees), user)
@@ -3156,6 +3300,7 @@ def update_saved_schedule(
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
+        _assert_org_not_billing_expired(conn, user)
         if (row["status"] or "draft") == "published":
             raise HTTPException(
                 status_code=409,
@@ -3468,6 +3613,7 @@ def publish_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
+        _assert_org_not_billing_expired(conn, user)
         st_row = _load_station_integration_row(conn, row["station_id"])
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
         audited = audit_schedule_consistency(json.loads(row["result_json"]), domain_shifts, domain_emps)
@@ -3500,6 +3646,7 @@ def reopen_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
+        _assert_org_not_billing_expired(conn, user)
         if (row["status"] or "draft") != "published":
             raise HTTPException(status_code=400, detail="A escala já está em rascunho.")
         # A versão publicada (com hash) vai para o histórico: reabrir nunca apaga o que a equipe recebeu.
@@ -3544,6 +3691,7 @@ def _load_schedule_for_write(conn, schedule_id: int, user: dict):
     if not row:
         raise HTTPException(status_code=404, detail="Escala não encontrada.")
     check_station_access(user, row["station_id"], write=True)
+    _assert_org_not_billing_expired(conn, user)
     return row
 
 
@@ -4305,6 +4453,7 @@ def export_schedule_integration_json(
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=False)
+        _assert_org_not_billing_expired(conn, user)
         st_row = conn.execute(
             "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
             (row["station_id"],),
@@ -4324,6 +4473,7 @@ def export_schedule_payroll_csv(
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=False)
+        _assert_org_not_billing_expired(conn, user)
         st_row = conn.execute(
             "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
             (row["station_id"],),
@@ -4421,6 +4571,7 @@ def export_schedule_rep_csv(
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=False)
+        _assert_org_not_billing_expired(conn, user)
         st_row = conn.execute(
             "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
             (row["station_id"],),
@@ -5390,6 +5541,327 @@ def superadmin_delete_support_request(request_id: int, user: dict = Depends(requ
     return {"ok": True}
 
 
+# ---------------------------------------------------------------------------
+# Feedback do Beta (Clientes + Superadmin + Convite por E-mail)
+# ---------------------------------------------------------------------------
+
+_BETA_FEEDBACK_SELECT_SQL = """
+    SELECT bf.*,
+           COALESCE(o.name, '') AS organization_name,
+           COALESCE(s.name, '') AS station_name
+    FROM beta_feedback bf
+    LEFT JOIN organizations o ON o.id = bf.organization_id
+    LEFT JOIN stations s ON s.id = bf.station_id
+"""
+
+
+@app.post("/api/beta-feedback", status_code=201)
+def create_beta_feedback(
+    payload: BetaFeedbackCreatePayload,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    ip = _get_client_ip(request)
+    _check_public_rate_limit(
+        "beta_feedback",
+        f"{user['id']}:{ip}",
+        MAX_FEEDBACK_PER_IP,
+        "Muitas avaliações enviadas em pouco tempo. Aguarde alguns minutos antes de tentar novamente.",
+    )
+    best_part = payload.best_part.strip()
+    improvement_or_blocker = payload.improvement_or_blocker.strip()
+    org_id = user.get("organization_id")
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_conn() as conn:
+        station_id = payload.station_id
+        station_name = ""
+        if station_id is not None:
+            st = conn.execute(
+                "SELECT id, name, organization_id FROM stations WHERE id = ?",
+                (station_id,),
+            ).fetchone()
+            if not st:
+                raise HTTPException(status_code=404, detail="Posto não encontrado.")
+            if st["organization_id"] != org_id:
+                raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
+            if user["role"] not in ("admin", "superadmin"):
+                allowed_ids = user.get("station_ids") or []
+                if station_id not in allowed_ids:
+                    raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
+            station_name = st["name"] or ""
+
+        org_row = (
+            conn.execute("SELECT name FROM organizations WHERE id = ?", (org_id,)).fetchone()
+            if org_id is not None
+            else None
+        )
+        org_name = org_row["name"] if org_row else ""
+        settings = _get_parsed_app_settings(conn)
+        support_email = settings["support_email"]
+
+        cur = conn.execute(
+            """
+            INSERT INTO beta_feedback (
+                organization_id, station_id, user_id, respondent_name, respondent_email,
+                rating, would_subscribe, best_part, improvement_or_blocker,
+                trigger_context, admin_notes, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+            """,
+            (
+                org_id,
+                station_id,
+                user["id"],
+                user["username"],
+                user.get("email") or "",
+                int(payload.rating),
+                payload.would_subscribe,
+                best_part,
+                improvement_or_blocker,
+                payload.trigger_context,
+                now_iso,
+            ),
+        )
+        row = conn.execute(f"{_BETA_FEEDBACK_SELECT_SQL} WHERE bf.id = ?", (cur.lastrowid,)).fetchone()
+
+    mail_res = _dispatch_beta_feedback_email(
+        support_email=support_email,
+        feedback_id=int(row["id"]),
+        organization_name=org_name,
+        station_name=station_name,
+        respondent_name=row["respondent_name"],
+        respondent_email=row["respondent_email"],
+        rating=int(row["rating"]),
+        would_subscribe=row["would_subscribe"],
+        best_part=row["best_part"],
+        improvement_or_blocker=row["improvement_or_blocker"],
+        trigger_context=row["trigger_context"],
+    )
+    return {
+        "ok": True,
+        "feedback": _format_beta_feedback(row, include_admin_fields=False),
+        "email_dispatched": bool(mail_res.get("sent")),
+    }
+
+
+@app.get("/api/beta-feedback/mine")
+def list_my_beta_feedback(user: dict = Depends(get_current_user)):
+    org_id = user.get("organization_id")
+    with get_conn() as conn:
+        if org_id is None:
+            rows = []
+        else:
+            rows = conn.execute(
+                f"{_BETA_FEEDBACK_SELECT_SQL} WHERE bf.organization_id = ? ORDER BY bf.created_at DESC, bf.id DESC LIMIT 50",
+                (org_id,),
+            ).fetchall()
+    return {
+        "submitted": len(rows) > 0,
+        "count": len(rows),
+        "feedbacks": [_format_beta_feedback(r, include_admin_fields=False) for r in rows],
+    }
+
+
+@app.get("/api/superadmin/beta-feedback")
+def superadmin_list_beta_feedback(
+    would_subscribe: Optional[str] = None,
+    q: Optional[str] = None,
+    organization_id: Optional[int] = None,
+    user: dict = Depends(require_superadmin),
+):
+    intent_filter = (would_subscribe or "").strip().lower()
+    if intent_filter and intent_filter not in BETA_FEEDBACK_VALID_INTENTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Filtro would_subscribe inválido. Use: {', '.join(BETA_FEEDBACK_VALID_INTENTS)}.",
+        )
+    q_filter = (q or "").strip().lower()
+
+    query = f"{_BETA_FEEDBACK_SELECT_SQL} WHERE 1=1"
+    params: list = []
+    if intent_filter:
+        query += " AND bf.would_subscribe = ?"
+        params.append(intent_filter)
+    if organization_id is not None:
+        query += " AND bf.organization_id = ?"
+        params.append(organization_id)
+    query += " ORDER BY bf.created_at DESC, bf.id DESC LIMIT 300"
+
+    with get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+        cnt_row = conn.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   AVG(rating) AS avg_r,
+                   SUM(CASE WHEN would_subscribe = 'sim' THEN 1 ELSE 0 END) AS sim_c,
+                   SUM(CASE WHEN would_subscribe = 'talvez' THEN 1 ELSE 0 END) AS talvez_c,
+                   SUM(CASE WHEN would_subscribe = 'nao' THEN 1 ELSE 0 END) AS nao_c
+            FROM beta_feedback
+            """
+        ).fetchone()
+        resp_row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT bf.organization_id) AS c
+            FROM beta_feedback bf
+            INNER JOIN organizations o ON o.id = bf.organization_id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM users u
+                WHERE u.organization_id = o.id AND u.role = 'superadmin'
+            )
+            """
+        ).fetchone()
+        customer_orgs_total = _count_customer_organizations(conn)
+
+    items = [_format_beta_feedback(r, include_admin_fields=True) for r in rows]
+    if q_filter:
+        items = [
+            it
+            for it in items
+            if q_filter
+            in " ".join(
+                [
+                    it["organization_name"],
+                    it["station_name"],
+                    it["respondent_name"],
+                    it["respondent_email"],
+                    it["best_part"],
+                    it["improvement_or_blocker"],
+                    it["admin_notes"],
+                    it["trigger_context"],
+                    it["would_subscribe"],
+                ]
+            ).lower()
+        ]
+
+    total = int((cnt_row["total"] if cnt_row else 0) or 0)
+    avg_rating = round(float(cnt_row["avg_r"]), 2) if cnt_row and cnt_row["avg_r"] is not None else None
+    orgs_responded = int((resp_row["c"] if resp_row else 0) or 0)
+    orgs_pending = max(0, customer_orgs_total - orgs_responded)
+
+    counts = {
+        "total": total,
+        "avg_rating": avg_rating,
+        "sim": int((cnt_row["sim_c"] if cnt_row else 0) or 0),
+        "talvez": int((cnt_row["talvez_c"] if cnt_row else 0) or 0),
+        "nao": int((cnt_row["nao_c"] if cnt_row else 0) or 0),
+        "orgs_responded": orgs_responded,
+        "orgs_pending": orgs_pending,
+    }
+    return {"feedbacks": items, "counts": counts}
+
+
+@app.put("/api/superadmin/beta-feedback/{feedback_id}")
+def superadmin_update_beta_feedback(
+    feedback_id: int,
+    payload: SuperadminBetaFeedbackUpdatePayload,
+    user: dict = Depends(require_superadmin),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM beta_feedback WHERE id = ?", (feedback_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Feedback do beta não encontrado.")
+        conn.execute(
+            "UPDATE beta_feedback SET admin_notes = ? WHERE id = ?",
+            (payload.admin_notes.strip(), feedback_id),
+        )
+        updated = conn.execute(f"{_BETA_FEEDBACK_SELECT_SQL} WHERE bf.id = ?", (feedback_id,)).fetchone()
+    return _format_beta_feedback(updated, include_admin_fields=True)
+
+
+@app.delete("/api/superadmin/beta-feedback/{feedback_id}")
+def superadmin_delete_beta_feedback(feedback_id: int, user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM beta_feedback WHERE id = ?", (feedback_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Feedback do beta não encontrado.")
+    return {"ok": True}
+
+
+@app.post("/api/superadmin/organizations/{org_id}/send-feedback-email")
+def superadmin_send_feedback_email(
+    org_id: int,
+    request: Request,
+    user: dict = Depends(require_superadmin),
+):
+    with get_conn() as conn:
+        org_row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not org_row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        admin_rows = conn.execute(
+            """
+            SELECT username, email
+            FROM users
+            WHERE organization_id = ? AND role = 'admin' AND email != ''
+            ORDER BY id ASC
+            """,
+            (org_id,),
+        ).fetchall()
+        if not admin_rows:
+            admin_rows = conn.execute(
+                """
+                SELECT username, email
+                FROM users
+                WHERE organization_id = ? AND email != ''
+                ORDER BY id ASC
+                """,
+                (org_id,),
+            ).fetchall()
+        recipients = []
+        seen_emails: set[str] = set()
+        first_name = ""
+        for ar in admin_rows:
+            em = (ar["email"] or "").strip().lower()
+            if em and em not in seen_emails:
+                seen_emails.add(em)
+                recipients.append(em)
+                if not first_name:
+                    first_name = (ar["username"] or "").strip()
+        if not recipients:
+            raise HTTPException(
+                status_code=400,
+                detail="Esta organização não possui administrador com e-mail cadastrado.",
+            )
+        settings = _get_parsed_app_settings(conn)
+        support_email = settings["support_email"]
+        org_name = org_row["name"]
+
+    base_url = (os.environ.get("APP_BASE_URL") or str(request.base_url)).strip().rstrip("/")
+    feedback_url = f"{base_url}#feedback" if base_url.endswith("/app") else f"{base_url}/app#feedback"
+    try:
+        mail_res = send_beta_feedback_invitation_email(
+            recipients,
+            organization_name=org_name,
+            recipient_name=first_name if len(recipients) == 1 else "",
+            feedback_url=feedback_url,
+            support_email=support_email,
+        )
+    except Exception:
+        mail_res = {"sent": False, "provider": "error", "error": "Falha ao enviar e-mail."}
+
+    if not mail_res.get("sent"):
+        raise HTTPException(
+            status_code=502,
+            detail="Não foi possível enviar o e-mail de pedido de feedback no momento. Tente novamente em instantes.",
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE organizations SET feedback_email_sent_at = ? WHERE id = ?",
+            (now_iso, org_id),
+        )
+    return {
+        "ok": True,
+        "organization_id": org_id,
+        "recipients": recipients,
+        "sent_count": len(recipients),
+        "feedback_url": feedback_url,
+        "feedback_email_sent_at": now_iso,
+        "email_dispatched": True,
+    }
+
+
 @app.get("/api/superadmin/launch-overview")
 def superadmin_launch_overview(user: dict = Depends(require_superadmin)):
     now_dt = datetime.now(timezone.utc)
@@ -5536,6 +6008,34 @@ def superadmin_launch_overview(user: dict = Depends(require_superadmin)):
         support_open = int((sup_row["open_c"] if sup_row else 0) or 0)
         support_resolved = int((sup_row["resolved_c"] if sup_row else 0) or 0)
         support_total_7d = int((sup_row["total_7d"] if sup_row else 0) or 0)
+
+        feedback_by_org: dict[int, int] = {}
+        bf_ratings_customers: list[int] = []
+        for bfr in conn.execute(
+            """
+            SELECT bf.organization_id, bf.rating
+            FROM beta_feedback bf
+            WHERE bf.organization_id IS NOT NULL
+              AND bf.organization_id != ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM users u
+                  WHERE u.organization_id = bf.organization_id AND u.role = 'superadmin'
+              )
+            ORDER BY bf.created_at DESC, bf.id DESC
+            """,
+            (platform_org_id,),
+        ).fetchall():
+            bf_oid = int(bfr["organization_id"])
+            bf_rating = int(bfr["rating"])
+            bf_ratings_customers.append(bf_rating)
+            if bf_oid not in feedback_by_org:
+                feedback_by_org[bf_oid] = bf_rating
+        beta_feedback_count = len(bf_ratings_customers)
+        beta_feedback_avg_rating = (
+            round(sum(bf_ratings_customers) / len(bf_ratings_customers), 2)
+            if bf_ratings_customers
+            else None
+        )
 
     setup_funnel = {
         "sem_turnos": 0,
@@ -5684,6 +6184,9 @@ def superadmin_launch_overview(user: dict = Depends(require_superadmin)):
                 "last_schedule_at": last_schedule_at,
                 "setup_stage": setup_stage,
                 "open_support_count": open_support_count,
+                "has_beta_feedback": oid in feedback_by_org,
+                "beta_feedback_rating": feedback_by_org.get(oid),
+                "feedback_email_sent_at": org_summary.get("feedback_email_sent_at"),
                 "needs_attention": len(attention_reasons) > 0,
                 "attention_reasons": attention_reasons,
             }
@@ -5713,6 +6216,8 @@ def superadmin_launch_overview(user: dict = Depends(require_superadmin)):
         "support_open": support_open,
         "support_total_7d": support_total_7d,
         "support_resolved": support_resolved,
+        "beta_feedback_count": beta_feedback_count,
+        "beta_feedback_avg_rating": beta_feedback_avg_rating,
         "crew_active_links": crew_active_links_total,
         "crew_ack_rate_pct": crew_ack_rate_pct,
     }
@@ -5938,6 +6443,8 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
             "SELECT id, name, code, billing_status, integration_auto_send FROM stations WHERE organization_id = ? ORDER BY id ASC",
             (org_id,),
         ).fetchall()
+        is_exempt_org = _is_superadmin(user) or _is_platform_org(conn, org_id)
+        beta_feedback_submitted = _has_org_submitted_beta_feedback(conn, org_id)
 
     org_summary = _format_org_summary(org_row)
     comp = _evaluate_org_complimentary(org_row)
@@ -5958,11 +6465,16 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
     show_subscribe_cta = (not is_superadmin) and billing_mode in ("trial", "past_due", "complimentary_expired")
     show_migrate_cta = (not is_superadmin) and billing_mode == "complimentary"
     payment_pending = _is_payment_pending(org_summary)
+    billing_expired_lock = _compute_billing_expired_lock(org_summary, is_exempt=is_exempt_org)
 
     return {
         "organization": org_summary,
         "billing_mode": billing_mode,
         "billing_label": org_summary["billing_label"],
+        "billing_expired_lock": billing_expired_lock,
+        "trial_days_remaining": org_summary["trial_days_remaining"],
+        "complimentary_days_remaining": org_summary["complimentary_days_remaining"],
+        "beta_feedback_submitted": beta_feedback_submitted,
         "payment_pending": payment_pending,
         "can_manage_billing": can_manage,
         "is_superadmin": is_superadmin,

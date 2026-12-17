@@ -345,3 +345,101 @@ def send_support_request_notification_email(
         f"Mensagem:\n{message}\n"
     )
     return send_email(to_email, subject, html, text)
+
+
+def send_beta_feedback_notification_email(
+    to_email: str,
+    *,
+    feedback_id: int,
+    organization_name: str = "",
+    station_name: str = "",
+    respondent_name: str = "",
+    respondent_email: str = "",
+    rating: int = 5,
+    would_subscribe: str = "talvez",
+    best_part: str = "",
+    improvement_or_blocker: str = "",
+    trigger_context: str = "manual",
+) -> dict[str, Any]:
+    intent_labels = {
+        "sim": "Sim, assinaria",
+        "talvez": "Talvez",
+        "nao": "Não assinaria agora",
+    }
+    trigger_labels = {
+        "first_publish": "Após 1ª escala publicada",
+        "trial_ending": "Banner de fim do período de teste",
+        "trial_expired": "Período de teste encerrado",
+        "manual": "Botão Avaliar Beta",
+        "email_link": "Link enviado por e-mail (/app#feedback)",
+    }
+    intent_lbl = intent_labels.get((would_subscribe or "talvez").strip().lower(), would_subscribe or "talvez")
+    trig_lbl = trigger_labels.get((trigger_context or "manual").strip().lower(), trigger_context or "manual")
+    org_display = organization_name.strip() if organization_name and organization_name.strip() else "Não informada"
+    station_display = station_name.strip() if station_name and station_name.strip() else "Não informado"
+    resp_display = respondent_name.strip() if respondent_name and respondent_name.strip() else "Não informado"
+    email_display = respondent_email.strip() if respondent_email and respondent_email.strip() else "Não informado"
+    best_display = best_part.strip() if best_part and best_part.strip() else "—"
+    blocker_display = improvement_or_blocker.strip() if improvement_or_blocker and improvement_or_blocker.strip() else "—"
+
+    subject = f"Escala Legal — Feedback Beta #{feedback_id} ({rating}/5 • {intent_lbl}) — {org_display}"
+    html = (
+        f"<p><strong>Novo feedback do beta #{feedback_id}</strong></p>"
+        "<ul>"
+        f"<li><strong>Organização:</strong> {html_lib.escape(org_display)}</li>"
+        f"<li><strong>Posto:</strong> {html_lib.escape(station_display)}</li>"
+        f"<li><strong>Respondente:</strong> {html_lib.escape(resp_display)} ({html_lib.escape(email_display)})</li>"
+        f"<li><strong>Nota:</strong> {int(rating)} / 5</li>"
+        f"<li><strong>Intenção de assinatura:</strong> {html_lib.escape(intent_lbl)}</li>"
+        f"<li><strong>Origem:</strong> {html_lib.escape(trig_lbl)}</li>"
+        "</ul>"
+        f"<p><strong>O que mais ajudou:</strong><br/>{html_lib.escape(best_display).replace(chr(10), '<br/>')}</p>"
+        f"<p><strong>O que travou ou faltou:</strong><br/>{html_lib.escape(blocker_display).replace(chr(10), '<br/>')}</p>"
+        "<p>Acesse o Painel Superadmin (&rarr; <strong>Feedback Beta</strong>) para registrar notas internas e acompanhar todas as avaliações.</p>"
+    )
+    text = (
+        f"Novo feedback do beta #{feedback_id}\n\n"
+        f"Organização: {org_display}\n"
+        f"Posto: {station_display}\n"
+        f"Respondente: {resp_display} ({email_display})\n"
+        f"Nota: {int(rating)} / 5\n"
+        f"Intenção de assinatura: {intent_lbl}\n"
+        f"Origem: {trig_lbl}\n\n"
+        f"O que mais ajudou:\n{best_display}\n\n"
+        f"O que travou ou faltou:\n{blocker_display}\n"
+    )
+    return send_email(to_email, subject, html, text)
+
+
+def send_beta_feedback_invitation_email(
+    to_emails: Union[str, list[str]],
+    *,
+    organization_name: str,
+    recipient_name: str = "",
+    feedback_url: str,
+    support_email: str = "suporte@escalalegal.com.br",
+) -> dict[str, Any]:
+    greeting = f"Olá, {recipient_name.strip()}!" if recipient_name and recipient_name.strip() else "Olá!"
+    safe_greeting = html_lib.escape(greeting)
+    safe_org = html_lib.escape(organization_name.strip() or "seu posto")
+    safe_url = html_lib.escape(feedback_url.strip())
+    safe_support = html_lib.escape((support_email or "suporte@escalalegal.com.br").strip())
+
+    subject = f"Escala Legal — Como está sendo sua experiência no beta? ({organization_name})"
+    html = (
+        f"<p>{safe_greeting}</p>"
+        f"<p>Queremos ouvir sua opinião sobre o uso do <strong>Escala Legal</strong> em <strong>{safe_org}</strong>.</p>"
+        "<p>Leva menos de <strong>30 segundos</strong> para dar sua nota, contar o que mais ajudou na rotina do posto e apontar o que ainda podemos melhorar.</p>"
+        f'<p><a href="{safe_url}">Clique aqui para responder o feedback rápido do beta</a></p>'
+        f'<p>Se preferir responder por e-mail ou precisar de ajuda, escreva para <a href="mailto:{safe_support}">{safe_support}</a>.</p>'
+        "<p>Muito obrigado por ajudar a construir o Escala Legal!<br/>Equipe Escala Legal</p>"
+    )
+    text = (
+        f"{greeting}\n\n"
+        f"Queremos ouvir sua opinião sobre o uso do Escala Legal em {organization_name}.\n"
+        "Leva menos de 30 segundos para responder nosso feedback rápido do beta:\n"
+        f"{feedback_url}\n\n"
+        f"Se preferir responder por e-mail ou precisar de ajuda, escreva para {support_email}.\n\n"
+        "Equipe Escala Legal\n"
+    )
+    return send_email(to_emails, subject, html, text)

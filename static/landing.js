@@ -84,6 +84,16 @@
     });
   }
 
+  function applyDynamicTrialDays(cfg) {
+    const raw = cfg && cfg.default_trial_days;
+    const days = Number(raw);
+    if (!Number.isFinite(days) || days < 1 || days > 365) return;
+    const text = String(Math.floor(days));
+    document.querySelectorAll("[data-trial-days]").forEach((el) => {
+      el.textContent = text;
+    });
+  }
+
   function applyWaitlistLandingCtas(cfg) {
     if (!cfg || !cfg.signup_limit_reached || cfg.public_signup_enabled === false) return;
     const links = document.querySelectorAll('a[href="/app#signup"]');
@@ -91,7 +101,7 @@
       const firstSpan = typeof link.querySelector === "function" ? link.querySelector("span") : null;
       if (firstSpan && /testar|começar|criar conta/i.test(firstSpan.textContent || "")) {
         firstSpan.textContent = "Entrar na fila de espera";
-      } else if (!firstSpan && /testar|começar|criar conta/i.test(link.textContent || "")) {
+      } else if (/testar|começar|criar conta/i.test(link.textContent || "")) {
         link.textContent = "Entrar na fila de espera";
       }
     });
@@ -102,6 +112,7 @@
       const res = await fetch("/api/public/signup-config", { cache: "no-store" });
       if (!res.ok) return;
       const cfg = await res.json();
+      applyDynamicTrialDays(cfg);
       applyWaitlistLandingCtas(cfg);
       const email = (cfg && cfg.support_email || "").trim();
       if (!email) return;

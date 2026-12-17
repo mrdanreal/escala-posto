@@ -43,12 +43,21 @@ _PG_ID_TABLES = frozenset({
     "password_reset_tokens",
     "waitlist_leads",
     "support_requests",
+    "beta_feedback",
 })
 
 WAITLIST_VALID_STATUSES: tuple[str, ...] = ("pending", "contacted", "invited", "archived")
 SUPPORT_VALID_CATEGORIES: tuple[str, ...] = ("setup", "escala", "cobranca", "bug", "duvida")
 SUPPORT_VALID_STATUSES: tuple[str, ...] = ("open", "in_progress", "resolved")
 SUPPORT_VALID_PRIORITIES: tuple[str, ...] = ("normal", "high")
+BETA_FEEDBACK_VALID_INTENTS: tuple[str, ...] = ("sim", "talvez", "nao")
+BETA_FEEDBACK_VALID_TRIGGERS: tuple[str, ...] = (
+    "first_publish",
+    "trial_ending",
+    "trial_expired",
+    "manual",
+    "email_link",
+)
 
 DEFAULT_APP_SETTINGS: dict[str, str] = {
     "default_trial_days": "14",
@@ -457,6 +466,7 @@ def init_db():
                 complimentary_granted_by TEXT NOT NULL DEFAULT '',
                 complimentary_granted_at TEXT,
                 beta_coupon_code TEXT NOT NULL DEFAULT '',
+                feedback_email_sent_at TEXT,
                 created_at TEXT NOT NULL,
                 suspended_reason TEXT NOT NULL DEFAULT '',
                 suspended_at TEXT
@@ -700,6 +710,22 @@ def init_db():
                 resolved_at TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS beta_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL,
+                station_id INTEGER REFERENCES stations(id) ON DELETE SET NULL,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                respondent_name TEXT NOT NULL DEFAULT '',
+                respondent_email TEXT NOT NULL DEFAULT '',
+                rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+                would_subscribe TEXT NOT NULL DEFAULT 'talvez' CHECK(would_subscribe IN ('sim', 'talvez', 'nao')),
+                best_part TEXT NOT NULL DEFAULT '',
+                improvement_or_blocker TEXT NOT NULL DEFAULT '',
+                trigger_context TEXT NOT NULL DEFAULT 'manual' CHECK(trigger_context IN ('first_publish', 'trial_ending', 'trial_expired', 'manual', 'email_link')),
+                admin_notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_crew_notifications_emp ON crew_notifications(station_id, employee_ext_id);
             CREATE INDEX IF NOT EXISTS idx_crew_requests_station ON crew_requests(station_id, status);
             CREATE INDEX IF NOT EXISTS idx_legal_acceptances_user ON legal_acceptances(user_id, terms_version);
@@ -710,6 +736,8 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_support_requests_org ON support_requests(organization_id);
             CREATE INDEX IF NOT EXISTS idx_support_requests_status ON support_requests(status);
             CREATE INDEX IF NOT EXISTS idx_support_requests_created ON support_requests(created_at);
+            CREATE INDEX IF NOT EXISTS idx_beta_feedback_org ON beta_feedback(organization_id);
+            CREATE INDEX IF NOT EXISTS idx_beta_feedback_created ON beta_feedback(created_at);
             """
         )
 
@@ -743,6 +771,8 @@ def init_db():
             conn.execute("ALTER TABLE organizations ADD COLUMN complimentary_granted_at TEXT")
         if "beta_coupon_code" not in org_cols:
             conn.execute("ALTER TABLE organizations ADD COLUMN beta_coupon_code TEXT NOT NULL DEFAULT ''")
+        if "feedback_email_sent_at" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN feedback_email_sent_at TEXT")
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_organizations_billing_cust ON organizations(billing_customer_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_organizations_billing_sub ON organizations(billing_subscription_id)")

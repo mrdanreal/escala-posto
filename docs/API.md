@@ -15,12 +15,12 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | --- | --- |
 | `400` | Regra de negócio/CLT violada (férias < 5 dias ou 2 dias pré-feriado, CPF mod11 inválido, CPF/matrícula duplicado, escala inviável, publicação com `error_count > 0`, limite `max_stations` da organização atingido, token de reset expirado/inválido, motivo de retificação < 5 chars). |
 | `401` | Cookie ausente/expirado, credenciais inválidas, `X-Crew-Token` inválido/revogado ou `Bearer` API Token inválido. |
-| `402` | Gate comercial: integrações pagas (webhook, API Pull, rotação de segredos/tokens, `auto_send`) exigem `stations.billing_status == 'active'`. |
+| `402` | Gate comercial: (1) trava de vencimento do trial (`status == 'trial'` com `trial_expired == True`) ou cortesia vencida sem assinatura paga ativa (`complimentary_expired == True` / `billing_mode == 'complimentary_expired'`) bloqueando geração, edição manual, publicação, reabertura, reparo/retificação e exportações JSON/CSV/REP-P (nunca bloqueia `superadmin`, leitura/histórico, `/api/billing/*`, `/api/support/*`, `/api/beta-feedback/*` ou `/equipe`); (2) integrações pagas (webhook, API Pull, rotação de segredos/tokens, `auto_send`) que exigem `stations.billing_status == 'active'`; (3) criação de novo posto acima de `organizations.max_stations` para `admin` cliente. |
 | `403` | RBAC, recurso de outra `organization_id`, organização com `status == 'suspended'`, cadastro público desabilitado ou escrita por `usuario`. |
 | `404` | Organização, posto, escala, frentista, campanha, solicitação, notificação ou competência `YYYY-MM` não encontrada. |
 | `409` | Conflito de estado/imutabilidade: `PUT` em escala `published`, alteração de dia `< cutoff_date` no reparo/retificação, `terms_version` desatualizada no signup/aceite legal, ou solicitação `pending` duplicada no `/equipe`. |
 | `428` | `Precondition Required`: aceite do Marco Legal / Termos de Uso vigente (`app_settings.active_terms_version`) pendente para o usuário. |
-| `429` | Rate limit em memória atingido (login: 5/5 min por `(IP, user)` ou 15/5 min por `IP`; signup e forgot-password: 10/5 min por `IP`). |
+| `429` | Rate limit em memória atingido (login: 5/5 min por `(IP, user)` ou 15/5 min por `IP`; signup, waitlist, suporte, feedback beta e forgot-password: por `IP` / `(user, IP)`). |
 
 ---
 
@@ -35,7 +35,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `GET` | `/equipe` | Público | Serve o App mobile da equipe (`static/crew.html`). |
 | `POST` | `/api/login` | Público (rate limit) | Autentica `{username, password}` e define cookie `escala_session` (7 dias). |
 | `POST` | `/api/logout` | Público | Remove cookie `escala_session`. |
-| `GET` | `/api/me` | Autenticado | Contexto completo do usuário (`role`, `organization`, `station_ids`, `legal_acceptance_required`, `active_terms_version`, `must_change_password`). |
+| `GET` | `/api/me` | Autenticado | Contexto completo do usuário (`role`, `organization`, `station_ids`, `legal_acceptance_required`, `active_terms_version`, `must_change_password`, `billing_expired_lock`, `trial_days_remaining`, `complimentary_days_remaining`, `beta_feedback_submitted`). Campos equivalentes também expostos em `POST /api/login` e `GET /api/billing/status`. |
 | `POST` | `/api/change-password` | Autenticado | Troca a própria senha (`{current_password, new_password >= 6}`) e zera `must_change_password`. |
 | `GET` | `/api/public/signup-config` | Público | Retorna `public_signup_enabled`, `public_signup_open`, `signup_limit_reached`, `signup_spots_limited`, `beta_invite_allowed`, `default_trial_days`, `default_max_stations_trial`, `active_terms_version`, `support_email` e `legal_terms`. |
 | `POST` | `/api/public/waitlist` | Público (rate limit) | Registra ou atualiza de forma idempotente (por `LOWER(email)` enquanto `status='pending'`) interesse na fila de espera (`{name, station_name, email, whatsapp?, source?}`) em `waitlist_leads` e dispara e-mail *best-effort* para `support_email` e para o interessado. |
@@ -128,17 +128,23 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `GET` | `/api/superadmin/waitlist` | `superadmin` | Lista leads da fila de espera (`waitlist_leads`, mais recentes primeiro), com `pending_count`, `total_count`, `counts_by_status` e filtro opcional `?status=`. |
 | `PUT` | `/api/superadmin/waitlist/{lead_id}` | `superadmin` | Atualiza `status` (`pending`, `contacted`, `invited`, `archived`) e/ou `notes` de um lead da fila de espera. |
 | `DELETE` | `/api/superadmin/waitlist/{lead_id}` | `superadmin` | Remove um lead (teste/spam) de `waitlist_leads`. |
-| `GET` | `/api/superadmin/launch-overview` | `superadmin` | Painel de andamento do lançamento (exclui a organização técnica da plataforma): `summary` (clientes totais, cota do lote, setup vs. ativados, buckets comerciais, fila de espera, suporte, `/equipe` e taxa de ciência), `setup_funnel` (6 etapas mutuamente exclusivas) e `clients` ordenados por `needs_attention` / chamados abertos / cadastro. |
+| `GET` | `/api/superadmin/launch-overview` | `superadmin` | Painel de andamento do lançamento (exclui a organização técnica da plataforma): `summary` (clientes totais, cota do lote, setup vs. ativados, buckets comerciais, fila de espera, suporte, `/equipe`, taxa de ciência, `beta_feedback_count` e `beta_feedback_avg_rating`), `setup_funnel` (6 etapas mutuamente exclusivas) e `clients` ordenados por `needs_attention` / chamados abertos / cadastro (com `has_beta_feedback`, `beta_feedback_rating` e `feedback_email_sent_at`). |
 | `GET` | `/api/superadmin/support-requests` | `superadmin` | Lista chamados de suporte (`?status=&category=&q=&organization_id=`) com contadores (`total`, `open`, `in_progress`, `resolved`, `last_7d`, `last_30d`), organização, posto e `admin_notes`. |
 | `POST` | `/api/superadmin/support-requests` | `superadmin` | Registro manual de atendimento externo (WhatsApp/e-mail), opcionalmente vinculado a `organization_id`/`station_id`, retornando `201`. |
 | `PUT` | `/api/superadmin/support-requests/{request_id}` | `superadmin` | Atualiza `status` (preenchendo/limpando `resolved_at`), `priority` (`normal`/`high`) e `admin_notes`. |
 | `DELETE` | `/api/superadmin/support-requests/{request_id}` | `superadmin` | Remove chamado de `support_requests`. |
+| `GET` | `/api/superadmin/beta-feedback` | `superadmin` | Lista avaliações do beta (`?would_subscribe=&q=&organization_id=`) com contadores (`total`, `avg_rating`, `sim`, `talvez`, `nao`, `orgs_responded`, `orgs_pending`), dados da organização/posto e `admin_notes`. |
+| `PUT` | `/api/superadmin/beta-feedback/{feedback_id}` | `superadmin` | Atualiza `admin_notes` (uso interno) de um feedback do beta. |
+| `DELETE` | `/api/superadmin/beta-feedback/{feedback_id}` | `superadmin` | Remove registro de `beta_feedback`. |
+| `POST` | `/api/superadmin/organizations/{org_id}/send-feedback-email` | `superadmin` | Envia e-mail cordial de pedido de feedback via `mailer.py` para o(s) administrador(es) da organização com link direto `{APP_BASE_URL}/app#feedback` e grava `organizations.feedback_email_sent_at`. |
 
-### 2.8 Suporte In-App para Clientes (2 rotas)
+### 2.8 Suporte In-App e Coleta de Feedback do Beta para Clientes (4 rotas)
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
 | `POST` | `/api/support/requests` | Autenticado (rate limit) | Abre chamado de suporte (`category`, `subject`, `message`, `requester_phone?`, `station_id?`, `context_view?`) com validação de pertencimento do posto à organização, envio *best-effort* de e-mail para `support_email` e retorno `201` (sem `admin_notes`). |
 | `GET` | `/api/support/requests/mine` | Autenticado | Lista os últimos 50 chamados da organização do usuário (sem expor `admin_notes`) e o `support_email` vigente. |
+| `POST` | `/api/beta-feedback` | Autenticado (rate limit `MAX_FEEDBACK_PER_IP`) | Registra avaliação rápida do beta (`rating` 1–5, `would_subscribe` `sim`/`talvez`/`nao`, `best_part`, `improvement_or_blocker`, `trigger_context`, `station_id?` validado na org), dispara e-mail *best-effort* para `support_email` e retorna `201` (sem `admin_notes`). Nunca bloqueado pela trava `402`. |
+| `GET` | `/api/beta-feedback/mine` | Autenticado | Indica se a organização já enviou feedback (`submitted`, `count`) e lista os envios da própria organização (sem `admin_notes`). |
 
 ---
 
