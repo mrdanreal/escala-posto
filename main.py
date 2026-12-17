@@ -159,6 +159,8 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     if request.url.path.startswith("/api/") or request.url.path == "/health":
         response.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith("/static/media/"):
+        response.headers["Cache-Control"] = "public, max-age=86400"
     elif request.url.path in ("/", "/app", "/app/", "/equipe") or request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache"
     return response
