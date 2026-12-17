@@ -18,13 +18,14 @@ from typing import Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 from database import (
     DB_INTEGRITY_ERRORS,
     DEFAULT_APP_SETTINGS,
+    check_db_connection,
     get_app_secret,
     get_conn,
     get_db_backend,
@@ -147,7 +148,7 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") or request.url.path == "/health":
         response.headers["Cache-Control"] = "no-store"
     elif request.url.path in ("/", "/app", "/app/", "/equipe") or request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache"
@@ -1318,6 +1319,24 @@ def reset_password_redirect(token: Optional[str] = None):
         encoded = urllib.parse.quote(raw_token, safe="")
         return RedirectResponse(url=f"/app#reset-token={encoded}", status_code=302)
     return RedirectResponse(url="/app#reset", status_code=302)
+
+
+@app.get("/health")
+@app.head("/health", include_in_schema=False)
+def health_check(request: Request):
+    try:
+        db_ok = bool(check_db_connection())
+    except Exception:
+        db_ok = False
+    status_code = 200 if db_ok else 503
+    if request.method == "HEAD":
+        return Response(status_code=status_code, media_type="application/json")
+    payload = (
+        {"status": "ok", "database": "ok"}
+        if db_ok
+        else {"status": "error", "database": "unavailable"}
+    )
+    return JSONResponse(content=payload, status_code=status_code)
 
 
 def _normalize_email(raw: str, required: bool = False) -> str:

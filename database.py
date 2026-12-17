@@ -301,6 +301,28 @@ def get_conn():
     return conn
 
 
+def check_db_connection() -> bool:
+    """Executa uma consulta leve (SELECT 1) para validar conectividade com SQLite ou PostgreSQL."""
+    conn = None
+    try:
+        with get_conn() as conn:
+            cur = conn.execute("SELECT 1")
+            try:
+                row = cur.fetchone()
+            finally:
+                if hasattr(cur, "close"):
+                    cur.close()
+            return row is not None
+    except Exception:
+        return False
+    finally:
+        if conn is not None and hasattr(conn, "close"):
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def get_table_columns(conn, table_name: str) -> set[str]:
     if getattr(conn, "backend", "sqlite") == "postgresql":
         rows = conn.execute(

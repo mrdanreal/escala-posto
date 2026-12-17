@@ -15,7 +15,10 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
     --proxy-headers \
     --forwarded-allow-ips=127.0.0.1,::1,10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10
   ```
-- **Healthcheck:** `GET /` (serve `static/landing.html`; **não existe** endpoint `/health` dedicado que valide conectividade com o banco).
+- **Healthcheck e monitoramento externo:**
+  - `railway.json` mantém `healthcheckPath: "/"` (serve `static/landing.html`).
+  - A aplicação expõe o endpoint público leve **`GET /health`** (com suporte a **`HEAD /health`**) que testa conectividade real com o banco (`SELECT 1`, compatível com SQLite e PostgreSQL), sem autenticação, sem rate limit e com `Cache-Control: no-store`: retorna `200` (`{"status": "ok", "database": "ok"}`) quando saudável e `503` (`{"status": "error", "database": "unavailable"}`) se o banco falhar, sem expor credenciais, DSN ou stack traces.
+  - Para monitores externos gratuitos (ex.: UptimeRobot, Better Stack, Healthchecks), aponte probes periódicos (`GET` ou `HEAD` a cada 1–5 min) para `https://<seu-dominio-publico>/health`.
 - **Restart policy:** `ON_FAILURE`
 - **Réplicas / Workers:**
   - **Com SQLite (`DATABASE_URL` vazia):** **OBRIGATÓRIO manter exatamente 1 réplica / 1 worker** (SQLite em volume local `/data/escala.db`).
@@ -33,12 +36,15 @@ Configuração definida em `railway.json` e `.python-version` (`3.12`):
 3. **E-mail transacional (opcional, mas obrigatório para reset de senha e e-mail automático de escala em produção):**
    - Definir `RESEND_API_KEY` + `MAIL_FROM` **ou** `SMTP_HOST` + `SMTP_PORT` + `SMTP_USER` + `SMTP_PASSWORD`. Sem nenhum dos dois, `mailer.py` opera em `log_fallback` (não entrega e-mails externos).
 4. **Validação pós-deploy:**
+   - `GET /health` e `HEAD /health` retornam `200 OK` (no `GET`, `{"status": "ok", "database": "ok"}` com `Cache-Control: no-store`).
    - `GET /`, `GET /app` e `GET /equipe` retornam `200 OK`.
    - `GET /api/public/signup-config` retorna JSON com `active_terms_version` e `public_signup_enabled`.
    - Login como `admin` (`superadmin`) via HTTPS gera cookie `escala_session` com `HttpOnly`, `SameSite=Lax` e `Secure`.
    - Confirmar persistência dos dados após restart do container.
 
 > **PERIGO — `popular_teste.py`:** **NUNCA** executar `python popular_teste.py` contra o banco de produção. O script executa `DELETE` em `schedules`, `employees`, `shifts`, `users` (não-admin) e `stations` (disparando `ON DELETE CASCADE` em versões, tokens `/equipe`, avisos e solicitações) e cria contas fictícias com senha `senha123`.
+>
+> **Trava de segurança ativa:** ao iniciar, `popular_teste.py` recusa a execução (exit code `1`, antes de importar/conectar ao banco) sempre que `DATABASE_URL` estiver definida no ambiente. Uso intencional exclusivamente em **desenvolvimento/homologação** com `DATABASE_URL` exige dupla confirmação explícita: `ALLOW_DESTRUCTIVE_SEED=I_UNDERSTAND python popular_teste.py --allow-database-url`.
 
 ---
 
@@ -166,7 +172,7 @@ python -c "import sqlite3; c=sqlite3.connect('/data/escala-backup-YYYYMMDD-HHMMS
 3. **Webhooks e e-mails síncronos, sem fila e sem retry:** `_dispatch_webhook()` (`timeout=5s`) e `mailer.send_email()` (`Resend 8s`, `SMTP 10s`) rodam sincronamente dentro de `/signup`, `/forgot-password`, `/publish` e `/retify`. Se o provedor externo falhar, o resultado volta no JSON (ou log warning em `escala.mailer`) e não há reenvio automático.
 4. **E-mail em `log_fallback` se sem credenciais:** sem `RESEND_API_KEY` nem `SMTP_HOST`, `mailer.py` retorna `{"sent": True, "provider": "log_fallback"}` e grava apenas no log e em `_dev_outbox` em memória — usuários não receberão o link de reset de senha na caixa de entrada.
 5. **Rate limiting em memória:** `_login_failures` e `_public_rate_limits` ficam na RAM do processo e zeram a cada restart/deploy.
-6. **Cache HTTP:** `security_headers_middleware` aplica `Cache-Control: no-cache` em `/`, `/app`, `/app/`, `/equipe` e `/static/*`, e `no-store` em `/api/*`.
+6. **Cache HTTP:** `security_headers_middleware` aplica `Cache-Control: no-cache` em `/`, `/app`, `/app/`, `/equipe` e `/static/*`, e `no-store` em `/api/*` e `/health`.
 7. **Dependências externas no navegador:** `landing.html`, `index.html` e `crew.html` carregam Tailwind CSS CDN (`https://cdn.tailwindcss.com`) e Google Fonts.
 8. **CPU do OR-Tools CP-SAT:** `generate_schedule` (`15s`) e `plan_schedule_repair` (`10s`, `8` workers) competem por CPU se várias organizações gerarem escalas simultaneamente na mesma instância.
 
