@@ -37,6 +37,7 @@ jobs:
       - name: Checar sintaxe do frontend
         run: |
           node --check static/landing.js
+          node --check static/splash.js
           node --check static/app.js
           node --check static/crew.js
 

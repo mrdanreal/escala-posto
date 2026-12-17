@@ -24,7 +24,7 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 - **Persistência (dual backend):** **PostgreSQL** (`psycopg2-binary` via `DATABASE_URL`) ou **SQLite3** nativo (`<DATA_DIR>/escala.db`, padrão local/single-instance)
 - **Cobrança & E-mail Transacional:** Asaas API v3 (`billing.py`), Resend API (`RESEND_API_KEY`), SMTP (`SMTP_HOST`) ou `log_fallback` em desenvolvimento
 - **Frontend:** HTML + Tailwind CSS (CDN) + Vanilla JS (sem build step) — Landing Page pública (`/`), SPA de gestão (`/app`) e App da Equipe (`/equipe`)
-- **Testes:** `pytest` + `httpx` (FastAPI `TestClient`) — **152 testes** em 16 arquivos
+- **Testes:** `pytest` + `httpx` (FastAPI `TestClient`) — **155 testes** em 17 arquivos
 - **Deploy:** Railway (`railway.json`, builder `RAILPACK`, PostgreSQL gerenciado ou Volume `/data`)
 
 ---
@@ -40,10 +40,10 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 | `repair.py` | Reparo mid-month em CP-SAT (`plan_schedule_repair`) com isolamento `5x2`/`12x36` e fronteira via `carryover_snapshot`, assistente de cobertura pontual (`coverage_candidates`) e diff por funcionário (`diff_schedules`). |
 | `legal.py` | Texto estruturado e versionado do Marco Legal Trabalhista e Termos de Uso (`DEFAULT_TERMS_VERSION = "2026.2"`). |
 | `mailer.py` | Provedor transacional de e-mail (Resend, SMTP ou `log_fallback` com `_dev_outbox`): boas-vindas, reset de senha, avisos *best-effort* da fila de espera (`waitlist_leads`), suporte e Feedback Beta (resumo para suporte + convite cordial com deep-link `/app#feedback`) e notificação de escala publicada/retificada. |
-| `static/landing.html`, `static/landing.js` | Landing Page pública servida em `/` (proposta de valor 5x2/12x36, EC 141/2026, tabela de planos Mensal/Anual -20%, prazo de trial dinâmico via `data-trial-days`, FAQ, CTAs para `/app` coerentes com fila de espera). |
+| `static/landing.html`, `static/landing.js`, `static/splash.js`, `static/media/` | Landing Page pública servida em `/` (proposta de valor 5x2/12x36, EC 141/2026, tabela de planos Mensal/Anual -20%, prazo de trial dinâmico via `data-trial-days`, FAQ, CTAs para `/app` coerentes com fila de espera e vídeo de splash 720p sob demanda e automático para visitantes do Google Ads / `?splash=1`). |
 | `static/index.html`, `static/app.js`, `static/styles.css` | SPA de gestão servida em `/app` (Login/Signup/Fila de Espera/Reset de senha, modal de Marco Legal, banners de contagem regressiva e trava de vencimento do trial/cortesia + modal `402`, modal rápido de Feedback Beta com deep-link `/app#feedback`, barra *"Próximo passo"*, Início, Wizard Nova Escala, Escala & Mural, Reparo/Retificação, Férias & Atestados, Equipe & Turnos, Histórico, Plano & Assinatura, Administração e Painel Superadmin com abas *Lançamento*, *Suporte*, *Feedback Beta*, *Contas* e *Fila de Espera*). |
 | `static/crew.html`, `static/crew.js` | App mobile da equipe servido em `/equipe`. |
-| `tests/` | **152 testes automatizados** em 16 arquivos: `test_solver.py` (28), `test_api.py` (21), `test_overview_ui.py` (11), `test_backup.py` (10), `test_billing_asaas_beta.py` (9), `test_phase2_saas.py` (9), `test_beta_trial_lock_and_feedback.py` (9), `test_ux_conducao.py` (8), `test_health_and_seed_guard.py` (7), `test_ui_ctas.py` (7), `test_repair_flow.py` (6), `test_signup_org_limit.py` (6), `test_waitlist.py` (6), `test_landing_and_routing.py` (5), `test_virada_escala_externa.py` (5) e `test_launch_dashboard_and_support.py` (5). |
+| `tests/` | **155 testes automatizados** em 17 arquivos: `test_solver.py` (28), `test_api.py` (21), `test_overview_ui.py` (11), `test_backup.py` (10), `test_billing_asaas_beta.py` (9), `test_phase2_saas.py` (9), `test_beta_trial_lock_and_feedback.py` (9), `test_ux_conducao.py` (8), `test_health_and_seed_guard.py` (7), `test_ui_ctas.py` (7), `test_repair_flow.py` (6), `test_signup_org_limit.py` (6), `test_waitlist.py` (6), `test_landing_and_routing.py` (5), `test_virada_escala_externa.py` (5), `test_launch_dashboard_and_support.py` (5) e `test_splash_video.py` (3). |
 | `scripts/backup_r2.py` | CLI de backup criptografado (`pg_dump` → AES-256/HMAC → Cloudflare R2), restauração e verificação de integridade SHA-256 (stdlib pura para backup/restore). |
 | `popular_teste.py` | Script **destrutivo** de demonstração/desenvolvimento (apaga dados e gera 4 postos fictícios). **Nunca executar em produção** — trava ativa bloqueia execução com `DATABASE_URL` definida (exit code `1`), salvo dupla confirmação explícita em dev/homologação (`ALLOW_DESTRUCTIVE_SEED=I_UNDERSTAND python popular_teste.py --allow-database-url`). |
 | `railway.json`, `.python-version`, `requirements.txt`, `pytest.ini` | Configuração de runtime, dependências, testes e deploy no Railway. |
@@ -85,7 +85,7 @@ Acesse:
 
 > No primeiro boot sem `ADMIN_INITIAL_PASSWORD`, o usuário inicial nasce como **`superadmin`** com login `admin` / `admin123` (`must_change_password = 1`).
 
-### Executando os Testes (152 testes)
+### Executando os Testes (155 testes)
 ```bash
 python -m pytest -v
 ```
