@@ -219,12 +219,16 @@ PY
 - **Verificações com o gerente:**
   1. Capacidade mínima 5x2 (cada frentista trabalha no máx. 5/7 dias; domingos `F 1x1`, `M 2x1`; férias/atestados abatem o teto semanal).
   2. OJ 360: com 2+ turnos incluindo turno noturno `> 6h` computadas, frentistas sem `fixed_shift` não podem pegar esse turno salvo `allow_8h_revezamento_cct=True`.
-  3. Carryover (`prev_consecutive_days` / `prev_sundays_streak`) travando os primeiros dias.
+  3. **Carryover e fluxo condicional de virada (Etapa 1 e Etapa 2, PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)):** conferir se `prev_consecutive_days`, `prev_sundays_streak`, `prev_last_shift_end_offset_min` (11h / janela 24h / Súmula 110 na `5x2` ou 36h na `12x36`) ou `prev_iso_week_days_worked`/`prev_iso_week_units_worked` (semana ISO parcial quando `start_date` não é segunda-feira) estão travando os primeiros dias ou o 1º domingo.
+     - Na **Etapa 1**, sem escala anterior no sistema, o padrão é *"Começar do zero"*; só escolha *"Já existe uma escala rodando"* quando o posto vier de escala externa. Quando existe escala interna encerrada em `start_date - 1`, `GET /api/stations/{id}/carryover` prioriza `published` sobre `draft` e exibe alerta se a origem for um rascunho ainda não publicado.
+     - Na **Etapa 2**, o bloco condicional *"Continuidade da escala anterior"* exibe avisos preventivos antes de gerar e oferece *"Zerar marcações"* (ou ajustar via *"Revisar ou ajustar na Etapa 2"* no modo automático).
+     - Cada escala grava seu **`carryover_snapshot`** imutável em `schedules.result_json`: reparos mid-month, auditoria e `coverage_candidates` usam esse snapshot (isolados de edições posteriores em `employees.prev_*`). Para corrigir um carryover errado de rascunho ainda não publicado, ajuste as marcações na Etapa 2 e gere novamente.
   4. No reparo mid-month: conferir `timed_out` em `attempts`, remover células fixadas (`pinned`) conflitantes ou usar modo `coverage_gap` (Plano B com furo explícito).
 
-### 5.8 `HTTP 402` ao configurar/testar webhook ou chamar API Pull
-- **Causa:** `stations.billing_status != 'active'` (padrão `'trial'`, ou `'past_due'`/`'suspended'` após inadimplência ou expiração de Cortesia Beta).
-- **Resolução:** regularizar a assinatura recorrente via **Asaas** em *Plano & Assinatura* (`POST /api/billing/asaas/subscribe` + confirmação de webhook `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED`), ativar **Cortesia Beta** no painel Superadmin (`POST /api/superadmin/organizations/{org_id}/complimentary`), ou — em caso excepcional — atualizar `billing_status` em Integrações (`PUT /api/stations/{station_id}/integrations`).
+### 5.8 `HTTP 402` ao configurar/testar webhook, chamar API Pull ou criar posto acima do limite do plano
+- **Causa:** `stations.billing_status != 'active'` (padrão `'trial'`, ou `'past_due'`/`'suspended'` após inadimplência ou expiração de Cortesia Beta) nas rotas de integração paga, ou `COUNT(stations) >= organizations.max_stations` ao criar novo posto em `POST /api/stations` para conta cliente (`role="admin"`).
+- **Resolução:** regularizar a assinatura recorrente via **Asaas** em *Plano & Assinatura* (`POST /api/billing/asaas/subscribe` + confirmação de webhook `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED`), ativar **Cortesia Beta** ou ajustar `max_stations` no painel Superadmin (`POST /api/superadmin/organizations/{org_id}/complimentary` ou `PUT /api/superadmin/organizations/{org_id}`), ou — em caso excepcional — atualizar `billing_status` em Integrações (`PUT /api/stations/{station_id}/integrations`).
+- **Nota para `superadmin` (PR [#38](https://github.com/mrdanreal/escala-posto/pull/38)):** usuários com `role == "superadmin"` possuem `station_limit_exempt: true` (podem criar postos ilimitados e habilitar `billing_status = 'active'` no modal de integrações para testes, sem CTAs enganosos de contratação na UI); contas cliente (`role == "admin"`) permanecem sujeitas ao `HTTP 402`. Para validar a jornada de cliente real, testar em aba anônima com uma conta `admin` comum.
 
 ### 5.9 `HTTP 409` ao editar escala, retificar, aceitar termos ou enviar pedido no `/equipe`
 Quatro causas distintas retornam `409`:
@@ -244,7 +248,7 @@ Quatro causas distintas retornam `409`:
 
 ### 5.12 `integrity_valid: false` em escala publicada
 - O `schedules.legal_hash` divergiu do recomputado por `compute_schedule_legal_hash()`. Investigue edição direta no banco em `result_json` ou regressão no esquema canônico `escala-legal-hash-v1` e compare contra `schedule_versions`.
-- Desde o PR [#28](https://github.com/mrdanreal/escala-posto/pull/28), o esquema canônico inclui `"is_closed": true` **apenas** nos dias de posto fechado ([ADR-0011](adr/0011-posto-fechado-em-datas-especificas.md)); marcar ou desmarcar `is_closed` direto no `result_json` de escala publicada também quebra a integridade.
+- Desde o PR [#28](https://github.com/mrdanreal/escala-posto/pull/28), o esquema canônico inclui `"is_closed": true` **apenas** nos dias de posto fechado ([ADR-0011](adr/0011-posto-fechado-em-datas-especificas.md)); marcar ou desmarcar `is_closed` direto no `result_json` de escala publicada também quebra a integridade. O campo `carryover_snapshot` (PR [#36](https://github.com/mrdanreal/escala-posto/pull/36)) é aditivo em `result_json` e preserva a retrocompatibilidade dos hashes `v1`/`v2` de escalas anteriores.
 
 ### 5.13 Posto novo sem turnos/frentistas ou `HTTP 400` — "Cadastre ao menos 1 turno e 1 funcionário."
 - **Causa:** desde o PR [#27](https://github.com/mrdanreal/escala-posto/pull/27), `POST /api/signup` e `POST /api/stations` criam o posto com **0 turnos e 0 frentistas** (comportamento esperado, não é perda de dados). `POST /api/stations/{station_id}/generate` responde `400` enquanto faltar turno ou frentista.
