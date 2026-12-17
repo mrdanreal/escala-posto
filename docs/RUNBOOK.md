@@ -225,9 +225,10 @@ PY
      - Cada escala grava seu **`carryover_snapshot`** imutável em `schedules.result_json`: reparos mid-month, auditoria e `coverage_candidates` usam esse snapshot (isolados de edições posteriores em `employees.prev_*`). Para corrigir um carryover errado de rascunho ainda não publicado, ajuste as marcações na Etapa 2 e gere novamente.
   4. No reparo mid-month: conferir `timed_out` em `attempts`, remover células fixadas (`pinned`) conflitantes ou usar modo `coverage_gap` (Plano B com furo explícito).
 
-### 5.8 `HTTP 402` ao configurar/testar webhook ou chamar API Pull
-- **Causa:** `stations.billing_status != 'active'` (padrão `'trial'`, ou `'past_due'`/`'suspended'` após inadimplência ou expiração de Cortesia Beta).
-- **Resolução:** regularizar a assinatura recorrente via **Asaas** em *Plano & Assinatura* (`POST /api/billing/asaas/subscribe` + confirmação de webhook `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED`), ativar **Cortesia Beta** no painel Superadmin (`POST /api/superadmin/organizations/{org_id}/complimentary`), ou — em caso excepcional — atualizar `billing_status` em Integrações (`PUT /api/stations/{station_id}/integrations`).
+### 5.8 `HTTP 402` ao configurar/testar webhook, chamar API Pull ou criar posto acima do limite do plano
+- **Causa:** `stations.billing_status != 'active'` (padrão `'trial'`, ou `'past_due'`/`'suspended'` após inadimplência ou expiração de Cortesia Beta) nas rotas de integração paga, ou `COUNT(stations) >= organizations.max_stations` ao criar novo posto em `POST /api/stations` para conta cliente (`role="admin"`).
+- **Resolução:** regularizar a assinatura recorrente via **Asaas** em *Plano & Assinatura* (`POST /api/billing/asaas/subscribe` + confirmação de webhook `PAYMENT_CONFIRMED`/`PAYMENT_RECEIVED`), ativar **Cortesia Beta** ou ajustar `max_stations` no painel Superadmin (`POST /api/superadmin/organizations/{org_id}/complimentary` ou `PUT /api/superadmin/organizations/{org_id}`), ou — em caso excepcional — atualizar `billing_status` em Integrações (`PUT /api/stations/{station_id}/integrations`).
+- **Nota para `superadmin` (PR [#38](https://github.com/mrdanreal/escala-posto/pull/38)):** usuários com `role == "superadmin"` possuem `station_limit_exempt: true` (podem criar postos ilimitados e habilitar `billing_status = 'active'` no modal de integrações para testes, sem CTAs enganosos de contratação na UI); contas cliente (`role == "admin"`) permanecem sujeitas ao `HTTP 402`. Para validar a jornada de cliente real, testar em aba anônima com uma conta `admin` comum.
 
 ### 5.9 `HTTP 409` ao editar escala, retificar, aceitar termos ou enviar pedido no `/equipe`
 Quatro causas distintas retornam `409`:
