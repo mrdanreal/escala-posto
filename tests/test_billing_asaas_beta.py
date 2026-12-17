@@ -51,6 +51,15 @@ class _FakeHTTPResponse:
         return False
 
 
+_SAMPLE_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+_SAMPLE_PIX_PAYLOAD = (
+    "00020101021226730014br.gov.bcb.pix2551pix-h.exemplo.com.br/qr/v2/abc123def456"
+    "5204000053039865802BR5913ESCALA LEGAL6009SAO PAULO62070503***6304ABCD"
+)
+
+
 class _FakeAsaasClient:
     """Stub determinístico do AsaasClient para testes de endpoints sem chamadas externas."""
 
@@ -60,6 +69,9 @@ class _FakeAsaasClient:
         self.calls: list[tuple[str, dict]] = []
         self.customer_seq = 0
         self.sub_seq = 0
+        self.sub_meta: dict[str, dict] = {}
+        self.pix_qr_override: object = None
+        self.pix_qr_error: Exception | None = None
 
     def get_or_create_customer(self, **kwargs):
         self.calls.append(("get_or_create_customer", kwargs))
@@ -71,8 +83,14 @@ class _FakeAsaasClient:
     def create_subscription(self, **kwargs):
         self.calls.append(("create_subscription", kwargs))
         self.sub_seq += 1
+        sub_id = f"sub_fake_{self.sub_seq}"
+        self.sub_meta[sub_id] = {
+            "billingType": kwargs["billing_type"],
+            "value": kwargs["value"],
+            "dueDate": kwargs.get("next_due_date", "2026-12-20"),
+        }
         return {
-            "id": f"sub_fake_{self.sub_seq}",
+            "id": sub_id,
             "customer": kwargs["customer_id"],
             "billingType": kwargs["billing_type"],
             "value": kwargs["value"],
@@ -82,13 +100,31 @@ class _FakeAsaasClient:
 
     def list_subscription_payments(self, subscription_id: str, limit: int = 5):
         self.calls.append(("list_subscription_payments", {"subscription_id": subscription_id, "limit": limit}))
+        meta = self.sub_meta.get(subscription_id, {})
         return [
             {
                 "id": f"pay_for_{subscription_id}",
+                "status": "PENDING",
+                "billingType": meta.get("billingType", "PIX"),
+                "value": meta.get("value", 149.00),
+                "dueDate": meta.get("dueDate", "2026-12-20"),
                 "invoiceUrl": f"https://sandbox.asaas.com/i/{subscription_id}",
                 "bankSlipUrl": f"https://sandbox.asaas.com/b/pdf/{subscription_id}",
             }
         ]
+
+    def get_payment_pix_qrcode(self, payment_id: str):
+        self.calls.append(("get_payment_pix_qrcode", {"payment_id": payment_id}))
+        if self.pix_qr_error is not None:
+            raise self.pix_qr_error
+        if self.pix_qr_override is not None:
+            return self.pix_qr_override
+        return {
+            "payment_id": payment_id,
+            "encoded_image": _SAMPLE_PNG_B64,
+            "payload": f"{_SAMPLE_PIX_PAYLOAD}:{payment_id}",
+            "expiration_date": "2026-12-25 23:59:59",
+        }
 
     def cancel_subscription(self, subscription_id: str):
         self.calls.append(("cancel_subscription", {"subscription_id": subscription_id}))
@@ -1605,4 +1641,598 @@ run().catch((e) => { console.error(e); process.exit(1); });
     # Limpeza garantida no logout
     assert out["intervalsBeforeLogout"] == 1
     assert out["intervalsAfterLogout"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 8. Pix Nativo no /app (QR Code + Copia e Cola, fallback, isolamento e UI)
+# ---------------------------------------------------------------------------
+
+def test_asaas_pix_qrcode_get_sem_body_e_find_pending_pix_payment():
+    seen: list[dict] = []
+
+    def fake_opener(req, timeout=15):
+        seen.append({
+            "method": req.get_method(),
+            "url": req.full_url,
+            "data": req.data,
+            "headers": {k.lower(): v for k, v in req.header_items()},
+        })
+        return _FakeHTTPResponse({
+            "success": True,
+            "encodedImage": f"  {_SAMPLE_PNG_B64}\n",
+            "payload": _SAMPLE_PIX_PAYLOAD,
+            "expirationDate": "2026-12-25 23:59:59",
+        })
+
+    cli = billing.AsaasClient(api_key="$aact_pix_key", env="sandbox", opener=fake_opener)
+    qr = cli.get_payment_pix_qrcode("pay_pix_999")
+    assert len(seen) == 1
+    assert seen[0]["method"] == "GET"
+    assert seen[0]["url"] == "https://sandbox.asaas.com/api/v3/payments/pay_pix_999/pixQrCode"
+    assert seen[0]["data"] is None
+    assert "content-type" not in seen[0]["headers"]
+    assert seen[0]["headers"].get("access_token") == "$aact_pix_key"
+    assert qr == {
+        "payment_id": "pay_pix_999",
+        "encoded_image": _SAMPLE_PNG_B64,
+        "payload": _SAMPLE_PIX_PAYLOAD,
+        "expiration_date": "2026-12-25 23:59:59",
+    }
+
+    # Base64 malicioso/inválido é descartado sem contaminar data:image/png;base64,
+    def bad_b64_opener(req, timeout=15):
+        return _FakeHTTPResponse({
+            "encodedImage": "<script>alert(1)</script>",
+            "payload": _SAMPLE_PIX_PAYLOAD,
+            "expirationDate": "",
+        })
+
+    cli_bad = billing.AsaasClient(api_key="k", env="sandbox", opener=bad_b64_opener)
+    qr_bad = cli_bad.get_payment_pix_qrcode("pay_bad_img")
+    assert qr_bad["encoded_image"] == ""
+    assert qr_bad["payload"] == _SAMPLE_PIX_PAYLOAD
+    assert qr_bad["expiration_date"] is None
+
+    # Erro HTTP no endpoint pixQrCode sanitiza "Asaas" e URLs do provedor
+    def err_pix_opener(req, timeout=15):
+        err_json = json.dumps({
+            "errors": [{"code": "pix_unavailable", "description": "Asaas falhou em https://api.asaas.com/v3/payments/1/pixQrCode"}]
+        }).encode("utf-8")
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(err_json))
+
+    cli_err = billing.AsaasClient(api_key="k", env="production", opener=err_pix_opener)
+    with pytest.raises(billing.AsaasAPIError) as exc_info:
+        cli_err.get_payment_pix_qrcode("pay_err")
+    err_msg = str(exc_info.value).lower()
+    assert "asaas" not in err_msg
+    assert "https://api." not in err_msg
+
+    # find_pending_pix_payment: priorização PENDING/OVERDUE + PIX -> UNDEFINED -> ignora pagas/cartão/boleto
+    payments_mixed = [
+        {"id": "p_paid", "status": "RECEIVED", "billingType": "PIX"},
+        {"id": "p_card", "status": "PENDING", "billingType": "CREDIT_CARD"},
+        {"id": "p_undef", "status": "PENDING", "billingType": "UNDEFINED"},
+        {"id": "p_pix_overdue", "status": "OVERDUE", "billingType": "PIX"},
+    ]
+    assert billing.find_pending_pix_payment(payments_mixed)["id"] == "p_pix_overdue"
+
+    payments_undef = [
+        {"id": "p_boleto", "status": "PENDING", "billingType": "BOLETO"},
+        {"id": "p_undef", "status": "PENDING", "billingType": "UNDEFINED"},
+    ]
+    assert billing.find_pending_pix_payment(payments_undef)["id"] == "p_undef"
+
+    payments_non_pix = [
+        {"id": "p_paid", "status": "CONFIRMED", "billingType": "PIX"},
+        {"id": "p_boleto", "status": "PENDING", "billingType": "BOLETO"},
+        {"id": "p_card", "status": "OVERDUE", "billingType": "CREDIT_CARD"},
+    ]
+    assert billing.find_pending_pix_payment(payments_non_pix) is None
+    assert billing.find_pending_pix_payment([]) is None
+
+
+def test_pix_nativo_subscribe_fallback_endpoint_isolamento_e_superadmin(tmp_path, monkeypatch):
+    _, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "wh_pix_nativo_123")
+    fake_asaas = _FakeAsaasClient()
+    monkeypatch.setattr(main_mod, "_get_asaas_client", lambda: fake_asaas)
+
+    # Org A se cadastra em Trial
+    r_a = _signup_org(client, "Posto Pix A", "Posto A1", "admin_pix_a", "fin@postoa.com.br")
+    assert r_a.status_code == 200, r_a.text
+    org_a_id = r_a.json()["organization"]["id"]
+
+    # Cria gerente e usuário comum na Org A para validar RBAC de GET /api/billing/pix-qrcode
+    assert client.post(
+        "/api/users",
+        json={"username": "gerente_pix_a", "password": "SenhaSegura123", "role": "gerente", "email": "ger@postoa.com.br"},
+    ).status_code == 200
+    assert client.post(
+        "/api/users",
+        json={"username": "usuario_pix_a", "password": "SenhaSegura123", "role": "usuario", "email": "usr@postoa.com.br"},
+    ).status_code == 200
+
+    # Antes de assinar: GET /api/billing/pix-qrcode retorna pix_qr=None sem chamar Asaas
+    r_qr_empty = client.get("/api/billing/pix-qrcode")
+    assert r_qr_empty.status_code == 200
+    assert r_qr_empty.json() == {"pix_qr": None, "billing_type": None}
+    assert not any(name == "get_payment_pix_qrcode" for name, _ in fake_asaas.calls)
+
+    # POST /api/billing/subscribe com PIX retorna pix_qr completo + billing_type
+    r_sub_pix = client.post(
+        "/api/billing/subscribe",
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+    )
+    assert r_sub_pix.status_code == 200, r_sub_pix.text
+    sub_pix = r_sub_pix.json()
+    assert sub_pix["billing_type"] == "PIX"
+    assert sub_pix["pix_qr"] is not None
+    assert sub_pix["pix_qr"]["payment_id"] == "pay_for_sub_fake_1"
+    assert sub_pix["pix_qr"]["encoded_image"] == _SAMPLE_PNG_B64
+    assert sub_pix["pix_qr"]["payload"] == f"{_SAMPLE_PIX_PAYLOAD}:pay_for_sub_fake_1"
+    assert sub_pix["pix_qr"]["expiration_date"] == "2026-12-25 23:59:59"
+    assert sub_pix["pix_qr"]["value"] == 149.00
+    assert sub_pix["pix_qr"]["due_date"]
+
+    # GET /api/billing/status expõe pending_billing_type='PIX' sem chamar pixQrCode
+    qr_calls_before_status = sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode")
+    bs_a = client.get("/api/billing/status").json()
+    qr_calls_after_status = sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode")
+    assert qr_calls_after_status == qr_calls_before_status
+    assert bs_a["payment_pending"] is True
+    assert bs_a["pending_billing_type"] == "PIX"
+    assert bs_a["billing_type"] == "PIX"
+    assert bs_a["asaas"]["invoice_url"] == "https://sandbox.asaas.com/i/sub_fake_1"
+    assert "billing_expired_lock" in bs_a
+
+    # GET /api/billing/pix-qrcode para admin da Org A retorna QR Code da Org A
+    r_qr_a = client.get("/api/billing/pix-qrcode")
+    assert r_qr_a.status_code == 200
+    qr_a = r_qr_a.json()
+    assert qr_a["billing_type"] == "PIX"
+    assert qr_a["pix_qr"]["payment_id"] == "pay_for_sub_fake_1"
+    assert qr_a["pix_qr"]["encoded_image"] == _SAMPLE_PNG_B64
+    assert qr_a["pix_qr"]["payload"] == f"{_SAMPLE_PIX_PAYLOAD}:pay_for_sub_fake_1"
+
+    # Gerente da Org A também acessa GET /api/billing/pix-qrcode (aceitando termos primeiro)
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "gerente_pix_a", "password": "SenhaSegura123"}).status_code == 200
+    assert client.post("/api/legal/accept", json={"accepted": True}).status_code == 200
+    r_qr_ger = client.get("/api/billing/pix-qrcode")
+    assert r_qr_ger.status_code == 200
+    assert r_qr_ger.json()["pix_qr"]["payment_id"] == "pay_for_sub_fake_1"
+
+    # Usuário comum (read-only) recebe 403 sem mencionar Asaas
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "usuario_pix_a", "password": "SenhaSegura123"}).status_code == 200
+    assert client.post("/api/legal/accept", json={"accepted": True}).status_code == 200
+    r_qr_usr = client.get("/api/billing/pix-qrcode")
+    assert r_qr_usr.status_code == 403
+    assert "asaas" not in r_qr_usr.json()["detail"].lower()
+
+    # Superadmin recebe {pix_qr: None} sem chamar Asaas
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    qr_calls_before_sa = sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode")
+    r_qr_sa = client.get("/api/billing/pix-qrcode")
+    assert r_qr_sa.status_code == 200
+    assert r_qr_sa.json() == {"pix_qr": None, "billing_type": None}
+    assert sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode") == qr_calls_before_sa
+
+    # Isolamento multi-tenant: Org B sem assinatura pendente recebe pix_qr=None (nunca vê QR da Org A)
+    client.post("/api/logout")
+    r_b = _signup_org(client, "Posto Pix B", "Posto B1", "admin_pix_b", "fin@postob.com.br")
+    assert r_b.status_code == 200
+    assert client.get("/api/billing/pix-qrcode").json() == {"pix_qr": None, "billing_type": None}
+
+    # Fallback best-effort: erro no pixQrCode NÃO falha a assinatura e mantém invoice_url
+    fake_asaas.pix_qr_error = billing.AsaasAPIError("Falha temporária no provedor de pagamento.", status_code=502)
+    r_sub_fallback = client.post(
+        "/api/billing/subscribe",
+        json={"plan": "rede", "cycle": "yearly", "billing_type": "PIX"},
+    )
+    assert r_sub_fallback.status_code == 200, r_sub_fallback.text
+    fb_data = r_sub_fallback.json()
+    assert fb_data["billing_type"] == "PIX"
+    assert fb_data["pix_qr"] is None
+    assert fb_data["invoice_url"] == "https://sandbox.asaas.com/i/sub_fake_2"
+    assert "asaas" not in (fb_data.get("organization") or {}).get("billing_label", "").lower()
+
+    # Quando pixQrCode retorna vazio (sem encoded_image e sem payload), também cai no fallback pix_qr=None
+    fake_asaas.pix_qr_error = None
+    fake_asaas.pix_qr_override = {"payment_id": "pay_for_sub_fake_2", "encoded_image": "", "payload": "", "expiration_date": None}
+    r_qr_b_empty = client.get("/api/billing/pix-qrcode")
+    assert r_qr_b_empty.status_code == 200
+    assert r_qr_b_empty.json()["pix_qr"] is None
+
+    # Quando pixQrCode volta ao normal, Org B vê exclusivamente seu próprio QR Code (sub_fake_2 != sub_fake_1)
+    fake_asaas.pix_qr_override = None
+    r_qr_b_ok = client.get("/api/billing/pix-qrcode")
+    assert r_qr_b_ok.status_code == 200
+    assert r_qr_b_ok.json()["pix_qr"]["payment_id"] == "pay_for_sub_fake_2"
+
+    # BOLETO e CREDIT_CARD preservam comportamento atual (não chamam pixQrCode, pix_qr=None)
+    for bt in ("BOLETO", "CREDIT_CARD"):
+        qr_before = sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode")
+        r_bt = client.post(
+            "/api/billing/subscribe",
+            json={"plan": "posto_unico", "cycle": "monthly", "billing_type": bt},
+        )
+        assert r_bt.status_code == 200, r_bt.text
+        bt_data = r_bt.json()
+        assert bt_data["billing_type"] == bt
+        assert bt_data["pix_qr"] is None
+        assert bt_data["invoice_url"]
+        assert sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode") == qr_before
+        assert client.get("/api/billing/status").json()["pending_billing_type"] == bt
+        assert client.get("/api/billing/pix-qrcode").json() == {"pix_qr": None, "billing_type": bt}
+        assert sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode") == qr_before
+
+    # Após confirmação de pagamento (PAYMENT_CONFIRMED) na Org A, /pix-qrcode retorna None e pending_billing_type=None
+    r_wh_a = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_pix_nativo_123"},
+        json={
+            "event": "PAYMENT_CONFIRMED",
+            "payment": {
+                "customer": "cus_fake_1",
+                "subscription": "sub_fake_1",
+                "externalReference": f"org:{org_a_id}:plan:posto_unico:cycle:monthly",
+            },
+        },
+    )
+    assert r_wh_a.status_code == 200
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin_pix_a", "password": "SenhaSegura123"}).status_code == 200
+    bs_a_active = client.get("/api/billing/status").json()
+    assert bs_a_active["payment_pending"] is False
+    assert bs_a_active["pending_billing_type"] is None
+    assert client.get("/api/billing/pix-qrcode").json() == {"pix_qr": None, "billing_type": None}
+
+
+def test_frontend_pix_nativo_card_copia_cola_reload_troca_e_ativacao():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    app_js = Path(__file__).resolve().parent.parent / "static" / "app.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial.filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => c && set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+const elements = {};
+function makeEl(id) {
+  return {
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    className: "", classList: makeClassList(id === "genericModal" ? ["hidden"] : []), dataset: {},
+    setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, addEventListener() {}, appendChild() {}, remove() {},
+    select() {},
+  };
+}
+
+const SAMPLE_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const SAMPLE_PAYLOAD = "00020101021226730014br.gov.bcb.pix2551pix-h.exemplo.com.br/qr/v2/abc1235204000053039865802BR5913ESCALA LEGAL6009SAO PAULO62070503***6304ABCD";
+
+const intervals = new Map();
+let nextIntervalId = 1;
+const toasts = [];
+const fetchCalls = [];
+const openedUrls = [];
+const copiedTexts = [];
+
+const doc = {
+  hidden: false,
+  documentElement: { classList: makeClassList() },
+  getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+  querySelector() { return makeEl("q"); },
+  createElement() { return makeEl("dyn"); },
+  addEventListener() {},
+};
+
+const win = {
+  innerWidth: 1440,
+  innerHeight: 900,
+  location: { origin: "https://escalaposto.com.br" },
+  addEventListener() {},
+  open(url) { openedUrls.push(url); return null; },
+};
+
+const plans = [
+  { id: "posto_unico", name: "Posto Único", max_stations: 1, monthly_price: 149, yearly_monthly_equivalent: 119, yearly_price: 1428, features: [] },
+  { id: "rede", name: "Rede (até 5 postos)", max_stations: 5, monthly_price: 499, yearly_monthly_equivalent: 399, yearly_price: 4788, popular: true, features: [] }
+];
+
+let serverState = "trial_clean";
+let subscribeReturnsPixQr = true;
+
+function buildBillingResponse() {
+  if (serverState === "trial_clean") {
+    return {
+      organization: { id: 2, name: "Posto Pix", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial", billing_label: "Trial" },
+      billing_mode: "trial", billing_label: "Trial", payment_pending: false, pending_billing_type: null, billing_type: null,
+      can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
+      complimentary: { active: false, effective: false, expired: false },
+      asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "", invoice_url: "", pending_plan: "", last_event: "" },
+      plans, station_count: 1,
+      stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "trial", integration_auto_send: false }]
+    };
+  }
+  if (serverState === "pending_pix") {
+    return {
+      organization: { id: 2, name: "Posto Pix", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial", billing_label: "Trial", billing_subscription_id: "sub_pix_77", billing_invoice_url: "https://pay.exemplo/sub_pix_77", billing_pending_plan: "rede", billing_last_event: "SUBSCRIPTION_CREATED", billing_payment_method: "PIX" },
+      billing_mode: "trial", billing_label: "Trial", payment_pending: true, pending_billing_type: "PIX", billing_type: "PIX",
+      can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
+      complimentary: { active: false, effective: false, expired: false },
+      asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "sub_pix_77", invoice_url: "https://pay.exemplo/sub_pix_77", pending_plan: "rede", last_event: "SUBSCRIPTION_CREATED", cycle: "yearly", payment_method: "PIX" },
+      plans, station_count: 1,
+      stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "trial", integration_auto_send: false }]
+    };
+  }
+  if (serverState === "canceled") {
+    return {
+      organization: { id: 2, name: "Posto Pix", plan: "trial", status: "past_due", max_stations: 1, billing_mode: "past_due", billing_label: "Inadimplente", billing_subscription_id: "", billing_invoice_url: "", billing_pending_plan: "", billing_last_event: "SUBSCRIPTION_CANCELED" },
+      billing_mode: "past_due", billing_label: "Inadimplente", payment_pending: false, pending_billing_type: null, billing_type: null,
+      can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
+      complimentary: { active: false, effective: false, expired: false },
+      asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "", invoice_url: "", pending_plan: "", last_event: "SUBSCRIPTION_CANCELED", cycle: "yearly", payment_method: "" },
+      plans, station_count: 1,
+      stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "suspended", integration_auto_send: false }]
+    };
+  }
+  return {
+    organization: { id: 2, name: "Posto Pix", plan: "rede", status: "active", max_stations: 5, billing_mode: "asaas_active", billing_label: "Assinatura Ativa", billing_subscription_id: "sub_pix_77", billing_invoice_url: "https://pay.exemplo/sub_pix_77", billing_pending_plan: "", billing_last_event: "PAYMENT_CONFIRMED", billing_payment_method: "PIX" },
+    billing_mode: "asaas_active", billing_label: "Assinatura Ativa", payment_pending: false, pending_billing_type: null, billing_type: "PIX",
+    can_manage_billing: true, show_subscribe_cta: false, show_migrate_from_complimentary_cta: false,
+    complimentary: { active: false, effective: false, expired: false },
+    asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "sub_pix_77", invoice_url: "https://pay.exemplo/sub_pix_77", pending_plan: "", last_event: "PAYMENT_CONFIRMED", cycle: "yearly", payment_method: "PIX" },
+    plans, station_count: 1,
+    stations: [{ id: 10, name: "Posto 1", code: "P1", billing_status: "active", integration_auto_send: false }]
+  };
+}
+
+async function fakeFetch(url, opts) {
+  fetchCalls.push({ url, method: (opts && opts.method) || "GET" });
+  if (url === "/api/me") return { ok: false, status: 401, json: async () => ({}) };
+  if (url === "/api/billing/status") return { ok: true, status: 200, json: async () => buildBillingResponse() };
+  if (url === "/api/billing/pix-qrcode") {
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        billing_type: "PIX", plan: "rede", plan_name: "Rede (até 5 postos)", cycle: "yearly",
+        pix_qr: {
+          payment_id: "pay_pix_77",
+          encoded_image: SAMPLE_B64,
+          payload: SAMPLE_PAYLOAD,
+          expiration_date: "2026-12-25 23:59:59",
+          value: 4788,
+          due_date: "2026-12-20"
+        }
+      })
+    };
+  }
+  if (url === "/api/billing/asaas/subscribe") {
+    serverState = "pending_pix";
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        ok: true, subscription_id: "sub_pix_77", invoice_url: "https://pay.exemplo/sub_pix_77",
+        plan: "rede", plan_name: "Rede (até 5 postos)", cycle: "yearly", billing_type: "PIX",
+        value: 4788, next_due_date: "2026-12-20",
+        pix_qr: subscribeReturnsPixQr ? {
+          payment_id: "pay_pix_77",
+          encoded_image: SAMPLE_B64,
+          payload: SAMPLE_PAYLOAD,
+          expiration_date: "2026-12-25 23:59:59",
+          value: 4788,
+          due_date: "2026-12-20"
+        } : null
+      })
+    };
+  }
+  if (url === "/api/billing/asaas/cancel") {
+    serverState = "canceled";
+    return { ok: true, status: 200, json: async () => ({ ok: true, canceled_subscription_id: "sub_pix_77" }) };
+  }
+  if (url === "/api/stations") return { ok: true, status: 200, json: async () => [] };
+  if (url === "/api/users") return { ok: true, status: 200, json: async () => [] };
+  return { ok: true, status: 200, json: async () => ({}) };
+}
+
+const sandbox = {
+  console, document: doc, window: win,
+  navigator: { clipboard: { writeText: async (txt) => { copiedTexts.push(txt); } } },
+  location: { hash: "", search: "", pathname: "/app", reload() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  URLSearchParams,
+  fetch: fakeFetch,
+  setTimeout, clearTimeout,
+  setInterval(fn, ms) { const id = nextIntervalId++; intervals.set(id, { fn, ms }); return id; },
+  clearInterval(id) { intervals.delete(id); },
+  Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+  encodeURIComponent, decodeURIComponent,
+};
+sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
+ctx.showToast = (msg, type) => toasts.push({ msg: String(msg), type });
+
+async function run() {
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 1) Fluxo Pix nativo no checkout: exibe QR Code + Copia e Cola sem abrir aba externa nem mostrar botão de fatura externa
+  await vm.runInContext(`
+    currentUser = { id: 1, username: "admin_p", email: "fin@posto.com.br", role: "admin", organization: { name: "Posto Pix", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial" } };
+    stations = [{ id: 10, name: "Posto 1", code: "P1", billing_status: "trial" }];
+    carregarBillingStatus();
+  `, ctx);
+
+  await vm.runInContext(`
+    abrirCheckoutAsaas("rede", "yearly");
+    document.getElementById("asaasPayMethod").value = "PIX";
+    document.getElementById("asaasPayerName").value = "Posto Pix";
+    document.getElementById("asaasPayerEmail").value = "fin@posto.com.br";
+    document.getElementById("btnConfirmAsaasSub").onclick();
+  `, ctx);
+
+  const checkoutPixHtml = doc.getElementById("asaasCheckoutResult").innerHTML;
+  const panelPixHtml = doc.getElementById("adminBillingBody").innerHTML;
+  const pixQrCallsRightAfterSub = fetchCalls.filter((c) => c.url === "/api/billing/pix-qrcode").length;
+
+  // Testa cópia integral do código Pix Copia e Cola
+  doc.getElementById("pixPayloadCheckout").value = SAMPLE_PAYLOAD;
+  const copyBtn = makeEl("copyBtn");
+  copyBtn.textContent = "Copiar código Pix";
+  ctx.copiarCodigoPix(copyBtn, "pixPayloadCheckout");
+  await new Promise((r) => setTimeout(r, 10));
+  const copyBtnTextAfter = copyBtn.textContent;
+  const copyFeedbackText = doc.getElementById("pixPayloadCheckout_feedback").textContent;
+
+  // Validação Base64: string maliciosa nunca monta data:image/png;base64,
+  const invalidImgCardHtml = vm.runInContext(`
+    _buildPixQrCardHtml({ encoded_image: "javascript:alert(1)", payload: "${SAMPLE_PAYLOAD}", cycle: "monthly", plan_name: "Posto Único", value: 149 })
+  `, ctx);
+
+  // 2) Trocar forma de pagamento limpa o card do QR Code Pix
+  vm.runInContext(`
+    const sel = document.getElementById("asaasPayMethod");
+    sel.value = "BOLETO";
+    sel.onchange();
+  `, ctx);
+  const checkoutAfterMethodChange = doc.getElementById("asaasCheckoutResult").innerHTML;
+  const panelAfterMethodChange = doc.getElementById("adminBillingBody").innerHTML;
+
+  // 3) Reload da página / retorno ao painel com payment_pending=true e Pix pendente: busca /api/billing/pix-qrcode 1 vez e reexibe card
+  await vm.runInContext(`
+    _clearBillingPixQrState();
+    billingStatusCache = null;
+    carregarBillingStatus();
+  `, ctx);
+  const pixQrCallsAfterReload = fetchCalls.filter((c) => c.url === "/api/billing/pix-qrcode").length;
+  const panelAfterReloadHtml = doc.getElementById("adminBillingBody").innerHTML;
+
+  // Tick de polling de 5s NÃO chama /api/billing/pix-qrcode novamente
+  const firstTimer = Array.from(intervals.values())[0];
+  await firstTimer.fn();
+  const pixQrCallsAfterPollTick = fetchCalls.filter((c) => c.url === "/api/billing/pix-qrcode").length;
+
+  // 4) Ativação automática (status -> active) oculta card Pix e exibe confirmação sem F5
+  serverState = "active";
+  await firstTimer.fn();
+  await new Promise((r) => setTimeout(r, 20));
+  const panelAfterActivationHtml = doc.getElementById("adminBillingBody").innerHTML;
+
+  // 5) Cancelamento de assinatura pendente limpa card Pix
+  serverState = "pending_pix";
+  await vm.runInContext(`
+    _clearBillingPixQrState();
+    billingStatusCache = null;
+    billingJustActivated = false;
+    carregarBillingStatus();
+  `, ctx);
+  const hasPixBeforeCancel = doc.getElementById("adminBillingBody").innerHTML.includes('data-billing-pix-card="true"');
+  await vm.runInContext(`
+    cancelarAssinaturaAsaas();
+    document.getElementById("btnConfirmCancelAsaas").onclick();
+  `, ctx);
+  await new Promise((r) => setTimeout(r, 20));
+  const hasPixAfterCancel = doc.getElementById("adminBillingBody").innerHTML.includes('data-billing-pix-card="true"');
+
+  process.stdout.write(JSON.stringify({
+    openedUrls,
+    checkoutPixHtml,
+    panelPixHtml,
+    pixQrCallsRightAfterSub,
+    copiedTexts,
+    copyBtnTextAfter,
+    copyFeedbackText,
+    invalidImgCardHtml,
+    checkoutAfterMethodChange,
+    panelAfterMethodChange,
+    pixQrCallsAfterReload,
+    panelAfterReloadHtml,
+    pixQrCallsAfterPollTick,
+    panelAfterActivationHtml,
+    hasPixBeforeCancel,
+    hasPixAfterCancel,
+    toasts,
+  }));
+}
+run().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={"APP_JS_PATH": str(app_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    out = json.loads(proc.stdout)
+
+    # Não abre aba externa automaticamente no Pix
+    assert out["openedUrls"] == []
+    assert out["pixQrCallsRightAfterSub"] == 0
+
+    # Card Pix nativo exibido com QR Code Base64, Copia e Cola integral, BRL, validade e ativação automática
+    for html in (out["checkoutPixHtml"], out["panelPixHtml"]):
+        assert 'data-billing-pix-card="true"' in html
+        assert f'src="data:image/png;base64,{_SAMPLE_PNG_B64}"' in html
+        assert "00020101021226730014br.gov.bcb.pix" in html
+        assert "4788,00" in html
+        assert "25/12/2026 às 23:59" in html
+        assert "Copiar código Pix" in html
+        assert "ativada automaticamente nesta tela" in html
+        assert "Abrir Fatura" not in html
+        assert "asaas" not in _strip_html_tags(html).lower()
+
+    # Cópia integral do Pix Copia e Cola + confirmação visual
+    assert out["copiedTexts"] == [
+        "00020101021226730014br.gov.bcb.pix2551pix-h.exemplo.com.br/qr/v2/abc1235204000053039865802BR5913ESCALA LEGAL6009SAO PAULO62070503***6304ABCD"
+    ]
+    assert out["copyBtnTextAfter"] == "Código Pix copiado!"
+    assert out["copyFeedbackText"] == "Código Pix copiado!"
+    assert any("Código Pix copiado!" in t["msg"] for t in out["toasts"])
+
+    # Base64 inválido nunca gera <img src="data:image/png;base64,...">
+    assert "data:image/png;base64," not in out["invalidImgCardHtml"]
+    assert "Copiar código Pix" in out["invalidImgCardHtml"]
+
+    # Troca de forma de pagamento limpa card Pix
+    assert out["checkoutAfterMethodChange"] == ""
+    assert 'data-billing-pix-card="true"' not in out["panelAfterMethodChange"]
+
+    # Reload com payment_pending=true busca /api/billing/pix-qrcode 1 única vez e polling de 5s não repete
+    assert out["pixQrCallsAfterReload"] == 1
+    assert 'data-billing-pix-card="true"' in out["panelAfterReloadHtml"]
+    assert out["pixQrCallsAfterPollTick"] == 1
+
+    # Ativação automática oculta card Pix e exibe confirmação sem F5
+    assert 'data-billing-pix-card="true"' not in out["panelAfterActivationHtml"]
+    assert "Assinatura Recorrente Ativa" in out["panelAfterActivationHtml"]
+    assert "data-billing-activated-banner" in out["panelAfterActivationHtml"]
+
+    # Cancelamento de cobrança pendente limpa card Pix
+    assert out["hasPixBeforeCancel"] is True
+    assert out["hasPixAfterCancel"] is False
 
