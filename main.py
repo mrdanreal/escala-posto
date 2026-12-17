@@ -25,6 +25,9 @@ from pydantic import BaseModel, Field, model_validator
 from database import (
     DB_INTEGRITY_ERRORS,
     DEFAULT_APP_SETTINGS,
+    SUPPORT_VALID_CATEGORIES,
+    SUPPORT_VALID_PRIORITIES,
+    SUPPORT_VALID_STATUSES,
     WAITLIST_VALID_STATUSES,
     check_db_connection,
     get_app_secret,
@@ -54,6 +57,7 @@ from mailer import (
     get_email_provider_info,
     send_password_reset_email,
     send_schedule_published_email,
+    send_support_request_notification_email,
     send_waitlist_admin_notification_email,
     send_waitlist_confirmation_email,
     send_welcome_email,
@@ -110,6 +114,7 @@ LOGIN_WINDOW_SEC = 300
 PUBLIC_ACTION_WINDOW_SEC = 600
 MAX_SIGNUPS_PER_IP = 10
 MAX_WAITLIST_PER_IP = 10
+MAX_SUPPORT_PER_IP = 10
 MAX_PASSWORD_RESETS_PER_IP = 10
 PASSWORD_RESET_TTL_MINUTES = 60
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -540,6 +545,22 @@ def _format_org_summary(org_row) -> Optional[dict]:
     }
 
 
+def _is_payment_pending(org_summary: dict) -> bool:
+    billing_mode = org_summary.get("billing_mode") or ""
+    last_event = (org_summary.get("billing_last_event") or "").strip().upper()
+    terminal_non_pending_events = {"SUBSCRIPTION_CANCELED", "SUBSCRIPTION_DELETED", "PAYMENT_REFUNDED"}
+    return (
+        billing_mode not in ("asaas_active", "active")
+        and last_event not in terminal_non_pending_events
+        and (
+            bool(org_summary.get("billing_pending_plan"))
+            or last_event == "SUBSCRIPTION_CREATED"
+            or bool(org_summary.get("billing_invoice_url"))
+            or (billing_mode == "past_due" and bool(org_summary.get("billing_subscription_id")))
+        )
+    )
+
+
 def _get_user_station_ids(conn, user_id: int, legacy_station_id: Optional[int], role: str, org_id: Optional[int] = None) -> list[int]:
     if role in ("admin", "superadmin"):
         return []
@@ -616,6 +637,7 @@ def _build_user_context(conn, user_row) -> dict:
         "organization_id": raw.get("organization_id"),
         "station_id": raw.get("station_id"),
         "must_change_password": bool(raw.get("must_change_password")),
+        "last_login_at": raw.get("last_login_at"),
     }
     org_id = u_dict.get("organization_id")
     org_row = (
@@ -660,7 +682,7 @@ def get_current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Sessão expirada.")
     with get_conn() as conn:
         user = conn.execute(
-            "SELECT id, username, email, role, organization_id, station_id, must_change_password FROM users WHERE id = ?",
+            "SELECT id, username, email, role, organization_id, station_id, must_change_password, last_login_at FROM users WHERE id = ?",
             (data["uid"],),
         ).fetchone()
         if not user:
@@ -1148,6 +1170,36 @@ class WaitlistLeadUpdatePayload(BaseModel):
     notes: Optional[str] = Field(None, max_length=1000)
 
 
+class SupportRequestCreatePayload(BaseModel):
+    category: str = Field("duvida", pattern="^(setup|escala|cobranca|bug|duvida)$")
+    subject: str = Field(..., min_length=3, max_length=160)
+    message: str = Field(..., min_length=5, max_length=4000)
+    requester_phone: str = Field("", max_length=40)
+    station_id: Optional[int] = None
+    context_view: str = Field("", max_length=60)
+
+
+class SuperadminSupportRequestCreatePayload(BaseModel):
+    requester_name: str = Field(..., min_length=2, max_length=120)
+    requester_email: str = Field("", max_length=160)
+    requester_phone: str = Field("", max_length=40)
+    organization_id: Optional[int] = None
+    station_id: Optional[int] = None
+    category: str = Field("duvida", pattern="^(setup|escala|cobranca|bug|duvida)$")
+    subject: str = Field(..., min_length=3, max_length=160)
+    message: str = Field(..., min_length=3, max_length=4000)
+    context_view: str = Field("externo", max_length=60)
+    status: str = Field("open", pattern="^(open|in_progress|resolved)$")
+    priority: str = Field("normal", pattern="^(normal|high)$")
+    admin_notes: str = Field("", max_length=2000)
+
+
+class SuperadminSupportRequestUpdatePayload(BaseModel):
+    status: Optional[str] = Field(None, pattern="^(open|in_progress|resolved)$")
+    priority: Optional[str] = Field(None, pattern="^(normal|high)$")
+    admin_notes: Optional[str] = Field(None, max_length=2000)
+
+
 class PromoCampaignCreatePayload(BaseModel):
     code: str = Field(..., min_length=2, max_length=40)
     description: str = Field("", max_length=250)
@@ -1433,6 +1485,67 @@ def _dispatch_waitlist_emails(
     return {"admin": admin_res, "lead": lead_res}
 
 
+def _format_support_request(row, *, include_admin_fields: bool = False) -> dict:
+    d = dict(row)
+    out = {
+        "id": int(d["id"]),
+        "organization_id": int(d["organization_id"]) if d.get("organization_id") is not None else None,
+        "station_id": int(d["station_id"]) if d.get("station_id") is not None else None,
+        "user_id": int(d["user_id"]) if d.get("user_id") is not None else None,
+        "organization_name": d.get("organization_name") or "",
+        "station_name": d.get("station_name") or "",
+        "requester_name": d.get("requester_name") or "",
+        "requester_email": d.get("requester_email") or "",
+        "requester_phone": d.get("requester_phone") or "",
+        "category": d.get("category") or "duvida",
+        "subject": d.get("subject") or "",
+        "message": d.get("message") or "",
+        "context_view": d.get("context_view") or "",
+        "status": d.get("status") or "open",
+        "priority": d.get("priority") or "normal",
+        "created_at": d.get("created_at") or "",
+        "updated_at": d.get("updated_at") or "",
+        "resolved_at": d.get("resolved_at"),
+    }
+    if include_admin_fields:
+        out["admin_notes"] = d.get("admin_notes") or ""
+    return out
+
+
+def _dispatch_support_email(
+    *,
+    support_email: str,
+    request_id: int,
+    requester_name: str,
+    requester_email: str,
+    requester_phone: str,
+    organization_name: str,
+    station_name: str,
+    category: str,
+    subject_line: str,
+    message: str,
+    context_view: str,
+) -> dict:
+    if not support_email:
+        return {"sent": False, "provider": "none", "error": "Sem destinatário de suporte."}
+    try:
+        return send_support_request_notification_email(
+            to_email=support_email,
+            request_id=request_id,
+            requester_name=requester_name,
+            requester_email=requester_email,
+            requester_phone=requester_phone,
+            organization_name=organization_name,
+            station_name=station_name,
+            category=category,
+            subject_line=subject_line,
+            message=message,
+            context_view=context_view,
+        )
+    except Exception as exc:
+        return {"sent": False, "provider": "error", "error": str(exc)}
+
+
 def _is_campaign_expired(valid_until: Optional[str]) -> bool:
     if not valid_until:
         return False
@@ -1534,12 +1647,12 @@ def login(payload: LoginPayload, request: Request, response: Response):
 
     with get_conn() as conn:
         user = conn.execute(
-            "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password FROM users WHERE username = ?",
+            "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password, last_login_at FROM users WHERE username = ?",
             (uname,),
         ).fetchone()
         if not user and "@" in uname:
             user = conn.execute(
-                "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password FROM users WHERE LOWER(email) = ? AND email != ''",
+                "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password, last_login_at FROM users WHERE LOWER(email) = ? AND email != ''",
                 (uname.lower(),),
             ).fetchone()
         if not user or not verify_password(payload.password, user["password_hash"]):
@@ -1550,6 +1663,10 @@ def login(payload: LoginPayload, request: Request, response: Response):
         ctx = _build_user_context(conn, user)
 
     _assert_org_not_suspended(ctx)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso, user["id"]))
+    ctx["last_login_at"] = now_iso
     _login_failures.pop(user_key, None)
     _set_session_cookie(request, response, user["id"])
     return ctx
@@ -4950,6 +5067,660 @@ def superadmin_delete_waitlist_lead(lead_id: int, user: dict = Depends(require_s
     return {"ok": True}
 
 
+# ---------------------------------------------------------------------------
+# Suporte In-App (Clientes + Superadmin) e Painel de Lançamento
+# ---------------------------------------------------------------------------
+
+_SUPPORT_SELECT_SQL = """
+    SELECT sr.*,
+           COALESCE(o.name, '') AS organization_name,
+           COALESCE(s.name, '') AS station_name
+    FROM support_requests sr
+    LEFT JOIN organizations o ON o.id = sr.organization_id
+    LEFT JOIN stations s ON s.id = sr.station_id
+"""
+
+
+@app.post("/api/support/requests", status_code=201)
+def create_client_support_request(
+    payload: SupportRequestCreatePayload,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    ip = _get_client_ip(request)
+    _check_public_rate_limit(
+        "support",
+        f"{user['id']}:{ip}",
+        MAX_SUPPORT_PER_IP,
+        "Muitos chamados enviados em pouco tempo. Aguarde alguns minutos ou escreva para o e-mail de suporte.",
+    )
+    subject = re.sub(r"\s+", " ", payload.subject.strip())
+    message = payload.message.strip()
+    if len(subject) < 3:
+        raise HTTPException(status_code=400, detail="Informe um assunto com pelo menos 3 caracteres.")
+    if len(message) < 5:
+        raise HTTPException(status_code=400, detail="Descreva sua dúvida ou problema com pelo menos 5 caracteres.")
+    phone = _normalize_whatsapp(payload.requester_phone)
+    context_view = re.sub(r"[^a-zA-Z0-9_\-/]", "", (payload.context_view or "").strip())[:60]
+    org_id = user.get("organization_id")
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_conn() as conn:
+        station_id = payload.station_id
+        station_name = ""
+        if station_id is not None:
+            st = conn.execute(
+                "SELECT id, name, organization_id FROM stations WHERE id = ?",
+                (station_id,),
+            ).fetchone()
+            if not st:
+                raise HTTPException(status_code=404, detail="Posto não encontrado.")
+            if st["organization_id"] != org_id:
+                raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
+            if user["role"] not in ("admin", "superadmin"):
+                allowed_ids = user.get("station_ids") or []
+                if station_id not in allowed_ids:
+                    raise HTTPException(status_code=403, detail="Sem permissão para este posto.")
+            station_name = st["name"] or ""
+
+        org_row = (
+            conn.execute("SELECT name FROM organizations WHERE id = ?", (org_id,)).fetchone()
+            if org_id is not None
+            else None
+        )
+        org_name = org_row["name"] if org_row else ""
+        settings = _get_parsed_app_settings(conn)
+        support_email = settings["support_email"]
+
+        cur = conn.execute(
+            """
+            INSERT INTO support_requests (
+                organization_id, station_id, user_id, requester_name, requester_email,
+                requester_phone, category, subject, message, context_view,
+                status, priority, admin_notes, created_at, updated_at, resolved_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'normal', '', ?, ?, NULL)
+            """,
+            (
+                org_id,
+                station_id,
+                user["id"],
+                user["username"],
+                user.get("email") or "",
+                phone,
+                payload.category,
+                subject,
+                message,
+                context_view,
+                now_iso,
+                now_iso,
+            ),
+        )
+        row = conn.execute(f"{_SUPPORT_SELECT_SQL} WHERE sr.id = ?", (cur.lastrowid,)).fetchone()
+
+    mail_res = _dispatch_support_email(
+        support_email=support_email,
+        request_id=int(row["id"]),
+        requester_name=row["requester_name"],
+        requester_email=row["requester_email"],
+        requester_phone=row["requester_phone"],
+        organization_name=org_name,
+        station_name=station_name,
+        category=row["category"],
+        subject_line=row["subject"],
+        message=row["message"],
+        context_view=row["context_view"],
+    )
+    return {
+        "ok": True,
+        "request": _format_support_request(row, include_admin_fields=False),
+        "support_email": support_email,
+        "email_dispatched": bool(mail_res.get("sent")),
+    }
+
+
+@app.get("/api/support/requests/mine")
+def list_my_support_requests(user: dict = Depends(get_current_user)):
+    org_id = user.get("organization_id")
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+        if org_id is None:
+            rows = []
+        else:
+            rows = conn.execute(
+                f"{_SUPPORT_SELECT_SQL} WHERE sr.organization_id = ? ORDER BY sr.created_at DESC, sr.id DESC LIMIT 50",
+                (org_id,),
+            ).fetchall()
+    return {
+        "requests": [_format_support_request(r, include_admin_fields=False) for r in rows],
+        "support_email": settings["support_email"],
+    }
+
+
+@app.get("/api/superadmin/support-requests")
+def superadmin_list_support_requests(
+    status: Optional[str] = None,
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    organization_id: Optional[int] = None,
+    user: dict = Depends(require_superadmin),
+):
+    status_filter = (status or "").strip().lower()
+    if status_filter and status_filter not in SUPPORT_VALID_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Status inválido. Use: {', '.join(SUPPORT_VALID_STATUSES)}.",
+        )
+    category_filter = (category or "").strip().lower()
+    if category_filter and category_filter not in SUPPORT_VALID_CATEGORIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Categoria inválida. Use: {', '.join(SUPPORT_VALID_CATEGORIES)}.",
+        )
+    q_filter = (q or "").strip().lower()
+    now_dt = datetime.now(timezone.utc)
+    iso_7d = (now_dt - timedelta(days=7)).isoformat()
+    iso_30d = (now_dt - timedelta(days=30)).isoformat()
+
+    query = f"{_SUPPORT_SELECT_SQL} WHERE 1=1"
+    params: list = []
+    if status_filter:
+        query += " AND sr.status = ?"
+        params.append(status_filter)
+    if category_filter:
+        query += " AND sr.category = ?"
+        params.append(category_filter)
+    if organization_id is not None:
+        query += " AND sr.organization_id = ?"
+        params.append(organization_id)
+    query += " ORDER BY sr.created_at DESC, sr.id DESC LIMIT 300"
+
+    with get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+        cnt_row = conn.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_c,
+                   SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_c,
+                   SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved_c,
+                   SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last_7d,
+                   SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last_30d
+            FROM support_requests
+            """,
+            (iso_7d, iso_30d),
+        ).fetchone()
+
+    items = [_format_support_request(r, include_admin_fields=True) for r in rows]
+    if q_filter:
+        items = [
+            it
+            for it in items
+            if q_filter
+            in " ".join(
+                [
+                    it["requester_name"],
+                    it["requester_email"],
+                    it["requester_phone"],
+                    it["organization_name"],
+                    it["station_name"],
+                    it["subject"],
+                    it["message"],
+                    it["admin_notes"],
+                    it["category"],
+                ]
+            ).lower()
+        ]
+
+    counts = {
+        "total": int((cnt_row["total"] if cnt_row else 0) or 0),
+        "open": int((cnt_row["open_c"] if cnt_row else 0) or 0),
+        "in_progress": int((cnt_row["in_progress_c"] if cnt_row else 0) or 0),
+        "resolved": int((cnt_row["resolved_c"] if cnt_row else 0) or 0),
+        "last_7d": int((cnt_row["last_7d"] if cnt_row else 0) or 0),
+        "last_30d": int((cnt_row["last_30d"] if cnt_row else 0) or 0),
+    }
+    return {"requests": items, "counts": counts}
+
+
+@app.post("/api/superadmin/support-requests", status_code=201)
+def superadmin_create_support_request(
+    payload: SuperadminSupportRequestCreatePayload,
+    user: dict = Depends(require_superadmin),
+):
+    req_name = re.sub(r"\s+", " ", payload.requester_name.strip())
+    if len(req_name) < 2:
+        raise HTTPException(status_code=400, detail="Informe o nome do solicitante (mínimo 2 caracteres).")
+    subject = re.sub(r"\s+", " ", payload.subject.strip())
+    message = payload.message.strip()
+    if len(subject) < 3:
+        raise HTTPException(status_code=400, detail="Informe um assunto com pelo menos 3 caracteres.")
+    if len(message) < 3:
+        raise HTTPException(status_code=400, detail="Informe a descrição do atendimento.")
+    req_email = _normalize_email(payload.requester_email, required=False)
+    req_phone = _normalize_whatsapp(payload.requester_phone)
+    context_view = re.sub(r"[^a-zA-Z0-9_\-/]", "", (payload.context_view or "externo").strip())[:60] or "externo"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    resolved_at = now_iso if payload.status == "resolved" else None
+
+    with get_conn() as conn:
+        org_id = payload.organization_id
+        station_id = payload.station_id
+        if org_id is not None:
+            org_row = conn.execute("SELECT id FROM organizations WHERE id = ?", (org_id,)).fetchone()
+            if not org_row:
+                raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        if station_id is not None:
+            st_row = conn.execute("SELECT id, organization_id FROM stations WHERE id = ?", (station_id,)).fetchone()
+            if not st_row:
+                raise HTTPException(status_code=404, detail="Posto não encontrado.")
+            if org_id is not None and int(st_row["organization_id"]) != int(org_id):
+                raise HTTPException(status_code=400, detail="O posto informado não pertence à organização selecionada.")
+            if org_id is None:
+                org_id = int(st_row["organization_id"])
+
+        cur = conn.execute(
+            """
+            INSERT INTO support_requests (
+                organization_id, station_id, user_id, requester_name, requester_email,
+                requester_phone, category, subject, message, context_view,
+                status, priority, admin_notes, created_at, updated_at, resolved_at
+            )
+            VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                org_id,
+                station_id,
+                req_name,
+                req_email,
+                req_phone,
+                payload.category,
+                subject,
+                message,
+                context_view,
+                payload.status,
+                payload.priority,
+                payload.admin_notes.strip(),
+                now_iso,
+                now_iso,
+                resolved_at,
+            ),
+        )
+        row = conn.execute(f"{_SUPPORT_SELECT_SQL} WHERE sr.id = ?", (cur.lastrowid,)).fetchone()
+    return _format_support_request(row, include_admin_fields=True)
+
+
+@app.put("/api/superadmin/support-requests/{request_id}")
+def superadmin_update_support_request(
+    request_id: int,
+    payload: SuperadminSupportRequestUpdatePayload,
+    user: dict = Depends(require_superadmin),
+):
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM support_requests WHERE id = ?", (request_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Chamado de suporte não encontrado.")
+        new_status = payload.status if payload.status is not None else row["status"]
+        new_priority = payload.priority if payload.priority is not None else row["priority"]
+        new_notes = payload.admin_notes.strip() if payload.admin_notes is not None else (row["admin_notes"] or "")
+        if new_status == "resolved":
+            new_resolved_at = row["resolved_at"] or now_iso
+        else:
+            new_resolved_at = None
+        conn.execute(
+            """
+            UPDATE support_requests
+            SET status = ?, priority = ?, admin_notes = ?, updated_at = ?, resolved_at = ?
+            WHERE id = ?
+            """,
+            (new_status, new_priority, new_notes, now_iso, new_resolved_at, request_id),
+        )
+        updated = conn.execute(f"{_SUPPORT_SELECT_SQL} WHERE sr.id = ?", (request_id,)).fetchone()
+    return _format_support_request(updated, include_admin_fields=True)
+
+
+@app.delete("/api/superadmin/support-requests/{request_id}")
+def superadmin_delete_support_request(request_id: int, user: dict = Depends(require_superadmin)):
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM support_requests WHERE id = ?", (request_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Chamado de suporte não encontrado.")
+    return {"ok": True}
+
+
+@app.get("/api/superadmin/launch-overview")
+def superadmin_launch_overview(user: dict = Depends(require_superadmin)):
+    now_dt = datetime.now(timezone.utc)
+    iso_7d = (now_dt - timedelta(days=7)).isoformat()
+    platform_org_id = int(user["organization_id"]) if user.get("organization_id") is not None else -1
+
+    with get_conn() as conn:
+        settings = _get_parsed_app_settings(conn)
+        expiring_candidates = conn.execute(
+            "SELECT * FROM organizations WHERE complimentary_active = 1 AND complimentary_until IS NOT NULL"
+        ).fetchall()
+        for cand in expiring_candidates:
+            _sync_expired_complimentary_if_needed(conn, cand)
+
+        org_rows = conn.execute(
+            """
+            SELECT o.*
+            FROM organizations o
+            WHERE o.id != ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM users u
+                  WHERE u.organization_id = o.id AND u.role = 'superadmin'
+              )
+            ORDER BY o.id ASC
+            """,
+            (platform_org_id,),
+        ).fetchall()
+
+        stations_by_org = {
+            int(r["organization_id"]): int(r["c"] or 0)
+            for r in conn.execute(
+                "SELECT organization_id, COUNT(*) AS c FROM stations WHERE organization_id IS NOT NULL GROUP BY organization_id"
+            ).fetchall()
+        }
+        shifts_by_org = {
+            int(r["organization_id"]): int(r["c"] or 0)
+            for r in conn.execute(
+                """
+                SELECT s.organization_id, COUNT(*) AS c
+                FROM shifts sh
+                INNER JOIN stations s ON s.id = sh.station_id
+                WHERE s.organization_id IS NOT NULL
+                GROUP BY s.organization_id
+                """
+            ).fetchall()
+        }
+        employees_by_org = {
+            int(r["organization_id"]): int(r["c"] or 0)
+            for r in conn.execute(
+                """
+                SELECT s.organization_id, COUNT(*) AS c
+                FROM employees e
+                INNER JOIN stations s ON s.id = e.station_id
+                WHERE s.organization_id IS NOT NULL
+                GROUP BY s.organization_id
+                """
+            ).fetchall()
+        }
+        schedules_by_org: dict[int, dict] = {}
+        for r in conn.execute(
+            """
+            SELECT s.organization_id,
+                   SUM(CASE WHEN sc.status = 'draft' THEN 1 ELSE 0 END) AS draft_c,
+                   SUM(CASE WHEN sc.status = 'published' THEN 1 ELSE 0 END) AS pub_c,
+                   MAX(COALESCE(sc.published_at, sc.created_at)) AS last_schedule_at
+            FROM schedules sc
+            INNER JOIN stations s ON s.id = sc.station_id
+            WHERE s.organization_id IS NOT NULL
+            GROUP BY s.organization_id
+            """
+        ).fetchall():
+            schedules_by_org[int(r["organization_id"])] = {
+                "draft": int(r["draft_c"] or 0),
+                "published": int(r["pub_c"] or 0),
+                "last_schedule_at": r["last_schedule_at"],
+            }
+
+        crew_links_by_org = {
+            int(r["organization_id"]): int(r["c"] or 0)
+            for r in conn.execute(
+                """
+                SELECT s.organization_id, COUNT(*) AS c
+                FROM crew_access ca
+                INNER JOIN stations s ON s.id = ca.station_id
+                WHERE ca.revoked_at IS NULL AND s.organization_id IS NOT NULL
+                GROUP BY s.organization_id
+                """
+            ).fetchall()
+        }
+        crew_notif_by_org = {
+            int(r["organization_id"]): (int(r["total_c"] or 0), int(r["ack_c"] or 0))
+            for r in conn.execute(
+                """
+                SELECT s.organization_id,
+                       COUNT(*) AS total_c,
+                       SUM(CASE WHEN cn.acknowledged_at IS NOT NULL THEN 1 ELSE 0 END) AS ack_c
+                FROM crew_notifications cn
+                INNER JOIN stations s ON s.id = cn.station_id
+                WHERE s.organization_id IS NOT NULL
+                GROUP BY s.organization_id
+                """
+            ).fetchall()
+        }
+
+        admin_by_org: dict[int, dict] = {}
+        first_user_by_org: dict[int, dict] = {}
+        last_login_by_org: dict[int, Optional[str]] = {}
+        for ur in conn.execute(
+            "SELECT organization_id, username, email, role, last_login_at FROM users WHERE organization_id IS NOT NULL ORDER BY id ASC"
+        ).fetchall():
+            oid = int(ur["organization_id"])
+            if oid not in first_user_by_org:
+                first_user_by_org[oid] = {"username": ur["username"], "email": ur["email"] or ""}
+            if ur["role"] == "admin" and oid not in admin_by_org:
+                admin_by_org[oid] = {"username": ur["username"], "email": ur["email"] or ""}
+            ll = ur["last_login_at"]
+            if ll and (oid not in last_login_by_org or (last_login_by_org[oid] or "") < ll):
+                last_login_by_org[oid] = ll
+
+        open_support_by_org = {
+            int(r["organization_id"]): int(r["c"] or 0)
+            for r in conn.execute(
+                """
+                SELECT organization_id, COUNT(*) AS c
+                FROM support_requests
+                WHERE organization_id IS NOT NULL AND status IN ('open', 'in_progress')
+                GROUP BY organization_id
+                """
+            ).fetchall()
+        }
+
+        wl_row = conn.execute("SELECT COUNT(*) AS c FROM waitlist_leads WHERE status = 'pending'").fetchone()
+        waitlist_pending = int((wl_row["c"] if wl_row else 0) or 0)
+
+        sup_row = conn.execute(
+            """
+            SELECT SUM(CASE WHEN status IN ('open', 'in_progress') THEN 1 ELSE 0 END) AS open_c,
+                   SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved_c,
+                   SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS total_7d
+            FROM support_requests
+            """,
+            (iso_7d,),
+        ).fetchone()
+        support_open = int((sup_row["open_c"] if sup_row else 0) or 0)
+        support_resolved = int((sup_row["resolved_c"] if sup_row else 0) or 0)
+        support_total_7d = int((sup_row["total_7d"] if sup_row else 0) or 0)
+
+    setup_funnel = {
+        "sem_turnos": 0,
+        "sem_frentistas": 0,
+        "sem_escala": 0,
+        "so_rascunho": 0,
+        "escala_publicada": 0,
+        "equipe_conectada": 0,
+    }
+
+    clients_in_setup = 0
+    clients_activated = 0
+    clients_paying_asaas = 0
+    clients_checkout_pending = 0
+    clients_complimentary = 0
+    clients_complimentary_expiring_soon = 0
+    clients_trial = 0
+    clients_trial_expired = 0
+    clients_past_due = 0
+    clients_suspended = 0
+    crew_active_links_total = 0
+    crew_notif_total = 0
+    crew_notif_ack = 0
+
+    clients: list[dict] = []
+    for r in org_rows:
+        oid = int(r["id"])
+        org_summary = _format_org_summary(r)
+        billing_mode = org_summary["billing_mode"]
+        status_val = org_summary["status"]
+        payment_pending = _is_payment_pending(org_summary)
+
+        stations_count = stations_by_org.get(oid, 0)
+        shifts_count = shifts_by_org.get(oid, 0)
+        employees_count = employees_by_org.get(oid, 0)
+        sched_info = schedules_by_org.get(oid, {"draft": 0, "published": 0, "last_schedule_at": None})
+        draft_count = sched_info["draft"]
+        published_count = sched_info["published"]
+        last_schedule_at = sched_info["last_schedule_at"]
+        crew_links = crew_links_by_org.get(oid, 0)
+        crew_active_links_total += crew_links
+
+        n_tot, n_ack = crew_notif_by_org.get(oid, (0, 0))
+        crew_notif_total += n_tot
+        crew_notif_ack += n_ack
+
+        if published_count > 0 and crew_links > 0:
+            setup_stage = "equipe_conectada"
+        elif published_count > 0:
+            setup_stage = "escala_publicada"
+        elif draft_count > 0:
+            setup_stage = "so_rascunho"
+        elif shifts_count > 0 and employees_count > 0:
+            setup_stage = "sem_escala"
+        elif shifts_count > 0:
+            setup_stage = "sem_frentistas"
+        else:
+            setup_stage = "sem_turnos"
+        setup_funnel[setup_stage] += 1
+
+        if published_count > 0:
+            clients_activated += 1
+        else:
+            clients_in_setup += 1
+
+        if billing_mode == "asaas_active":
+            clients_paying_asaas += 1
+        if payment_pending and status_val != "suspended":
+            clients_checkout_pending += 1
+        if billing_mode == "complimentary":
+            clients_complimentary += 1
+            if org_summary.get("complimentary_expiring_soon"):
+                clients_complimentary_expiring_soon += 1
+        if billing_mode == "trial":
+            clients_trial += 1
+            if org_summary.get("trial_expired"):
+                clients_trial_expired += 1
+        if status_val == "past_due":
+            clients_past_due += 1
+        if status_val == "suspended":
+            clients_suspended += 1
+
+        if status_val == "suspended":
+            billing_bucket = "suspended"
+        elif status_val == "past_due":
+            billing_bucket = "past_due"
+        elif billing_mode == "asaas_active":
+            billing_bucket = "paying_asaas"
+        elif payment_pending:
+            billing_bucket = "checkout_pending"
+        elif billing_mode == "complimentary":
+            billing_bucket = "complimentary"
+        elif billing_mode == "complimentary_expired":
+            billing_bucket = "complimentary_expired"
+        elif billing_mode == "trial" and org_summary.get("trial_expired"):
+            billing_bucket = "trial_expired"
+        elif billing_mode == "trial":
+            billing_bucket = "trial"
+        else:
+            billing_bucket = "active_manual"
+
+        created_at = org_summary.get("created_at") or ""
+        days_since_signup = 0
+        if created_at:
+            created_dt = _parse_utc_deadline(created_at)
+            if created_dt is not None:
+                days_since_signup = max(0, int((now_dt - created_dt).total_seconds() // 86400))
+
+        open_support_count = open_support_by_org.get(oid, 0)
+        attention_reasons: list[str] = []
+        if open_support_count > 0:
+            attention_reasons.append(f"{open_support_count} chamado(s) aberto(s)")
+        if published_count == 0 and days_since_signup >= 2 and status_val != "suspended":
+            attention_reasons.append(f"Parado no setup há {days_since_signup}d")
+        if billing_mode == "complimentary" and org_summary.get("complimentary_expiring_soon"):
+            attention_reasons.append(f"Cortesia vence em {org_summary.get('complimentary_days_remaining') or 0}d")
+        if billing_mode == "complimentary_expired":
+            attention_reasons.append("Cortesia expirada")
+        if billing_mode == "trial" and org_summary.get("trial_expired"):
+            attention_reasons.append("Trial expirado")
+        if payment_pending and status_val != "suspended":
+            attention_reasons.append("Pagamento pendente")
+        if status_val == "past_due":
+            attention_reasons.append("Assinatura inadimplente")
+
+        contact = admin_by_org.get(oid) or first_user_by_org.get(oid) or {"username": "", "email": ""}
+        clients.append(
+            {
+                "id": oid,
+                "name": org_summary["name"],
+                "plan": org_summary["plan"],
+                "status": status_val,
+                "created_at": created_at,
+                "days_since_signup": days_since_signup,
+                "admin_name": contact["username"],
+                "admin_email": contact["email"],
+                "last_login_at": last_login_by_org.get(oid),
+                "billing_bucket": billing_bucket,
+                "billing_label": org_summary["billing_label"],
+                "stations_count": stations_count,
+                "shifts_count": shifts_count,
+                "employees_count": employees_count,
+                "draft_schedules_count": draft_count,
+                "published_schedules_count": published_count,
+                "crew_active_links_count": crew_links,
+                "last_schedule_at": last_schedule_at,
+                "setup_stage": setup_stage,
+                "open_support_count": open_support_count,
+                "needs_attention": len(attention_reasons) > 0,
+                "attention_reasons": attention_reasons,
+            }
+        )
+
+    clients.sort(
+        key=lambda c: (1 if c["needs_attention"] else 0, c["open_support_count"], c["created_at"] or ""),
+        reverse=True,
+    )
+
+    crew_ack_rate_pct = round((crew_notif_ack / crew_notif_total) * 100.0, 1) if crew_notif_total > 0 else None
+    summary = {
+        "clients_total": len(clients),
+        "signup_org_limit": int(settings["signup_org_limit"]),
+        "signup_spots_remaining": settings["signup_org_remaining"],
+        "clients_in_setup": clients_in_setup,
+        "clients_activated": clients_activated,
+        "clients_paying_asaas": clients_paying_asaas,
+        "clients_checkout_pending": clients_checkout_pending,
+        "clients_complimentary": clients_complimentary,
+        "clients_complimentary_expiring_soon": clients_complimentary_expiring_soon,
+        "clients_trial": clients_trial,
+        "clients_trial_expired": clients_trial_expired,
+        "clients_past_due": clients_past_due,
+        "clients_suspended": clients_suspended,
+        "waitlist_pending": waitlist_pending,
+        "support_open": support_open,
+        "support_total_7d": support_total_7d,
+        "support_resolved": support_resolved,
+        "crew_active_links": crew_active_links_total,
+        "crew_ack_rate_pct": crew_ack_rate_pct,
+    }
+    return {
+        "summary": summary,
+        "setup_funnel": setup_funnel,
+        "clients": clients,
+    }
+
+
 @app.get("/api/superadmin/organizations")
 def superadmin_list_organizations(user: dict = Depends(require_superadmin)):
     with get_conn() as conn:
@@ -5184,18 +5955,7 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
     billing_mode = org_summary["billing_mode"]
     show_subscribe_cta = (not is_superadmin) and billing_mode in ("trial", "past_due", "complimentary_expired")
     show_migrate_cta = (not is_superadmin) and billing_mode == "complimentary"
-    last_event = (org_summary["billing_last_event"] or "").strip().upper()
-    terminal_non_pending_events = {"SUBSCRIPTION_CANCELED", "SUBSCRIPTION_DELETED", "PAYMENT_REFUNDED"}
-    payment_pending = (
-        billing_mode not in ("asaas_active", "active")
-        and last_event not in terminal_non_pending_events
-        and (
-            bool(org_summary["billing_pending_plan"])
-            or last_event == "SUBSCRIPTION_CREATED"
-            or bool(org_summary["billing_invoice_url"])
-            or (billing_mode == "past_due" and bool(org_summary["billing_subscription_id"]))
-        )
-    )
+    payment_pending = _is_payment_pending(org_summary)
 
     return {
         "organization": org_summary,

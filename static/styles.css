@@ -473,3 +473,24 @@ html.compact-ui .rule-card {
 .crew-page textarea {
   font-size: 16px;
 }
+
+/* Painel Superadmin: Funil de Lançamento e Filtros Rápidos */
+.sa-funnel-step {
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sa-funnel-step.active {
+  border-color: #0F766E;
+  background-color: #F0FDFA;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.14);
+}
+
+.sa-filter-chip {
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.sa-filter-chip.active {
+  background-color: #0F172A;
+  color: #FFFFFF;
+  border-color: #0F172A;
+}

@@ -24,7 +24,7 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 - **Persistência (dual backend):** **PostgreSQL** (`psycopg2-binary` via `DATABASE_URL`) ou **SQLite3** nativo (`<DATA_DIR>/escala.db`, padrão local/single-instance)
 - **Cobrança & E-mail Transacional:** Asaas API v3 (`billing.py`), Resend API (`RESEND_API_KEY`), SMTP (`SMTP_HOST`) ou `log_fallback` em desenvolvimento
 - **Frontend:** HTML + Tailwind CSS (CDN) + Vanilla JS (sem build step) — Landing Page pública (`/`), SPA de gestão (`/app`) e App da Equipe (`/equipe`)
-- **Testes:** `pytest` + `httpx` (FastAPI `TestClient`) — **138 testes** em 14 arquivos
+- **Testes:** `pytest` + `httpx` (FastAPI `TestClient`) — **143 testes** em 15 arquivos
 - **Deploy:** Railway (`railway.json`, builder `RAILPACK`, PostgreSQL gerenciado ou Volume `/data`)
 
 ---
@@ -33,9 +33,9 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 
 | Caminho | Responsabilidade |
 | --- | --- |
-| `main.py` | Aplicação FastAPI (**88 rotas HTTP** / 86 handlers, incluindo `GET/HEAD /health` e fila de espera `waitlist_leads`), middleware de segurança (`no-store` em `/api/*` e `/health`), rate limit em memória (login/signup/waitlist/forgot-password), autenticação (cookie, crew token, API token), RBAC multi-tenant, painel superadmin (com gestão de Fila de Espera), teto configurável de soft-launch, cobrança/webhook Asaas v3, Marco Legal (`428`), recuperação de senha, carryover (`published` > `draft` + `carryover_snapshot`), publicação, retificação, exportações e webhooks. |
+| `main.py` | Aplicação FastAPI (**95 rotas HTTP** / 93 handlers, incluindo `GET/HEAD /health`, fila de espera `waitlist_leads`, painel de lançamento `GET /api/superadmin/launch-overview` e suporte in-app `support_requests`), middleware de segurança (`no-store` em `/api/*` e `/health`), rate limit em memória (login/signup/waitlist/support/forgot-password), autenticação (cookie, crew token, API token) com `users.last_login_at`, RBAC multi-tenant, painel superadmin (Lançamento, Suporte, Contas, Fila de Espera, Convites Beta, Campanhas e Parâmetros), teto configurável de soft-launch, cobrança/webhook Asaas v3, Marco Legal (`428`), recuperação de senha, carryover (`published` > `draft` + `carryover_snapshot`), publicação, retificação, exportações e webhooks. |
 | `billing.py` | Cliente HTTP Asaas v3 (`sandbox`/`production`), catálogo de planos (*Posto Único* e *Rede*), sincronização de `stations.billing_status` via webhook (`asaas-access-token`) e gate comercial `HTTP 402`. |
-| `database.py` | Camada de acesso dual **SQLite / PostgreSQL** (tradutor SQL `?` → `%s`, `RETURNING id`, `ON CONFLICT DO NOTHING`, `check_db_connection()`), `DATA_DIR`/`.secret_key`, hash PBKDF2-HMAC-SHA256, DDL das **17 tabelas** (incluindo `beta_coupons` e `waitlist_leads`), migrações aditivas inline e seed inicial (`admin` como `superadmin`). |
+| `database.py` | Camada de acesso dual **SQLite / PostgreSQL** (tradutor SQL `?` → `%s`, `RETURNING id`, `ON CONFLICT DO NOTHING`, `check_db_connection()`), `DATA_DIR`/`.secret_key`, hash PBKDF2-HMAC-SHA256, DDL das **18 tabelas** (incluindo `beta_coupons`, `waitlist_leads` e `support_requests`), migrações aditivas inline (incluindo `users.last_login_at`) e seed inicial (`admin` como `superadmin`). |
 | `solver.py` | Regras CLT/EC 141 (`LEGAL_RULESET_VERSION = "CLT-EC141-2026.2"`), regimes `5x2` e `12x36`, cálculo de turno e hora noturna (`7/8`) + Súmula 60 II, fronteira CLT e `carryover_snapshot`, gerador CP-SAT (`generate_schedule`), auditoria (`audit_schedule_consistency`), laudo de 10/13 regras, agrupamento por competência e assinatura SHA-256 dual (`v1`/`v2`). |
 | `repair.py` | Reparo mid-month em CP-SAT (`plan_schedule_repair`) com isolamento `5x2`/`12x36` e fronteira via `carryover_snapshot`, assistente de cobertura pontual (`coverage_candidates`) e diff por funcionário (`diff_schedules`). |
 | `legal.py` | Texto estruturado e versionado do Marco Legal Trabalhista e Termos de Uso (`DEFAULT_TERMS_VERSION = "2026.2"`). |
@@ -43,7 +43,7 @@ Sistema web SaaS multi-tenant e multi-posto para geração otimizada, auditoria 
 | `static/landing.html`, `static/landing.js` | Landing Page pública servida em `/` (proposta de valor 5x2/12x36, EC 141/2026, tabela de planos Mensal/Anual -20%, FAQ, CTAs para `/app` coerentes com fila de espera). |
 | `static/index.html`, `static/app.js`, `static/styles.css` | SPA de gestão servida em `/app` (Login/Signup/Fila de Espera/Reset de senha, modal de Marco Legal, barra *"Próximo passo"*, Início, Wizard Nova Escala com virada condicional externa e feriados nacionais pré-marcados, Escala & Mural, Reparo/Retificação, Férias & Atestados, Equipe & Turnos, Histórico, Plano & Assinatura, Administração e Painel Superadmin com aba *Fila de Espera*). |
 | `static/crew.html`, `static/crew.js` | App mobile da equipe servido em `/equipe`. |
-| `tests/` | **138 testes automatizados** em 14 arquivos: `test_solver.py` (28), `test_api.py` (21), `test_overview_ui.py` (11), `test_backup.py` (10), `test_billing_asaas_beta.py` (9), `test_phase2_saas.py` (9), `test_ux_conducao.py` (8), `test_health_and_seed_guard.py` (7), `test_ui_ctas.py` (7), `test_repair_flow.py` (6), `test_signup_org_limit.py` (6), `test_waitlist.py` (6), `test_landing_and_routing.py` (5) e `test_virada_escala_externa.py` (5). |
+| `tests/` | **143 testes automatizados** em 15 arquivos: `test_solver.py` (28), `test_api.py` (21), `test_overview_ui.py` (11), `test_backup.py` (10), `test_billing_asaas_beta.py` (9), `test_phase2_saas.py` (9), `test_ux_conducao.py` (8), `test_health_and_seed_guard.py` (7), `test_ui_ctas.py` (7), `test_repair_flow.py` (6), `test_signup_org_limit.py` (6), `test_waitlist.py` (6), `test_landing_and_routing.py` (5), `test_virada_escala_externa.py` (5) e `test_launch_dashboard_and_support.py` (5). |
 | `scripts/backup_r2.py` | CLI de backup criptografado (`pg_dump` → AES-256/HMAC → Cloudflare R2), restauração e verificação de integridade SHA-256 (stdlib pura para backup/restore). |
 | `popular_teste.py` | Script **destrutivo** de demonstração/desenvolvimento (apaga dados e gera 4 postos fictícios). **Nunca executar em produção** — trava ativa bloqueia execução com `DATABASE_URL` definida (exit code `1`), salvo dupla confirmação explícita em dev/homologação (`ALLOW_DESTRUCTIVE_SEED=I_UNDERSTAND python popular_teste.py --allow-database-url`). |
 | `railway.json`, `.python-version`, `requirements.txt`, `pytest.ini` | Configuração de runtime, dependências, testes e deploy no Railway. |
@@ -85,7 +85,7 @@ Acesse:
 
 > No primeiro boot sem `ADMIN_INITIAL_PASSWORD`, o usuário inicial nasce como **`superadmin`** com login `admin` / `admin123` (`must_change_password = 1`).
 
-### Executando os Testes (138 testes)
+### Executando os Testes (143 testes)
 ```bash
 python -m pytest -v
 ```
@@ -119,8 +119,8 @@ Veja o template completo em [`.env.example`](.env.example).
 | --- | --- |
 | **[`docs/RUNBOOK.md`](docs/RUNBOOK.md)** | Deploy no Railway (PostgreSQL vs SQLite), backup/restore, configuração de e-mail (Resend/SMTP), limitações conhecidas e playbooks de troubleshooting (`402`/`409`/`428`/`429`, lockout, suspensão de tenant, `database is locked`, CP-SAT, webhooks, `/equipe`). |
 | **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** | Visão arquitetural multi-tenant, ciclo de vida da escala, os 4 modelos de autenticação/segurança, matriz RBAC (`superadmin`/`admin`/`gerente`/`usuario`), Marco Legal e mapa do frontend (`app.js` / `crew.js`). |
-| **[`docs/DATABASE.md`](docs/DATABASE.md)** | Camada dual SQLite/PostgreSQL, schema das **17 tabelas** (incluindo `waitlist_leads`), payloads JSON, migrações inline e invariantes críticos (`ext_id`, `legal_hash`, *tempus regit actum*, isolamento `organization_id`). |
-| **[`docs/API.md`](docs/API.md)** | Referência da API REST (**88 rotas HTTP** na aplicação — incluindo `GET/HEAD /health`, Signup, Fila de Espera `waitlist_leads`, Marco Legal, Reset de Senha, Cobrança Asaas e Superadmin), códigos de erro, exportações (`schema_version 1.2`, CSV Folha/REP-P), API Pull e validação HMAC de webhooks. |
+| **[`docs/DATABASE.md`](docs/DATABASE.md)** | Camada dual SQLite/PostgreSQL, schema das **18 tabelas** (incluindo `waitlist_leads` e `support_requests`), payloads JSON, migrações inline (`users.last_login_at`) e invariantes críticos (`ext_id`, `legal_hash`, *tempus regit actum*, isolamento `organization_id`). |
+| **[`docs/API.md`](docs/API.md)** | Referência da API REST (**95 rotas HTTP** na aplicação — incluindo `GET/HEAD /health`, Signup, Fila de Espera `waitlist_leads`, Painel de Lançamento, Suporte in-app `support_requests`, Marco Legal, Reset de Senha, Cobrança Asaas e Superadmin), códigos de erro, exportações (`schema_version 1.2`, CSV Folha/REP-P), API Pull e validação HMAC de webhooks. |
 | **[`docs/SOLVER.md`](docs/SOLVER.md)** | Regras CLT/EC 141 (`LEGAL_RULESET_VERSION`), aritmética noturna `7/8`, modelagem CP-SAT de `solver.py` e `repair.py`, pesos e evolução segura das regras. |
 | **[`docs/adr/`](docs/adr/README.md)** | Registro de decisões de arquitetura (ADRs): por que monolito, CP-SAT, SQL dual, hash SHA-256, gate `402`, token da equipe e propostas em aberto. |
 

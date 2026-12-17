@@ -20,7 +20,7 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 
 ---
 
-## 1. Schema das 15 Tabelas
+## 1. Schema das 18 Tabelas
 
 ### 1.1 `organizations` — Tenants (empresas/redes clientes)
 | Coluna | Tipo / Restrição | Padrão | Descrição |
@@ -89,6 +89,7 @@ O sistema suporta dois backends relacionais através da mesma interface em `data
 | `organization_id` | `INTEGER FK -> organizations(id) ON DELETE CASCADE` | — | Organização à qual o usuário pertence. |
 | `station_id` | `INTEGER FK -> stations(id) ON DELETE SET NULL` | `NULL` | Campo legado / posto primário (fonte canônica multi-posto: `user_stations`). |
 | `must_change_password` | `INTEGER NOT NULL` | `0` | `1` alerta troca na UI e habilita promoção por `ADMIN_INITIAL_PASSWORD`. |
+| `last_login_at` | `TEXT` | `NULL` | Timestamp ISO-8601 UTC do último login bem-sucedido em `POST /api/login`. |
 | `created_at` | `TEXT NOT NULL` | — | Timestamp ISO-8601 UTC. |
 
 - **Índices:** `idx_users_org (organization_id)`, `idx_users_email (email)`.
@@ -179,6 +180,12 @@ Armazena cópias integrais de versões publicadas arquivadas por `/reopen` ou `/
 
 ### 1.16 `waitlist_leads` — Fila de espera pública (`signup_org_limit`)
 `id` (`INTEGER PK AUTOINCREMENT` / `SERIAL PRIMARY KEY`), `name`, `station_name`, `email`, `whatsapp`, `notes`, `status` (`CHECK(status IN ('pending', 'contacted', 'invited', 'archived'))`, padrão `'pending'`), `source` (padrão `'signup_limit'`), `created_at`, `updated_at`. Índices: `idx_waitlist_leads_email (email)` e `idx_waitlist_leads_status (status)`. Reenvios públicos com o mesmo `email` (case-insensitive) enquanto `status = 'pending'` atualizam o registro existente em vez de duplicar.
+
+### 1.17 `beta_coupons` — Convites e cupons de Cortesia Beta
+`id`, `code` (`UNIQUE`), `description`, `plan`, `max_stations`, `max_uses`, `used_count`, `valid_until` (obrigatória), `complimentary_days`, `active`, `created_by`, `created_at`. Índice: `idx_beta_coupons_code (code)`.
+
+### 1.18 `support_requests` — Chamados de suporte in-app e registros externos
+`id` (`INTEGER PK AUTOINCREMENT` / `SERIAL PRIMARY KEY`), `organization_id` (`FK -> organizations(id) ON DELETE SET NULL`, nullable), `station_id` (`FK -> stations(id) ON DELETE SET NULL`, nullable), `user_id` (`FK -> users(id) ON DELETE SET NULL`, nullable), `requester_name`, `requester_email`, `requester_phone`, `category` (`CHECK(category IN ('setup', 'escala', 'cobranca', 'bug', 'duvida'))`, padrão `'duvida'`), `subject`, `message`, `context_view`, `status` (`CHECK(status IN ('open', 'in_progress', 'resolved'))`, padrão `'open'`), `priority` (`CHECK(priority IN ('normal', 'high'))`, padrão `'normal'`), `admin_notes` (uso interno exclusivo do `superadmin`), `created_at`, `updated_at`, `resolved_at` (preenchido ao resolver e limpo ao reabrir). Índices: `idx_support_requests_org (organization_id)`, `idx_support_requests_status (status)` e `idx_support_requests_created (created_at)`.
 
 ---
 

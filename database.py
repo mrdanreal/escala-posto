@@ -42,9 +42,13 @@ _PG_ID_TABLES = frozenset({
     "legal_acceptances",
     "password_reset_tokens",
     "waitlist_leads",
+    "support_requests",
 })
 
 WAITLIST_VALID_STATUSES: tuple[str, ...] = ("pending", "contacted", "invited", "archived")
+SUPPORT_VALID_CATEGORIES: tuple[str, ...] = ("setup", "escala", "cobranca", "bug", "duvida")
+SUPPORT_VALID_STATUSES: tuple[str, ...] = ("open", "in_progress", "resolved")
+SUPPORT_VALID_PRIORITIES: tuple[str, ...] = ("normal", "high")
 
 DEFAULT_APP_SETTINGS: dict[str, str] = {
     "default_trial_days": "14",
@@ -523,6 +527,7 @@ def init_db():
                 organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
                 station_id INTEGER REFERENCES stations(id) ON DELETE SET NULL,
                 must_change_password INTEGER NOT NULL DEFAULT 0,
+                last_login_at TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -675,6 +680,26 @@ def init_db():
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS support_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL,
+                station_id INTEGER REFERENCES stations(id) ON DELETE SET NULL,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                requester_name TEXT NOT NULL,
+                requester_email TEXT NOT NULL DEFAULT '',
+                requester_phone TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'duvida' CHECK(category IN ('setup', 'escala', 'cobranca', 'bug', 'duvida')),
+                subject TEXT NOT NULL,
+                message TEXT NOT NULL,
+                context_view TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'resolved')),
+                priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('normal', 'high')),
+                admin_notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+
             CREATE INDEX IF NOT EXISTS idx_crew_notifications_emp ON crew_notifications(station_id, employee_ext_id);
             CREATE INDEX IF NOT EXISTS idx_crew_requests_station ON crew_requests(station_id, status);
             CREATE INDEX IF NOT EXISTS idx_legal_acceptances_user ON legal_acceptances(user_id, terms_version);
@@ -682,6 +707,9 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);
             CREATE INDEX IF NOT EXISTS idx_waitlist_leads_email ON waitlist_leads(email);
             CREATE INDEX IF NOT EXISTS idx_waitlist_leads_status ON waitlist_leads(status);
+            CREATE INDEX IF NOT EXISTS idx_support_requests_org ON support_requests(organization_id);
+            CREATE INDEX IF NOT EXISTS idx_support_requests_status ON support_requests(status);
+            CREATE INDEX IF NOT EXISTS idx_support_requests_created ON support_requests(created_at);
             """
         )
 
@@ -749,6 +777,8 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE")
         if "email" not in usr_cols:
             conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        if "last_login_at" not in usr_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT")
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_stations_org ON stations(organization_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_org ON users(organization_id)")
