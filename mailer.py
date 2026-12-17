@@ -286,3 +286,62 @@ def send_waitlist_confirmation_email(
         "Equipe Escala Legal\n"
     )
     return send_email(to_email, subject, html, text)
+
+
+def send_support_request_notification_email(
+    to_email: str,
+    *,
+    request_id: int,
+    requester_name: str,
+    requester_email: str = "",
+    requester_phone: str = "",
+    organization_name: str = "",
+    station_name: str = "",
+    category: str = "duvida",
+    subject_line: str = "",
+    message: str = "",
+    context_view: str = "",
+) -> dict[str, Any]:
+    category_labels = {
+        "setup": "Configuração inicial (setup)",
+        "escala": "Geração / ajuste de escala",
+        "cobranca": "Plano e cobrança",
+        "bug": "Problema / bug",
+        "duvida": "Dúvida de uso",
+    }
+    cat_label = category_labels.get((category or "duvida").strip().lower(), category or "duvida")
+    org_display = organization_name.strip() if organization_name and organization_name.strip() else "Não informada"
+    station_display = station_name.strip() if station_name and station_name.strip() else "Não informado"
+    email_display = requester_email.strip() if requester_email and requester_email.strip() else "Não informado"
+    phone_display = requester_phone.strip() if requester_phone and requester_phone.strip() else "Não informado"
+    view_display = context_view.strip() if context_view and context_view.strip() else "—"
+
+    subject = f"Escala Legal — Chamado de suporte #{request_id} ({cat_label}): {subject_line}"
+    html = (
+        f"<p><strong>Novo chamado de suporte #{request_id}</strong></p>"
+        "<ul>"
+        f"<li><strong>Organização:</strong> {html_lib.escape(org_display)}</li>"
+        f"<li><strong>Posto:</strong> {html_lib.escape(station_display)}</li>"
+        f"<li><strong>Solicitante:</strong> {html_lib.escape(requester_name)}</li>"
+        f"<li><strong>E-mail:</strong> {html_lib.escape(email_display)}</li>"
+        f"<li><strong>WhatsApp / Telefone:</strong> {html_lib.escape(phone_display)}</li>"
+        f"<li><strong>Categoria:</strong> {html_lib.escape(cat_label)}</li>"
+        f"<li><strong>Tela de origem:</strong> {html_lib.escape(view_display)}</li>"
+        f"<li><strong>Assunto:</strong> {html_lib.escape(subject_line)}</li>"
+        "</ul>"
+        f"<p><strong>Mensagem:</strong><br/>{html_lib.escape(message).replace(chr(10), '<br/>')}</p>"
+        "<p>Acesse o Painel Superadmin (&rarr; <strong>Suporte</strong>) para responder, atualizar o status e registrar notas internas.</p>"
+    )
+    text = (
+        f"Novo chamado de suporte #{request_id}\n\n"
+        f"Organização: {org_display}\n"
+        f"Posto: {station_display}\n"
+        f"Solicitante: {requester_name}\n"
+        f"E-mail: {email_display}\n"
+        f"WhatsApp / Telefone: {phone_display}\n"
+        f"Categoria: {cat_label}\n"
+        f"Tela de origem: {view_display}\n"
+        f"Assunto: {subject_line}\n\n"
+        f"Mensagem:\n{message}\n"
+    )
+    return send_email(to_email, subject, html, text)

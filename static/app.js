@@ -9092,17 +9092,58 @@ async function cancelarAssinaturaAsaas() {
 
 /* ===================== PAINEL SUPERADMIN (SAAS GLOBAL) ===================== */
 
+let superadminLaunch = null;
+let superadminSupport = { requests: [], counts: {} };
 let superadminOrgs = [];
 let superadminWaitlist = { leads: [], pending_count: 0, total_count: 0, counts_by_status: {} };
 let superadminBetaCoupons = [];
 let superadminCampaigns = [];
 let superadminSettings = null;
 let superadminLegalLogs = [];
-let currentSuperadminTab = "orgs";
+let currentSuperadminTab = "launch";
+let launchQuickFilter = "all";
+let launchStageFilter = "";
+let supportOrgFilterId = null;
+let supportOrgFilterName = "";
+
+const _SUPPORT_CATEGORY_LABELS = {
+  setup: "Configuração (Setup)",
+  escala: "Escala",
+  cobranca: "Cobrança",
+  bug: "Problema / Bug",
+  duvida: "Dúvida",
+};
+
+const _SUPPORT_STATUS_META = {
+  open: { label: "Aberto", cls: "bg-red-100 text-red-900 border-red-200" },
+  in_progress: { label: "Em andamento", cls: "bg-amber-100 text-amber-900 border-amber-200" },
+  resolved: { label: "Resolvido", cls: "bg-emerald-100 text-emerald-900 border-emerald-200" },
+};
+
+const _LAUNCH_STAGE_META = [
+  { key: "sem_turnos", label: "Sem turnos", short: "1. Turnos", cls: "bg-slate-100 text-slate-800 border-slate-300" },
+  { key: "sem_frentistas", label: "Sem frentistas", short: "2. Equipe", cls: "bg-slate-100 text-slate-800 border-slate-300" },
+  { key: "sem_escala", label: "Sem escala", short: "3. Gerar", cls: "bg-amber-100 text-amber-900 border-amber-200" },
+  { key: "so_rascunho", label: "Só rascunho", short: "4. Rascunho", cls: "bg-amber-100 text-amber-900 border-amber-300" },
+  { key: "escala_publicada", label: "Escala publicada", short: "5. Publicada", cls: "bg-teal-100 text-teal-900 border-teal-200" },
+  { key: "equipe_conectada", label: "Equipe conectada", short: "6. /equipe", cls: "bg-emerald-100 text-emerald-900 border-emerald-200" },
+];
+
+const _LAUNCH_BILLING_META = {
+  paying_asaas: { label: "Assinatura Ativa", cls: "bg-emerald-100 text-emerald-900 border-emerald-200" },
+  checkout_pending: { label: "Pagamento Pendente", cls: "bg-amber-100 text-amber-900 border-amber-300" },
+  complimentary: { label: "Cortesia Beta", cls: "bg-indigo-100 text-indigo-900 border-indigo-200" },
+  complimentary_expired: { label: "Cortesia Expirada", cls: "bg-orange-100 text-orange-900 border-orange-200" },
+  trial: { label: "Em Trial", cls: "bg-sky-100 text-sky-900 border-sky-200" },
+  trial_expired: { label: "Trial Expirado", cls: "bg-orange-100 text-orange-900 border-orange-300" },
+  past_due: { label: "Inadimplente", cls: "bg-orange-100 text-orange-950 border-orange-300" },
+  suspended: { label: "Suspensa", cls: "bg-red-100 text-red-900 border-red-200" },
+  active_manual: { label: "Ativa", cls: "bg-emerald-100 text-emerald-900 border-emerald-200" },
+};
 
 function switchSuperadminTab(tab) {
   currentSuperadminTab = tab;
-  ["orgs", "waitlist", "beta", "campaigns", "settings"].forEach((t) => {
+  ["launch", "support", "orgs", "waitlist", "beta", "campaigns", "settings"].forEach((t) => {
     const btn = document.getElementById(`saTab-${t}`);
     const panel = document.getElementById(`saPanel-${t}`);
     if (panel) panel.classList.toggle("hidden", t !== tab);
@@ -9117,7 +9158,9 @@ function switchSuperadminTab(tab) {
 
 async function carregarSuperadminDados() {
   if (!isSuperadminUser()) return;
-  const [orgRes, wlRes, betaRes, campRes, setRes, legRes] = await Promise.all([
+  const [launchRes, supRes, orgRes, wlRes, betaRes, campRes, setRes, legRes] = await Promise.all([
+    fetch("/api/superadmin/launch-overview", noCache),
+    fetch("/api/superadmin/support-requests", noCache),
     fetch("/api/superadmin/organizations", noCache),
     fetch("/api/superadmin/waitlist", noCache),
     fetch("/api/superadmin/beta-coupons", noCache),
@@ -9125,6 +9168,14 @@ async function carregarSuperadminDados() {
     fetch("/api/superadmin/settings", noCache),
     fetch("/api/superadmin/legal-acceptances", noCache),
   ]);
+  if (launchRes.ok) {
+    const d = await launchRes.json();
+    if (d && !Array.isArray(d)) superadminLaunch = d;
+  }
+  if (supRes.ok) {
+    const d = await supRes.json();
+    if (d && !Array.isArray(d)) superadminSupport = d;
+  }
   if (orgRes.ok) superadminOrgs = await orgRes.json();
   if (wlRes.ok) superadminWaitlist = await wlRes.json();
   if (betaRes.ok) superadminBetaCoupons = await betaRes.json();
@@ -9132,6 +9183,8 @@ async function carregarSuperadminDados() {
   if (setRes.ok) superadminSettings = await setRes.json();
   if (legRes.ok) superadminLegalLogs = await legRes.json();
 
+  renderSuperadminLaunch();
+  renderSuperadminSupport();
   renderSuperadminOrgs();
   renderSuperadminWaitlist();
   renderSuperadminBetaCoupons();
@@ -9139,6 +9192,637 @@ async function carregarSuperadminDados() {
   renderSuperadminSettings();
   renderSuperadminLegalAcceptances();
   switchSuperadminTab(currentSuperadminTab);
+}
+
+function setLaunchQuickFilter(filter) {
+  launchQuickFilter = filter || "all";
+  renderSuperadminLaunch();
+}
+
+function toggleLaunchStageFilter(stage) {
+  launchStageFilter = launchStageFilter === stage ? "" : stage;
+  renderSuperadminLaunch();
+}
+
+function abrirContaDoLancamento(orgId) {
+  const client = (superadminLaunch?.clients || []).find((c) => Number(c.id) === Number(orgId));
+  const searchEl = document.getElementById("saOrgSearch");
+  if (searchEl) searchEl.value = client ? client.name : "";
+  renderSuperadminOrgs();
+  switchSuperadminTab("orgs");
+}
+
+function abrirChamadosDaOrg(orgId) {
+  const client = (superadminLaunch?.clients || []).find((c) => Number(c.id) === Number(orgId));
+  supportOrgFilterId = orgId ? Number(orgId) : null;
+  supportOrgFilterName = client ? client.name : "";
+  renderSuperadminSupport();
+  switchSuperadminTab("support");
+}
+
+function renderSuperadminLaunch() {
+  const kpiEl = document.getElementById("saLaunchKpiGrid");
+  const funnelEl = document.getElementById("saLaunchFunnelGrid");
+  const filtersEl = document.getElementById("saLaunchQuickFilters");
+  const listEl = document.getElementById("saLaunchClientsList");
+  const stageChipEl = document.getElementById("saLaunchStageActiveChip");
+  if (!kpiEl || !funnelEl || !listEl) return;
+
+  const data = superadminLaunch && !Array.isArray(superadminLaunch) ? superadminLaunch : null;
+  const s = (data && data.summary) || {};
+  const funnel = (data && data.setup_funnel) || {};
+  const clients = Array.isArray(data && data.clients) ? data.clients : [];
+
+  const total = Number(s.clients_total ?? clients.length);
+  const limit = Number(s.signup_org_limit ?? 0);
+  const quotaSub = limit > 0
+    ? `Lote: ${total} / ${limit} (${s.signup_spots_remaining ?? Math.max(0, limit - total)} livre(s))`
+    : "Sem limite público";
+  const inSetup = Number(s.clients_in_setup ?? 0);
+  const activated = Number(s.clients_activated ?? 0);
+  const activationPct = total > 0 ? Math.round((activated / total) * 100) : 0;
+  const crewLinks = Number(s.crew_active_links ?? 0);
+  const ackRate = s.crew_ack_rate_pct !== null && s.crew_ack_rate_pct !== undefined ? `${s.crew_ack_rate_pct}%` : "—";
+  const paying = Number(s.clients_paying_asaas ?? 0);
+  const comp = Number(s.clients_complimentary ?? 0);
+  const compExp = Number(s.clients_complimentary_expiring_soon ?? 0);
+  const trial = Number(s.clients_trial ?? 0);
+  const trialExp = Number(s.clients_trial_expired ?? 0);
+  const pastDue = Number(s.clients_past_due ?? 0);
+  const checkoutPend = Number(s.clients_checkout_pending ?? 0);
+  const wlPending = Number(s.waitlist_pending ?? 0);
+  const supOpen = Number(s.support_open ?? 0);
+  const sup7d = Number(s.support_total_7d ?? 0);
+
+  kpiEl.innerHTML = `
+    <div class="bg-white rounded-xl border border-slate-200 p-4">
+      <div class="text-[11px] font-semibold uppercase text-slate-500">Clientes Atuais</div>
+      <div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${total}</div>
+      <div class="text-[11px] text-slate-500 mt-1">${esc(quotaSub)}</div>
+    </div>
+    <div class="bg-white rounded-xl border border-amber-200 p-4">
+      <div class="text-[11px] font-semibold uppercase text-amber-700">Em Setup</div>
+      <div class="font-display text-2xl font-extrabold text-amber-800 mt-1">${inSetup}</div>
+      <div class="text-[11px] text-amber-800/80 mt-1">Sem escala publicada</div>
+    </div>
+    <div class="bg-white rounded-xl border border-emerald-200 p-4">
+      <div class="text-[11px] font-semibold uppercase text-emerald-700">Ativados</div>
+      <div class="font-display text-2xl font-extrabold text-emerald-800 mt-1">${activated} <span class="text-xs font-bold text-emerald-700">(${activationPct}%)</span></div>
+      <div class="text-[11px] text-slate-500 mt-1">${crewLinks} link(s) /equipe • ciência ${esc(ackRate)}</div>
+    </div>
+    <div class="bg-white rounded-xl border border-indigo-200 p-4">
+      <div class="text-[11px] font-semibold uppercase text-indigo-700">Comercial</div>
+      <div class="font-display text-2xl font-extrabold text-indigo-900 mt-1">${paying} <span class="text-xs font-semibold text-slate-500">pagante(s)</span></div>
+      <div class="text-[10px] text-slate-600 mt-1 leading-snug">
+        Cortesia: <strong>${comp}</strong>${compExp ? ` (${compExp} venc.)` : ""} • Trial: <strong>${trial}</strong>${trialExp ? ` (${trialExp} exp.)` : ""}${pastDue || checkoutPend ? ` • Pend./Inad.: <strong>${pastDue + checkoutPend}</strong>` : ""}
+      </div>
+    </div>
+    <button type="button" onclick="switchSuperadminTab('waitlist')" class="text-left bg-white hover:bg-amber-50/40 rounded-xl border border-slate-200 p-4 transition cursor-pointer">
+      <div class="text-[11px] font-semibold uppercase text-slate-500">Fila de Espera</div>
+      <div class="font-display text-2xl font-extrabold ${wlPending > 0 ? "text-amber-700" : "text-slate-900"} mt-1">${wlPending}</div>
+      <div class="text-[11px] text-teal-700 font-semibold mt-1">Pendente(s) &rarr;</div>
+    </button>
+    <button type="button" onclick="switchSuperadminTab('support')" class="text-left bg-white hover:bg-red-50/40 rounded-xl border ${supOpen > 0 ? "border-red-300" : "border-slate-200"} p-4 transition cursor-pointer">
+      <div class="text-[11px] font-semibold uppercase ${supOpen > 0 ? "text-red-700" : "text-slate-500"}">Suporte Aberto</div>
+      <div class="font-display text-2xl font-extrabold ${supOpen > 0 ? "text-red-700" : "text-slate-900"} mt-1">${supOpen}</div>
+      <div class="text-[11px] text-slate-500 mt-1">${sup7d} chamado(s) nos últimos 7d &rarr;</div>
+    </button>
+  `;
+
+  funnelEl.innerHTML = _LAUNCH_STAGE_META
+    .map((st) => {
+      const count = Number(funnel[st.key] ?? 0);
+      const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+      const active = launchStageFilter === st.key;
+      return `
+        <button type="button" onclick="toggleLaunchStageFilter('${st.key}')"
+          class="sa-funnel-step ${active ? "active" : ""} text-left rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-slate-100/80 p-3 cursor-pointer">
+          <div class="text-[10px] font-bold uppercase tracking-wide text-slate-500">${esc(st.short)}</div>
+          <div class="font-display text-xl font-extrabold text-slate-900 mt-0.5">${count} <span class="text-[11px] font-semibold text-slate-400">(${pct}%)</span></div>
+          <div class="text-[11px] font-medium text-slate-700 mt-0.5 truncate">${esc(st.label)}</div>
+        </button>
+      `;
+    })
+    .join("");
+
+  if (stageChipEl) {
+    const activeStage = _LAUNCH_STAGE_META.find((st) => st.key === launchStageFilter);
+    if (activeStage) {
+      stageChipEl.innerHTML = `
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-900 text-[11px] font-semibold">
+          <span>Etapa: ${esc(activeStage.label)}</span>
+          <button type="button" onclick="toggleLaunchStageFilter('')" class="font-bold hover:underline cursor-pointer">&times;</button>
+        </span>
+      `;
+      stageChipEl.classList.remove("hidden");
+    } else {
+      stageChipEl.innerHTML = "";
+      stageChipEl.classList.add("hidden");
+    }
+  }
+
+  const attentionCount = clients.filter((c) => c.needs_attention).length;
+  const setupCount = clients.filter((c) => Number(c.published_schedules_count || 0) === 0).length;
+  const activatedCount = clients.filter((c) => Number(c.published_schedules_count || 0) > 0).length;
+  const payingCount = clients.filter((c) => c.billing_bucket === "paying_asaas").length;
+
+  if (filtersEl) {
+    const chips = [
+      { key: "attention", label: `Precisam de atenção (${attentionCount})` },
+      { key: "setup", label: `Em setup (${setupCount})` },
+      { key: "activated", label: `Ativados (${activatedCount})` },
+      { key: "paying", label: `Pagantes (${payingCount})` },
+      { key: "all", label: `Todos (${clients.length})` },
+    ];
+    filtersEl.innerHTML = chips
+      .map(
+        (ch) => `
+        <button type="button" onclick="setLaunchQuickFilter('${ch.key}')"
+          class="sa-filter-chip ${launchQuickFilter === ch.key ? "active" : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"} px-3 py-1 rounded-full border text-xs font-semibold cursor-pointer">
+          ${esc(ch.label)}
+        </button>`
+      )
+      .join("");
+  }
+
+  const q = (document.getElementById("saLaunchSearch")?.value || "").trim().toLowerCase();
+  const filtered = clients.filter((c) => {
+    if (launchStageFilter && c.setup_stage !== launchStageFilter) return false;
+    if (launchQuickFilter === "attention" && !c.needs_attention) return false;
+    if (launchQuickFilter === "setup" && Number(c.published_schedules_count || 0) > 0) return false;
+    if (launchQuickFilter === "activated" && Number(c.published_schedules_count || 0) === 0) return false;
+    if (launchQuickFilter === "paying" && c.billing_bucket !== "paying_asaas") return false;
+    if (!q) return true;
+    const hay = `${c.name} ${c.admin_name || ""} ${c.admin_email || ""} ${c.setup_stage || ""} ${c.billing_bucket || ""} ${(c.attention_reasons || []).join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhum cliente encontrado com os filtros selecionados.</div>`;
+    return;
+  }
+
+  const stageMap = Object.fromEntries(_LAUNCH_STAGE_META.map((st) => [st.key, st]));
+  listEl.innerHTML = filtered
+    .map((c) => {
+      const stageMeta = stageMap[c.setup_stage] || { label: c.setup_stage || "—", cls: "bg-slate-100 text-slate-700 border-slate-200" };
+      const billMeta = _LAUNCH_BILLING_META[c.billing_bucket] || { label: c.billing_label || c.status || "—", cls: "bg-slate-100 text-slate-700 border-slate-200" };
+      const reasons = Array.isArray(c.attention_reasons) ? c.attention_reasons : [];
+      const mailtoHref = c.admin_email
+        ? `mailto:${esc(c.admin_email)}?subject=${encodeURIComponent(`Escala Legal — Acompanhamento (${c.name})`)}`
+        : "";
+      return `
+        <div class="rounded-xl border ${c.needs_attention ? "border-amber-300 bg-amber-50/35" : "border-slate-200 bg-slate-50/60"} p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+          <div class="space-y-1.5 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-display text-sm font-bold text-slate-900">#${c.id} • ${esc(c.name)}</span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${billMeta.cls}">${esc(billMeta.label)}</span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${stageMeta.cls}">${esc(stageMeta.label)}</span>
+              ${c.open_support_count > 0 ? `<span class="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold">${c.open_support_count} chamado(s)</span>` : ""}
+            </div>
+            ${
+              reasons.length
+                ? `<div class="flex flex-wrap items-center gap-1.5">
+                    ${reasons.map((r) => `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-200 text-[10px] font-semibold">⚠ ${esc(r)}</span>`).join("")}
+                  </div>`
+                : ""
+            }
+            <div class="text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+              <span><strong>Postos:</strong> ${c.stations_count}</span>
+              <span><strong>Turnos:</strong> ${c.shifts_count}</span>
+              <span><strong>Frentistas:</strong> ${c.employees_count}</span>
+              <span><strong>Escalas:</strong> ${c.published_schedules_count} pub. / ${c.draft_schedules_count} rasc.</span>
+              <span><strong>Cadastro:</strong> ${c.created_at ? `${esc(formatBR(c.created_at))} (${c.days_since_signup}d)` : "—"}</span>
+            </div>
+            <div class="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+              <span><strong>Admin:</strong> ${esc(c.admin_name || "—")}${c.admin_email ? ` (${esc(c.admin_email)})` : ""}</span>
+              <span><strong>Último login:</strong> ${c.last_login_at ? esc(formatDateTimeBR(c.last_login_at)) : "Nunca"}</span>
+              <span><strong>Última escala:</strong> ${c.last_schedule_at ? esc(formatDateTimeBR(c.last_schedule_at)) : "—"}</span>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            ${
+              mailtoHref
+                ? `<a href="${mailtoHref}" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold">E-mail</a>`
+                : ""
+            }
+            <button type="button" onclick="abrirContaDoLancamento(${c.id})" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold cursor-pointer">Ver conta</button>
+            <button type="button" onclick="abrirChamadosDaOrg(${c.id})" class="px-2.5 py-1.5 rounded-lg ${c.open_support_count > 0 ? "bg-red-50 hover:bg-red-100 border-red-200 text-red-800" : "bg-white hover:bg-slate-100 border-slate-300 text-slate-800"} border font-semibold cursor-pointer">Ver chamados</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function limparFiltroOrgSuporte() {
+  supportOrgFilterId = null;
+  supportOrgFilterName = "";
+  renderSuperadminSupport();
+}
+
+function _buildSupportWhatsappUrl(rawPhone, name, subject) {
+  const digits = String(rawPhone || "").replace(/\D+/g, "");
+  if (digits.length < 8) return "";
+  const normalized = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+  const greeting = `Olá${name ? ` ${name}` : ""}! Aqui é o suporte do Escala Legal sobre o seu chamado${subject ? ` "${subject}"` : ""}.`;
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(greeting)}`;
+}
+
+function renderSuperadminSupport() {
+  const data = superadminSupport && !Array.isArray(superadminSupport) ? superadminSupport : { requests: [], counts: {} };
+  const requests = Array.isArray(data.requests) ? data.requests : [];
+  const counts = data.counts || {};
+  const openCount = Number(counts.open ?? requests.filter((r) => r.status === "open").length);
+  const inProgressCount = Number(counts.in_progress ?? requests.filter((r) => r.status === "in_progress").length);
+  const resolvedCount = Number(counts.resolved ?? requests.filter((r) => r.status === "resolved").length);
+  const last7d = Number(counts.last_7d ?? 0);
+  const last30d = Number(counts.last_30d ?? 0);
+  const activeCount = openCount + inProgressCount;
+
+  const badgeEl = document.getElementById("saSupportOpenBadge");
+  if (badgeEl) {
+    badgeEl.textContent = String(activeCount);
+    badgeEl.classList.toggle("hidden", activeCount <= 0);
+  }
+
+  const kpiEl = document.getElementById("saSupportKpiGrid");
+  if (kpiEl) {
+    kpiEl.innerHTML = `
+      <div class="bg-white rounded-xl border border-red-200 p-4"><div class="text-[11px] font-semibold uppercase text-red-700">Abertos</div><div class="font-display text-2xl font-extrabold text-red-800 mt-1">${openCount}</div></div>
+      <div class="bg-white rounded-xl border border-amber-200 p-4"><div class="text-[11px] font-semibold uppercase text-amber-700">Em Andamento</div><div class="font-display text-2xl font-extrabold text-amber-800 mt-1">${inProgressCount}</div></div>
+      <div class="bg-white rounded-xl border border-emerald-200 p-4"><div class="text-[11px] font-semibold uppercase text-emerald-700">Resolvidos</div><div class="font-display text-2xl font-extrabold text-emerald-800 mt-1">${resolvedCount}</div></div>
+      <div class="bg-white rounded-xl border border-slate-200 p-4"><div class="text-[11px] font-semibold uppercase text-slate-500">Últimos 7 dias</div><div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${last7d}</div><div class="text-[11px] text-slate-500 mt-0.5">30 dias: ${last30d}</div></div>
+    `;
+  }
+
+  const orgChipEl = document.getElementById("saSupportOrgFilterChip");
+  if (orgChipEl) {
+    if (supportOrgFilterId) {
+      orgChipEl.innerHTML = `
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-900 text-[11px] font-semibold">
+          <span>Org: ${esc(supportOrgFilterName || `#${supportOrgFilterId}`)}</span>
+          <button type="button" onclick="limparFiltroOrgSuporte()" class="font-bold hover:underline cursor-pointer">&times;</button>
+        </span>
+      `;
+      orgChipEl.classList.remove("hidden");
+    } else {
+      orgChipEl.innerHTML = "";
+      orgChipEl.classList.add("hidden");
+    }
+  }
+
+  const listEl = document.getElementById("saSupportList");
+  if (!listEl) return;
+
+  const statusFilter = (document.getElementById("saSupportStatusFilter")?.value || "").trim().toLowerCase();
+  const catFilter = (document.getElementById("saSupportCategoryFilter")?.value || "").trim().toLowerCase();
+  const q = (document.getElementById("saSupportSearch")?.value || "").trim().toLowerCase();
+
+  const filtered = requests.filter((r) => {
+    if (supportOrgFilterId && Number(r.organization_id) !== Number(supportOrgFilterId)) return false;
+    if (statusFilter && r.status !== statusFilter) return false;
+    if (catFilter && r.category !== catFilter) return false;
+    if (!q) return true;
+    const hay = `${r.requester_name} ${r.requester_email} ${r.requester_phone} ${r.organization_name} ${r.station_name} ${r.subject} ${r.message} ${r.admin_notes || ""} ${r.category}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">Nenhum chamado de suporte encontrado.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map((r) => {
+      const st = _SUPPORT_STATUS_META[r.status] || _SUPPORT_STATUS_META.open;
+      const catLbl = _SUPPORT_CATEGORY_LABELS[r.category] || r.category || "Dúvida";
+      const waUrl = _buildSupportWhatsappUrl(r.requester_phone, r.requester_name, r.subject);
+      const borderCls = r.status === "open"
+        ? "border-red-200 bg-red-50/25"
+        : r.status === "in_progress"
+          ? "border-amber-200 bg-amber-50/30"
+          : "border-slate-200 bg-slate-50/60";
+      return `
+        <div class="rounded-xl border ${borderCls} p-4 flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs">
+          <div class="space-y-1.5 min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-display text-sm font-bold text-slate-900">#${r.id} • ${esc(r.subject)}</span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${st.cls}">${esc(st.label)}</span>
+              ${r.priority === "high" ? `<span class="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold uppercase">Alta prioridade</span>` : ""}
+              <span class="px-2 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold">${esc(catLbl)}</span>
+              ${r.context_view ? `<span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px] font-mono">${esc(r.context_view)}</span>` : ""}
+            </div>
+            <div class="text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span><strong>Solicitante:</strong> ${esc(r.requester_name)}</span>
+              <span><strong>Org:</strong> ${esc(r.organization_name || "Atendimento externo")}${r.station_name ? ` • ${esc(r.station_name)}` : ""}</span>
+              ${r.requester_email ? `<a href="mailto:${esc(r.requester_email)}?subject=${encodeURIComponent(`Re: ${r.subject}`)}" class="text-teal-800 hover:underline font-medium">${esc(r.requester_email)}</a>` : ""}
+              ${
+                r.requester_phone
+                  ? `<span class="inline-flex items-center gap-1.5">
+                      <span>${esc(r.requester_phone)}</span>
+                      ${waUrl ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded-md bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 text-[10px] font-bold">WhatsApp &rarr;</a>` : ""}
+                    </span>`
+                  : ""
+              }
+            </div>
+            <div class="text-slate-800 bg-white border border-slate-200 rounded-lg px-3 py-2 whitespace-pre-wrap">${esc(r.message)}</div>
+            ${
+              r.admin_notes
+                ? `<div class="text-[11px] text-indigo-950 bg-indigo-50/70 border border-indigo-200 rounded-lg px-2.5 py-1.5"><strong>Notas internas:</strong> ${esc(r.admin_notes)}</div>`
+                : ""
+            }
+            <div class="text-[11px] text-slate-500">
+              Aberto em ${esc(formatDateTimeBR(r.created_at))}${r.resolved_at ? ` • Resolvido em ${esc(formatDateTimeBR(r.resolved_at))}` : ""}
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <select aria-label="Status do chamado #${r.id}" onchange="atualizarSuporteSuperadmin(${r.id}, { status: this.value })"
+              class="border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-slate-800 font-semibold outline-none focus:border-teal-600">
+              <option value="open" ${r.status === "open" ? "selected" : ""}>Aberto</option>
+              <option value="in_progress" ${r.status === "in_progress" ? "selected" : ""}>Em andamento</option>
+              <option value="resolved" ${r.status === "resolved" ? "selected" : ""}>Resolvido</option>
+            </select>
+            <select aria-label="Prioridade do chamado #${r.id}" onchange="atualizarSuporteSuperadmin(${r.id}, { priority: this.value })"
+              class="border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-slate-800 font-semibold outline-none focus:border-teal-600">
+              <option value="normal" ${r.priority === "normal" ? "selected" : ""}>Normal</option>
+              <option value="high" ${r.priority === "high" ? "selected" : ""}>Alta</option>
+            </select>
+            <button type="button" onclick="abrirNotasSuporteSuperadmin(${r.id})"
+              class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold cursor-pointer">
+              Notas
+            </button>
+            <button type="button" onclick="excluirSuporteSuperadmin(${r.id})"
+              class="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-semibold cursor-pointer">
+              Excluir
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function atualizarSuporteSuperadmin(requestId, patch) {
+  const res = await fetch(`/api/superadmin/support-requests/${requestId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao atualizar chamado."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast("Chamado de suporte atualizado.", "success");
+}
+
+function abrirNotasSuporteSuperadmin(requestId) {
+  const list = superadminSupport?.requests || [];
+  const item = list.find((r) => r.id === requestId);
+  if (!item) return;
+  openGenericModal({
+    title: `Notas internas — Chamado #${item.id}`,
+    bodyHtml: `<div class="space-y-2 text-xs">
+      <div class="text-slate-600"><strong>${esc(item.subject)}</strong> • ${esc(item.requester_name)}</div>
+      <label for="saSupportNotesInput" class="block font-semibold text-slate-700">Observações internas (não visíveis ao cliente)</label>
+      <textarea id="saSupportNotesInput" rows="4" maxlength="2000" placeholder="Ex.: Respondido no WhatsApp, orientado a ajustar turno da madrugada."
+        class="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-teal-600">${esc(item.admin_notes || "")}</textarea>
+    </div>`,
+    footerHtml: `<button type="button" onclick="closeGenericModal()" class="px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer">Cancelar</button>
+      <button type="button" onclick="salvarNotasSuporteSuperadmin(${item.id})" class="px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer">Salvar Notas</button>`,
+  });
+}
+
+async function salvarNotasSuporteSuperadmin(requestId) {
+  const notes = (document.getElementById("saSupportNotesInput")?.value || "").trim();
+  const res = await fetch(`/api/superadmin/support-requests/${requestId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ admin_notes: notes }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(extractApiError(body, "Erro ao salvar notas do chamado."), "error");
+    return;
+  }
+  closeGenericModal();
+  await carregarSuperadminDados();
+  showToast("Notas internas salvas.", "success");
+}
+
+async function excluirSuporteSuperadmin(requestId) {
+  const res = await fetch(`/api/superadmin/support-requests/${requestId}`, { method: "DELETE" });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    showToast(extractApiError(body, "Erro ao excluir chamado."), "error");
+    return;
+  }
+  await carregarSuperadminDados();
+  showToast("Chamado removido.", "success");
+}
+
+function abrirModalRegistroSuporteExterno() {
+  const customerOrgs = (superadminOrgs || []).filter((o) => !o.is_platform_org);
+  const orgOptions = customerOrgs
+    .map((o) => `<option value="${o.id}">#${o.id} • ${esc(o.name)}</option>`)
+    .join("");
+  openGenericModal({
+    title: "Registrar Atendimento Externo",
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <p class="text-slate-600">Registre atendimentos recebidos por WhatsApp ou e-mail para manter o volume de suporte real no painel de lançamento.</p>
+        <div>
+          <label for="saExtSupOrg" class="block font-semibold text-slate-700 mb-1">Organização cliente (opcional)</label>
+          <select id="saExtSupOrg" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+            <option value="">Sem vínculo (lead / externo)</option>
+            ${orgOptions}
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label for="saExtSupName" class="block font-semibold text-slate-700 mb-1">Solicitante *</label>
+            <input id="saExtSupName" maxlength="120" placeholder="Nome do contato" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+          <div>
+            <label for="saExtSupPhone" class="block font-semibold text-slate-700 mb-1">WhatsApp (opc.)</label>
+            <input id="saExtSupPhone" maxlength="40" placeholder="(11) 99999-8888" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+          <div>
+            <label for="saExtSupEmail" class="block font-semibold text-slate-700 mb-1">E-mail (opc.)</label>
+            <input id="saExtSupEmail" type="email" maxlength="160" placeholder="contato@posto.com.br" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+          </div>
+          <div>
+            <label for="saExtSupCategory" class="block font-semibold text-slate-700 mb-1">Categoria</label>
+            <select id="saExtSupCategory" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+              <option value="duvida">Dúvida</option>
+              <option value="setup">Configuração (Setup)</option>
+              <option value="escala">Escala</option>
+              <option value="cobranca">Cobrança</option>
+              <option value="bug">Problema / Bug</option>
+            </select>
+          </div>
+          <div>
+            <label for="saExtSupStatus" class="block font-semibold text-slate-700 mb-1">Status inicial</label>
+            <select id="saExtSupStatus" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+              <option value="open">Aberto</option>
+              <option value="in_progress">Em andamento</option>
+              <option value="resolved">Resolvido</option>
+            </select>
+          </div>
+          <div>
+            <label for="saExtSupPriority" class="block font-semibold text-slate-700 mb-1">Prioridade</label>
+            <select id="saExtSupPriority" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600">
+              <option value="normal">Normal</option>
+              <option value="high">Alta</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label for="saExtSupSubject" class="block font-semibold text-slate-700 mb-1">Assunto *</label>
+          <input id="saExtSupSubject" maxlength="160" placeholder="Ex.: Ajuda por WhatsApp no cadastro de frentistas" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
+        </div>
+        <div>
+          <label for="saExtSupMessage" class="block font-semibold text-slate-700 mb-1">Resumo do atendimento *</label>
+          <textarea id="saExtSupMessage" rows="3" maxlength="4000" placeholder="Descreva o pedido e o que foi orientado..." class="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-teal-600"></textarea>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaCreateExtSup" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Registrar Atendimento</button>
+    `,
+  });
+  document.getElementById("btnSaCreateExtSup").onclick = async () => {
+    const orgRaw = (document.getElementById("saExtSupOrg")?.value || "").trim();
+    const payload = {
+      organization_id: orgRaw ? parseInt(orgRaw, 10) : null,
+      requester_name: (document.getElementById("saExtSupName")?.value || "").trim(),
+      requester_email: (document.getElementById("saExtSupEmail")?.value || "").trim(),
+      requester_phone: (document.getElementById("saExtSupPhone")?.value || "").trim(),
+      category: document.getElementById("saExtSupCategory")?.value || "duvida",
+      status: document.getElementById("saExtSupStatus")?.value || "open",
+      priority: document.getElementById("saExtSupPriority")?.value || "normal",
+      subject: (document.getElementById("saExtSupSubject")?.value || "").trim(),
+      message: (document.getElementById("saExtSupMessage")?.value || "").trim(),
+      context_view: "externo",
+    };
+    const res = await fetch("/api/superadmin/support-requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Erro ao registrar atendimento."), "error");
+      return;
+    }
+    closeGenericModal();
+    await carregarSuperadminDados();
+    showToast("Atendimento externo registrado.", "success");
+  };
+}
+
+function abrirModalSuporteCliente() {
+  const modal = document.getElementById("supportModal");
+  if (!modal) return;
+  const fallbackEl = document.getElementById("clientSupportEmailFallback");
+  if (fallbackEl) {
+    const email = (currentUser?.support_email || publicSignupConfig?.support_email || "suporte@escalalegal.com.br").trim();
+    fallbackEl.innerHTML = `Ou escreva para <a href="mailto:${esc(email)}" class="text-teal-700 font-semibold hover:underline">${esc(email)}</a>`;
+  }
+  modal.classList.remove("hidden");
+  carregarMeusChamadosSuporte();
+}
+
+function fecharModalSuporteCliente() {
+  const modal = document.getElementById("supportModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function carregarMeusChamadosSuporte() {
+  const histEl = document.getElementById("clientSupportHistory");
+  if (!histEl) return;
+  histEl.innerHTML = `<div class="text-slate-400 text-xs">Carregando...</div>`;
+  try {
+    const res = await fetch("/api/support/requests/mine", noCache);
+    if (!res.ok) {
+      histEl.innerHTML = `<div class="text-slate-500 text-xs">Não foi possível carregar os chamados anteriores.</div>`;
+      return;
+    }
+    const body = await res.json();
+    const list = Array.isArray(body.requests) ? body.requests : [];
+    const fallbackEl = document.getElementById("clientSupportEmailFallback");
+    if (fallbackEl && body.support_email) {
+      fallbackEl.innerHTML = `Ou escreva para <a href="mailto:${esc(body.support_email)}" class="text-teal-700 font-semibold hover:underline">${esc(body.support_email)}</a>`;
+    }
+    if (!list.length) {
+      histEl.innerHTML = `<div class="text-slate-500 text-xs py-2">Nenhum chamado enviado ainda.</div>`;
+      return;
+    }
+    histEl.innerHTML = list
+      .slice(0, 10)
+      .map((r) => {
+        const st = _SUPPORT_STATUS_META[r.status] || _SUPPORT_STATUS_META.open;
+        const catLbl = _SUPPORT_CATEGORY_LABELS[r.category] || r.category || "Dúvida";
+        return `
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 space-y-1">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold text-slate-900">${esc(r.subject)}</span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${st.cls}">${esc(st.label)}</span>
+            </div>
+            <div class="text-[11px] text-slate-500">
+              ${esc(catLbl)}${r.station_name ? ` • ${esc(r.station_name)}` : ""} • ${esc(formatDateTimeBR(r.created_at))}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  } catch {
+    histEl.innerHTML = `<div class="text-slate-500 text-xs">Não foi possível carregar os chamados anteriores.</div>`;
+  }
+}
+
+async function enviarChamadoSuporteCliente() {
+  const btn = document.getElementById("btnClientSupportSubmit");
+  const payload = {
+    category: document.getElementById("clientSupportCategory")?.value || "duvida",
+    subject: (document.getElementById("clientSupportSubject")?.value || "").trim(),
+    message: (document.getElementById("clientSupportMessage")?.value || "").trim(),
+    requester_phone: (document.getElementById("clientSupportPhone")?.value || "").trim(),
+    station_id: currentStationId || null,
+    context_view: currentView || "",
+  };
+  if (payload.subject.length < 3) {
+    showToast("Informe um assunto com pelo menos 3 caracteres.", "warning");
+    return;
+  }
+  if (payload.message.length < 5) {
+    showToast("Descreva sua dúvida ou problema com pelo menos 5 caracteres.", "warning");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/support/requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Erro ao enviar chamado de suporte."), "error");
+      return;
+    }
+    const subjEl = document.getElementById("clientSupportSubject");
+    const msgEl = document.getElementById("clientSupportMessage");
+    if (subjEl) subjEl.value = "";
+    if (msgEl) msgEl.value = "";
+    showToast("Chamado enviado! Nossa equipe responderá em breve.", "success");
+    await carregarMeusChamadosSuporte();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function _buildWhatsappWaMeUrl(rawPhone, name, stationName) {
@@ -9336,17 +10020,20 @@ function renderSuperadminOrgs() {
   const listEl = document.getElementById("saOrgsList");
   if (!kpiEl || !listEl) return;
 
-  const total = superadminOrgs.length;
-  const compCount = superadminOrgs.filter((o) => o.complimentary_active).length;
-  const activeCount = superadminOrgs.filter((o) => o.status === "active" && !o.complimentary_active).length;
-  const trialCount = superadminOrgs.filter((o) => o.status === "trial").length;
-  const suspendedCount = superadminOrgs.filter((o) => o.status === "suspended").length;
+  const customerOrgs = superadminOrgs.filter((o) => !o.is_platform_org);
+  const total = customerOrgs.length;
+  const compCount = customerOrgs.filter((o) => o.complimentary_active).length;
+  const activeCount = customerOrgs.filter((o) => o.status === "active" && !o.complimentary_active).length;
+  const trialCount = customerOrgs.filter((o) => o.status === "trial").length;
+  const pastDueCount = customerOrgs.filter((o) => o.status === "past_due").length;
+  const suspendedCount = customerOrgs.filter((o) => o.status === "suspended").length;
 
   kpiEl.innerHTML = `
     <div class="bg-white rounded-xl border border-slate-200 p-4"><div class="text-[11px] font-semibold uppercase text-slate-500">Total de Contas</div><div class="font-display text-2xl font-extrabold text-slate-900 mt-1">${total}</div></div>
     <div class="bg-white rounded-xl border border-emerald-200 p-4"><div class="text-[11px] font-semibold uppercase text-emerald-700">Pagantes Ativas</div><div class="font-display text-2xl font-extrabold text-emerald-800 mt-1">${activeCount}</div></div>
     <div class="bg-white rounded-xl border border-indigo-200 p-4"><div class="text-[11px] font-semibold uppercase text-indigo-700">Cortesia Beta</div><div class="font-display text-2xl font-extrabold text-indigo-800 mt-1">${compCount}</div></div>
     <div class="bg-white rounded-xl border border-amber-200 p-4"><div class="text-[11px] font-semibold uppercase text-amber-700">Em Trial</div><div class="font-display text-2xl font-extrabold text-amber-800 mt-1">${trialCount}</div></div>
+    <div class="bg-white rounded-xl border border-orange-200 p-4"><div class="text-[11px] font-semibold uppercase text-orange-700">Inadimplentes</div><div class="font-display text-2xl font-extrabold text-orange-800 mt-1">${pastDueCount}</div></div>
     <div class="bg-white rounded-xl border border-red-200 p-4"><div class="text-[11px] font-semibold uppercase text-red-700">Suspensas</div><div class="font-display text-2xl font-extrabold text-red-800 mt-1">${suspendedCount}</div></div>
   `;
 
@@ -10009,6 +10696,10 @@ document.addEventListener("keydown", (e) => {
     closeGenericModal();
     if (!document.getElementById("absenceModal").classList.contains("hidden")) {
       fecharModalAusencias();
+    }
+    const supModal = document.getElementById("supportModal");
+    if (supModal && !supModal.classList.contains("hidden")) {
+      fecharModalSuporteCliente();
     }
   }
 });

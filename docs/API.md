@@ -128,6 +128,17 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `GET` | `/api/superadmin/waitlist` | `superadmin` | Lista leads da fila de espera (`waitlist_leads`, mais recentes primeiro), com `pending_count`, `total_count`, `counts_by_status` e filtro opcional `?status=`. |
 | `PUT` | `/api/superadmin/waitlist/{lead_id}` | `superadmin` | Atualiza `status` (`pending`, `contacted`, `invited`, `archived`) e/ou `notes` de um lead da fila de espera. |
 | `DELETE` | `/api/superadmin/waitlist/{lead_id}` | `superadmin` | Remove um lead (teste/spam) de `waitlist_leads`. |
+| `GET` | `/api/superadmin/launch-overview` | `superadmin` | Painel de andamento do lançamento (exclui a organização técnica da plataforma): `summary` (clientes totais, cota do lote, setup vs. ativados, buckets comerciais, fila de espera, suporte, `/equipe` e taxa de ciência), `setup_funnel` (6 etapas mutuamente exclusivas) e `clients` ordenados por `needs_attention` / chamados abertos / cadastro. |
+| `GET` | `/api/superadmin/support-requests` | `superadmin` | Lista chamados de suporte (`?status=&category=&q=&organization_id=`) com contadores (`total`, `open`, `in_progress`, `resolved`, `last_7d`, `last_30d`), organização, posto e `admin_notes`. |
+| `POST` | `/api/superadmin/support-requests` | `superadmin` | Registro manual de atendimento externo (WhatsApp/e-mail), opcionalmente vinculado a `organization_id`/`station_id`, retornando `201`. |
+| `PUT` | `/api/superadmin/support-requests/{request_id}` | `superadmin` | Atualiza `status` (preenchendo/limpando `resolved_at`), `priority` (`normal`/`high`) e `admin_notes`. |
+| `DELETE` | `/api/superadmin/support-requests/{request_id}` | `superadmin` | Remove chamado de `support_requests`. |
+
+### 2.8 Suporte In-App para Clientes (2 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `POST` | `/api/support/requests` | Autenticado (rate limit) | Abre chamado de suporte (`category`, `subject`, `message`, `requester_phone?`, `station_id?`, `context_view?`) com validação de pertencimento do posto à organização, envio *best-effort* de e-mail para `support_email` e retorno `201` (sem `admin_notes`). |
+| `GET` | `/api/support/requests/mine` | Autenticado | Lista os últimos 50 chamados da organização do usuário (sem expor `admin_notes`) e o `support_email` vigente. |
 
 ---
 
