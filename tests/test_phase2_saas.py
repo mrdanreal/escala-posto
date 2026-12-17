@@ -551,3 +551,255 @@ def test_camada_postgresql_traducao_sql_e_wrapper():
     assert fake.closed is True
     assert any("RETURNING id" in s for s, _ in executed)
     assert any("information_schema.columns" in s for s, _ in executed)
+
+
+def test_superadmin_isento_do_limite_de_postos_enquanto_admin_cliente_continua_bloqueado(tmp_path):
+    """Superadmin cria múltiplos postos mesmo com max_stations=1/trial; admin de cliente continua sujeito ao limite."""
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+
+    # 1) Login como superadmin da plataforma ('admin')
+    r_sa = client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"})
+    assert r_sa.status_code == 200
+    assert r_sa.json()["role"] == "superadmin"
+    assert r_sa.json()["is_superadmin"] is True
+    assert r_sa.json()["station_limit_exempt"] is True
+
+    # Reduz deliberadamente a própria org do superadmin para plano trial com max_stations=1
+    sa_org_id = r_sa.json()["organization_id"]
+    r_downgrade = client.put(
+        f"/api/superadmin/organizations/{sa_org_id}",
+        json={"plan": "trial", "status": "trial", "max_stations": 1},
+    )
+    assert r_downgrade.status_code == 200
+    assert r_downgrade.json()["max_stations"] == 1
+
+    # /api/me e /api/billing/status confirmam isenção e não exibem CTA falso de assinatura para superadmin
+    me_sa = client.get("/api/me").json()
+    assert me_sa["station_limit_exempt"] is True
+    bs_sa = client.get("/api/billing/status").json()
+    assert bs_sa["is_superadmin"] is True
+    assert bs_sa["station_limit_exempt"] is True
+    assert bs_sa["show_subscribe_cta"] is False
+    assert bs_sa["show_migrate_from_complimentary_cta"] is False
+
+    # Superadmin consegue criar 2º, 3º e 4º postos além do max_stations=1 do plano
+    for idx in (2, 3, 4):
+        r_new = client.post("/api/stations", json={"name": f"Posto Superadmin {idx}", "code": f"SA{idx}"})
+        assert r_new.status_code == 200, r_new.text
+
+    sa_stations = client.get("/api/stations").json()
+    assert len(sa_stations) == 4
+
+    # Superadmin também consegue ativar integrações no novo posto mesmo com a org em trial
+    new_st_id = sa_stations[-1]["id"]
+    r_int = client.put(
+        f"/api/stations/{new_st_id}/integrations",
+        json={"billing_status": "active", "webhook_url": "", "emails": [], "auto_send": False},
+    )
+    assert r_int.status_code == 200
+    assert r_int.json()["is_paid"] is True
+
+    # 2) Cliente cadastrado via /api/signup (role='admin', max_stations=1) continua bloqueado no limite
+    client.post("/api/logout")
+    r_cli = _signup_org(client, "Rede Cliente Limite", "Posto Matriz Cliente", "admin_cliente", "cli@posto.com.br")
+    assert r_cli.status_code == 200, r_cli.text
+    cli_org_id = r_cli.json()["organization"]["id"]
+    cli_st_id = r_cli.json()["station"]["id"]
+    assert r_cli.json()["user"]["role"] == "admin"
+    assert r_cli.json()["user"]["is_superadmin"] is False
+    assert r_cli.json()["user"]["station_limit_exempt"] is False
+
+    bs_cli = client.get("/api/billing/status").json()
+    assert bs_cli["is_superadmin"] is False
+    assert bs_cli["station_limit_exempt"] is False
+    assert bs_cli["show_subscribe_cta"] is True
+
+    # 2º posto do cliente com max_stations=1 -> bloqueado com HTTP 402
+    r_cli_blk = client.post("/api/stations", json={"name": "Posto Extra Bloqueado", "code": "P02"})
+    assert r_cli_blk.status_code == 402
+    assert "limite do plano atingido" in r_cli_blk.json()["detail"].lower()
+
+    # Gerente continua bloqueado com HTTP 403
+    assert client.post(
+        "/api/users",
+        json={"username": "gerente_cli", "password": "Password123", "role": "gerente", "station_ids": [cli_st_id]},
+    ).status_code == 200
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "gerente_cli", "password": "Password123"}).status_code == 200
+    assert client.post("/api/legal/accept", json={"accepted": True}).status_code == 200
+    assert client.post("/api/stations", json={"name": "Posto Gerente", "code": "PG"}).status_code == 403
+
+    # Ao ampliar limite do cliente para 2, consegue criar o 2º posto e volta a bloquear no 3º
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    assert client.put(
+        f"/api/superadmin/organizations/{cli_org_id}",
+        json={"plan": "rede", "status": "active", "max_stations": 2},
+    ).status_code == 200
+
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "admin_cliente", "password": "SenhaSegura123"}).status_code == 200
+    assert client.post("/api/stations", json={"name": "Posto Filial 2", "code": "P02"}).status_code == 200
+    r_cli_blk3 = client.post("/api/stations", json={"name": "Posto Filial 3", "code": "P03"})
+    assert r_cli_blk3.status_code == 402
+
+
+def test_frontend_isencao_limite_postos_superadmin_vs_admin_cliente():
+    """Garante que a UI não exibe falso limite/bloqueio de plano para superadmin e preserva cota para admin cliente."""
+    import json
+    import shutil
+    import subprocess
+    import pytest
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    app_js = Path(__file__).resolve().parent.parent / "static" / "app.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add(...c) { c.forEach((x) => set.add(x)); },
+    remove(...c) { c.forEach((x) => set.delete(x)); },
+    toggle(c, force) {
+      if (force === undefined) { if (set.has(c)) { set.delete(c); return false; } set.add(c); return true; }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+const elements = {};
+function makeEl(id) {
+  return {
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    className: "", classList: makeClassList(), dataset: {},
+    setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, addEventListener() {},
+  };
+}
+const doc = {
+  documentElement: { classList: makeClassList() },
+  getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+  addEventListener() {},
+};
+const sandbox = {
+  console, document: doc,
+  window: { innerWidth: 1440, innerHeight: 900, location: { origin: "https://escalaposto.com.br" }, addEventListener() {} },
+  location: { hash: "", search: "", pathname: "/app", reload() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+  setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+  Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+  encodeURIComponent, decodeURIComponent,
+};
+sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
+
+const plans = [
+  { id: "posto_unico", name: "Posto Único", max_stations: 1, monthly_price: 149, yearly_monthly_equivalent: 119, yearly_price: 1428, features: [] },
+  { id: "rede", name: "Rede (até 5 postos)", max_stations: 5, monthly_price: 499, yearly_monthly_equivalent: 399, yearly_price: 4788, popular: true, features: [] }
+];
+
+const res = vm.runInContext(`
+  // 1) Superadmin com org em trial e max_stations=1 (já com 3 postos)
+  currentUser = {
+    id: 1, username: "admin", role: "superadmin", is_superadmin: true, station_limit_exempt: true,
+    organization: { id: 1, name: "Organização Principal", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial" }
+  };
+  stations = [
+    { id: 1, name: "Posto 1", code: "P1", billing_status: "trial" },
+    { id: 2, name: "Posto 2", code: "P2", billing_status: "trial" },
+    { id: 3, name: "Posto 3", code: "P3", billing_status: "trial" }
+  ];
+  renderSidebarOrgCard();
+  const saSidebarMeta = document.getElementById("sidebarOrgMeta").innerHTML;
+  const saSidebarBtn = document.getElementById("btnSidebarBilling").textContent;
+
+  billingStatusCache = {
+    organization: currentUser.organization,
+    billing_mode: "trial",
+    billing_label: "Trial",
+    can_manage_billing: true,
+    is_superadmin: true,
+    station_limit_exempt: true,
+    show_subscribe_cta: false,
+    show_migrate_from_complimentary_cta: false,
+    complimentary: { active: false, effective: false, expired: false },
+    asaas: { configured: true, env: "sandbox", emit_nfse: false, invoice_url: "" },
+    plans: ${JSON.stringify(plans)},
+    station_count: 3,
+    stations
+  };
+  _syncStationsBillingFromStatus(billingStatusCache);
+  const saQuotaBadge = document.getElementById("adminStationQuotaBadge").textContent;
+  renderBillingPanel("adminBillingBody");
+  const saBillingHtml = document.getElementById("adminBillingBody").innerHTML;
+
+  // 2) Admin de organização cliente com trial e max_stations=1 (com 1 posto)
+  currentUser = {
+    id: 2, username: "admin_cliente", role: "admin", is_superadmin: false, station_limit_exempt: false,
+    organization: { id: 2, name: "Posto Cliente", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial" }
+  };
+  stations = [{ id: 10, name: "Posto Matriz", code: "PM", billing_status: "trial" }];
+  renderSidebarOrgCard();
+  const cliSidebarMeta = document.getElementById("sidebarOrgMeta").innerHTML;
+  const cliSidebarBtn = document.getElementById("btnSidebarBilling").textContent;
+
+  billingStatusCache = {
+    organization: currentUser.organization,
+    billing_mode: "trial",
+    billing_label: "Trial",
+    can_manage_billing: true,
+    is_superadmin: false,
+    station_limit_exempt: false,
+    show_subscribe_cta: true,
+    show_migrate_from_complimentary_cta: false,
+    complimentary: { active: false, effective: false, expired: false },
+    asaas: { configured: true, env: "sandbox", emit_nfse: false, invoice_url: "" },
+    plans: ${JSON.stringify(plans)},
+    station_count: 1,
+    stations
+  };
+  _syncStationsBillingFromStatus(billingStatusCache);
+  const cliQuotaBadge = document.getElementById("adminStationQuotaBadge").textContent;
+  renderBillingPanel("adminBillingBody");
+  const cliBillingHtml = document.getElementById("adminBillingBody").innerHTML;
+
+  ({ saSidebarMeta, saSidebarBtn, saQuotaBadge, saBillingHtml, cliSidebarMeta, cliSidebarBtn, cliQuotaBadge, cliBillingHtml });
+`, ctx);
+
+process.stdout.write(JSON.stringify(res));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={"APP_JS_PATH": str(app_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    out = json.loads(proc.stdout)
+
+    # Superadmin: sem falso limite de plano nem CTA de assinatura
+    assert "ilimitados (Superadmin)" in out["saSidebarMeta"]
+    assert "até 1 posto" not in out["saSidebarMeta"]
+    assert out["saSidebarBtn"] == "Plano & Assinatura"
+    assert out["saQuotaBadge"] == "3 posto(s) • ilimitado (Superadmin)"
+    assert 'data-superadmin-exempt-banner="true"' in out["saBillingHtml"]
+    assert "Assinar Posto Único" not in out["saBillingHtml"]
+    assert "Requer até 1 posto" not in out["saBillingHtml"]
+
+    # Admin cliente: limite e CTA de plano 100% preservados
+    assert "até 1 posto(s)" in out["cliSidebarMeta"]
+    assert out["cliSidebarBtn"] == "Assinar Plano"
+    assert out["cliQuotaBadge"] == "1 / 1 posto(s)"
+    assert 'data-superadmin-exempt-banner="true"' not in out["cliBillingHtml"]
+    assert "Assinar Posto Único" in out["cliBillingHtml"]
+

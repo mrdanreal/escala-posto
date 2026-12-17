@@ -529,6 +529,39 @@ function isSuperadminUser() {
   return currentUser && currentUser.role === "superadmin";
 }
 
+function isStationLimitExempt(bs = null) {
+  return Boolean(
+    isSuperadminUser() ||
+    currentUser?.station_limit_exempt ||
+    bs?.station_limit_exempt ||
+    bs?.is_superadmin
+  );
+}
+
+function formatStationQuotaText(count, maxStations, bs = null) {
+  const safeCount = Number.isFinite(Number(count)) ? Number(count) : 0;
+  if (isStationLimitExempt(bs)) {
+    return `${safeCount} posto(s) • ilimitado (Superadmin)`;
+  }
+  const maxSt = Number(maxStations) || 1;
+  return `${safeCount} / ${maxSt} posto(s)`;
+}
+
+function _updateAdminStationQuotaBadge(count, maxStations, bs = null) {
+  const quotaBadge = document.getElementById("adminStationQuotaBadge");
+  if (!quotaBadge) return;
+  const exempt = isStationLimitExempt(bs);
+  quotaBadge.textContent = formatStationQuotaText(count, maxStations, bs);
+  if (quotaBadge.classList) {
+    quotaBadge.classList.toggle("bg-amber-50", exempt);
+    quotaBadge.classList.toggle("border-amber-200", exempt);
+    quotaBadge.classList.toggle("text-amber-900", exempt);
+    quotaBadge.classList.toggle("bg-slate-100", !exempt);
+    quotaBadge.classList.toggle("border-slate-200", !exempt);
+    quotaBadge.classList.toggle("text-slate-700", !exempt);
+  }
+}
+
 function toggleMobileSidebar(open) {
   const sb = document.getElementById("sidebar");
   const bd = document.getElementById("mobileMenuBackdrop");
@@ -1217,14 +1250,17 @@ function renderSidebarOrgCard() {
     suspended: { text: "Suspenso", cls: "bg-red-500/20 text-red-200 border-red-400/30" },
   };
   const st = modeBadges[mode] || modeBadges.trial;
+  const limitExempt = isStationLimitExempt();
   document.getElementById("sidebarOrgMeta").innerHTML = `
     <span class="px-1.5 py-0.5 rounded border font-bold ${st.cls}">${esc(st.text)}</span>
     <span class="uppercase">${esc(org.plan || "trial")}</span>
-    <span>• até ${org.max_stations} posto(s)</span>
+    <span>${limitExempt ? "• postos ilimitados (Superadmin)" : `• até ${org.max_stations} posto(s)`}</span>
   `;
   const btnBill = document.getElementById("btnSidebarBilling");
   if (btnBill) {
-    if (mode === "trial" || mode === "past_due" || mode === "complimentary_expired") {
+    if (limitExempt) {
+      btnBill.textContent = "Plano & Assinatura";
+    } else if (mode === "trial" || mode === "past_due" || mode === "complimentary_expired") {
       btnBill.textContent = mode === "past_due" ? "Regularizar Assinatura" : "Assinar Plano";
     } else if (mode === "complimentary") {
       btnBill.textContent = org.complimentary_expiring_soon ? "Cortesia vencendo • Ver plano" : "Cortesia Beta • Ver plano";
@@ -7030,10 +7066,8 @@ async function carregarAdminDados(options = {}) {
     carregarBillingStatus();
   }
 
-  const quotaBadge = document.getElementById("adminStationQuotaBadge");
-  if (quotaBadge && currentUser?.organization) {
-    const maxSt = currentUser.organization.max_stations || 1;
-    quotaBadge.textContent = `${stations.length} / ${maxSt} posto(s)`;
+  if (currentUser?.organization) {
+    _updateAdminStationQuotaBadge(stations.length, currentUser.organization.max_stations);
   }
 
   const billingBadge = (st) => {
@@ -7432,10 +7466,14 @@ async function abrirModalIntegracoesPosto(stationId) {
               : ""
           }
           <div id="intPaidGateNotice" class="${isPaid ? "hidden" : ""} rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950 space-y-2">
-            <div><strong>Recurso exclusivo de posto pagante:</strong> assine um plano para habilitar envio automático de webhooks, e-mails e consumo por API Token (HTTP 402 enquanto não pagante).</div>
+            ${
+              isSuperadminUser()
+                ? `<div><strong>Posto em modo não pagante:</strong> como Superadmin, você pode alterar o status acima para <strong>Pagante Ativo</strong> e salvar para testar webhooks, e-mails automáticos e API Token sem assinatura.</div>`
+                : `<div><strong>Recurso exclusivo de posto pagante:</strong> assine um plano para habilitar envio automático de webhooks, e-mails e consumo por API Token (HTTP 402 enquanto não pagante).</div>
             <button type="button" onclick="closeGenericModal(); abrirModalAssinatura();" class="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold cursor-pointer">
               Assinar Plano &rarr;
-            </button>
+            </button>`
+            }
           </div>
 
           <div id="intPaidControls" class="space-y-3 ${isPaid ? "" : "opacity-60"}">
@@ -8246,6 +8284,7 @@ function _computeBillingRenderSignature(bs) {
     org.plan || "",
     org.max_stations || 0,
     bs.station_count || 0,
+    !!bs.station_limit_exempt,
     isBillingPendingConfirmation(bs),
     provider.subscription_id || "",
     provider.invoice_url || "",
@@ -8382,11 +8421,9 @@ function _syncStationsBillingFromStatus(bs) {
       }
     }
   }
-  const quotaBadge = document.getElementById("adminStationQuotaBadge");
-  if (quotaBadge && bs.organization) {
-    const maxSt = bs.organization.max_stations || 1;
+  if (bs.organization) {
     const count = bs.station_count ?? (Array.isArray(stations) ? stations.length : 0);
-    quotaBadge.textContent = `${count} / ${maxSt} posto(s)`;
+    _updateAdminStationQuotaBadge(count, bs.organization.max_stations, bs);
   }
 }
 
@@ -8569,6 +8606,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
   const asaas = bs.asaas || {};
   const mode = bs.billing_mode || "trial";
   const canManage = !!bs.can_manage_billing;
+  const limitExempt = isStationLimitExempt(bs);
   const containerId = options.containerId || "adminBillingBody";
   const showMigrationPlans = !!options.showMigrationPlans;
   const isPending = isBillingPendingConfirmation(bs);
@@ -8611,11 +8649,11 @@ function _buildBillingStatusHtml(bs, options = {}) {
           <div class="space-y-0.5">
             <div class="text-xs font-bold text-indigo-950">Cortesia / Beta Gratuito Ativo — Sem cobrança</div>
             <div class="text-[11px] text-indigo-900">
-              Todos os postos da organização (${bs.station_count} / ${org.max_stations}) estão liberados como pagantes ativos, incluindo webhooks HMAC, API Pull e envio automático.
+              Todos os postos da organização (${limitExempt ? `${bs.station_count} — ilimitado (Superadmin)` : `${bs.station_count} / ${org.max_stations}`}) estão liberados como pagantes ativos, incluindo webhooks HMAC, API Pull e envio automático.
             </div>
           </div>
           ${
-            canManage && !showMigrationPlans
+            canManage && !limitExempt && !showMigrationPlans
               ? `<button type="button" onclick="abrirMigracaoCortesiaParaAsaas('${containerId}')"
                   class="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-900 text-xs font-semibold cursor-pointer shrink-0">
                   Migrar para plano pago
@@ -8654,7 +8692,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
         <div class="space-y-1">
           <div class="text-xs font-bold text-emerald-950">Assinatura Recorrente Ativa</div>
           <div class="text-[11px] text-emerald-900">
-            Plano <strong class="uppercase">${esc(org.plan)}</strong> (${esc(cycleLabel)}) • Forma de pagamento: <strong>${esc(_formatPaymentMethodLabel(asaas.payment_method))}</strong> • Postos: <strong>${bs.station_count} / ${org.max_stations}</strong>
+            Plano <strong class="uppercase">${esc(org.plan)}</strong> (${esc(cycleLabel)}) • Forma de pagamento: <strong>${esc(_formatPaymentMethodLabel(asaas.payment_method))}</strong> • Postos: <strong>${limitExempt ? `${bs.station_count} (ilimitado — Superadmin)` : `${bs.station_count} / ${org.max_stations}`}</strong>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -8703,7 +8741,9 @@ function _buildBillingStatusHtml(bs, options = {}) {
       : org.trial_ends_at
         ? `Período de teste gratuito ativo até ${formatBR(org.trial_ends_at)} (${org.trial_days_remaining ?? 0} dia(s) restante(s)).`
         : "Organização em período de avaliação (Trial).";
-    detailBlock = `
+    detailBlock = limitExempt
+      ? ""
+      : `
       <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
         <div class="text-xs font-bold text-slate-900">${esc(trialMsg)}</div>
         <div class="text-[11px] text-slate-600">
@@ -8723,21 +8763,28 @@ function _buildBillingStatusHtml(bs, options = {}) {
     `;
   }
 
+  const superadminExemptHtml = limitExempt
+    ? `<div data-superadmin-exempt-banner="true" class="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-[11px] text-amber-950">
+        <strong>Acesso Superadmin da Plataforma:</strong> seu usuário é isento do limite de postos por plano e pode criar quantos postos precisar em <strong>Postos &amp; Usuários</strong>. As cotas de plano continuam válidas normalmente para organizações clientes.
+      </div>`
+    : "";
+
   const shouldShowPlans =
-    canManage && (bs.show_subscribe_cta || (mode === "complimentary" && showMigrationPlans));
+    !limitExempt && canManage && (bs.show_subscribe_cta || (mode === "complimentary" && showMigrationPlans));
 
   return `
     <div class="space-y-3 text-xs">
       <div class="flex flex-wrap items-center gap-2">
         <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${b.cls}">${esc(b.label)}</span>
         <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold uppercase text-[10px]">Plano: ${esc(org.plan || "trial")}</span>
-        <span class="text-slate-500 text-[11px]">Postos: <strong>${bs.station_count} / ${org.max_stations}</strong></span>
+        <span class="text-slate-500 text-[11px]">Postos: <strong>${limitExempt ? `${bs.station_count}</strong> <span class="text-amber-800 font-semibold">(ilimitado — Superadmin)</span>` : `${bs.station_count} / ${org.max_stations}</strong>`}</span>
       </div>
+      ${superadminExemptHtml}
       ${activatedBannerHtml}
       ${pendingBannerHtml}
       ${detailBlock}
       ${shouldShowPlans ? _buildBillingPlansHtml(bs, { isMigration: mode === "complimentary", containerId }) : ""}
-      ${!canManage && bs.show_subscribe_cta ? `<div class="text-[11px] text-slate-500">Solicite ao Administrador da organização para concluir a assinatura do plano.</div>` : ""}
+      ${!limitExempt && !canManage && bs.show_subscribe_cta ? `<div class="text-[11px] text-slate-500">Solicite ao Administrador da organização para concluir a assinatura do plano.</div>` : ""}
     </div>
   `;
 }
@@ -9062,7 +9109,7 @@ function renderSuperadminOrgs() {
             ${o.is_platform_org ? `<span class="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold">Plataforma</span>` : ""}
           </div>
           <div class="text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
-            <span><strong>Postos:</strong> ${o.station_count} / ${o.max_stations}</span>
+            <span><strong>Postos:</strong> ${o.is_platform_org ? `${o.station_count} (ilimitado — Superadmin)` : `${o.station_count} / ${o.max_stations}`}</span>
             <span><strong>Usuários:</strong> ${o.user_count}</span>
             <span><strong>Aceite vigente:</strong> ${o.legal_accepted_count}</span>
             <span>${esc(trialInfo)}</span>

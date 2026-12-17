@@ -597,6 +597,10 @@ def _resolve_requested_station_ids(
     return dedup
 
 
+def _is_superadmin(user: Optional[dict]) -> bool:
+    return bool(user and user.get("role") == "superadmin")
+
+
 def _build_user_context(conn, user_row) -> dict:
     raw = dict(user_row)
     u_dict = {
@@ -628,10 +632,12 @@ def _build_user_context(conn, user_row) -> dict:
         (u_dict["id"],),
     ).fetchone()
 
+    is_superadmin = u_dict["role"] == "superadmin"
     u_dict["station_ids"] = _get_user_station_ids(conn, u_dict["id"], u_dict["station_id"], u_dict["role"], org_id)
     u_dict["organization"] = _format_org_summary(org_row)
-    u_dict["is_superadmin"] = u_dict["role"] == "superadmin"
+    u_dict["is_superadmin"] = is_superadmin
     u_dict["is_org_admin"] = u_dict["role"] in ("admin", "superadmin")
+    u_dict["station_limit_exempt"] = is_superadmin
     u_dict["active_terms_version"] = active_terms
     u_dict["accepted_terms_version"] = latest_acc["terms_version"] if latest_acc else None
     u_dict["accepted_terms_at"] = latest_acc["accepted_at"] if latest_acc else None
@@ -2211,7 +2217,7 @@ def create_station(payload: StationCreatePayload, user: dict = Depends(require_a
             "SELECT COUNT(*) AS c FROM stations WHERE organization_id = ?",
             (org_id,),
         ).fetchone()["c"]
-        if user["role"] != "superadmin" and current_count >= max_stations:
+        if not _is_superadmin(user) and current_count >= max_stations:
             raise HTTPException(
                 status_code=402,
                 detail=(
@@ -4927,10 +4933,11 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
         }
         for s in st_rows
     ]
+    is_superadmin = _is_superadmin(user)
     can_manage = user["role"] in ("admin", "superadmin")
     billing_mode = org_summary["billing_mode"]
-    show_subscribe_cta = billing_mode in ("trial", "past_due", "complimentary_expired")
-    show_migrate_cta = billing_mode == "complimentary"
+    show_subscribe_cta = (not is_superadmin) and billing_mode in ("trial", "past_due", "complimentary_expired")
+    show_migrate_cta = (not is_superadmin) and billing_mode == "complimentary"
     last_event = (org_summary["billing_last_event"] or "").strip().upper()
     terminal_non_pending_events = {"SUBSCRIPTION_CANCELED", "SUBSCRIPTION_DELETED", "PAYMENT_REFUNDED"}
     payment_pending = (
@@ -4950,6 +4957,8 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
         "billing_label": org_summary["billing_label"],
         "payment_pending": payment_pending,
         "can_manage_billing": can_manage,
+        "is_superadmin": is_superadmin,
+        "station_limit_exempt": is_superadmin,
         "show_subscribe_cta": show_subscribe_cta,
         "show_migrate_from_complimentary_cta": show_migrate_cta,
         "complimentary": {
