@@ -20,13 +20,13 @@
 | --- | --- | --- | --- | --- |
 | **Local** | Desenvolvimento e testes | SQLite (`DATA_DIR=.`) | Branch de trabalho | Existe |
 | **CI** | Validação automática de cada PR e push na `main` | SQLite temporário dos testes | Branch do PR | Ativo (`.github/workflows/ci.yml`) |
-| **Staging (Homologação)** | Ensaiar migrações, PostgreSQL, e-mail e integrações antes de produção | PostgreSQL próprio (nunca o de produção) | Branch `main` antes do deploy de produção, ou branch de release | **A criar** no Railway (novo *environment* no mesmo projeto) |
+| **Staging (Homologação)** | Ensaiar migrações, PostgreSQL, novas funcionalidades, correções, e-mail e integrações sem perturbar a produção | PostgreSQL próprio (nunca o de produção) | Branch `main` antes do deploy de produção, ou branch de release | **Planejado pós-período inicial em produção** — decisão explícita do PO (MrDan, 17/12/2026) de manter a fila atual de go-live e criar este ambiente de testes em paralelo no Railway (novo *environment* no mesmo projeto) após um período inicial em produção |
 | **Produção** | Clientes reais — **`https://escalaposto.com.br/`** (HTTPS no Railway, DNS na Cloudflare) | **PostgreSQL ativo** no Railway (projeto `airy-hope`) com backup criptografado a cada 6h no Cloudflare R2 (bucket `escalaposto`, jurisdição EU) | `main` | Ativo (`https://escalaposto.com.br/`) |
 
 **Regras dos ambientes:**
 1. Staging usa segredos próprios (`APP_SECRET`, `ADMIN_INITIAL_PASSWORD`, chaves de e-mail de teste) — nunca reutilize os de produção.
 2. Dados de produção só vão para staging **anonimizados** (CPF, nomes, e-mails) — ver [LGPD](LGPD.md).
-3. `popular_teste.py` pode rodar em local e staging, **nunca** em produção.
+3. `popular_teste.py` pode rodar em local e staging, **nunca** em produção. Desde o PR [#39](https://github.com/mrdanreal/escala-posto/pull/39), o script bloqueia execução automaticamente (exit code `1`, antes de importar/conectar ao banco) sempre que `DATABASE_URL` estiver definida no ambiente; uso intencional em desenvolvimento/homologação com `DATABASE_URL` exige dupla confirmação explícita (`ALLOW_DESTRUCTIVE_SEED=I_UNDERSTAND python popular_teste.py --allow-database-url`).
 4. Em produção, manter `APP_BASE_URL=https://escalaposto.com.br`; o e-mail dedicado `suporte@escalaposto.com.br` já está com Cloudflare Email Routing ativo e domínio verificado no Resend, restando concluir o Passo 4 no Railway (`RESEND_API_KEY` / `MAIL_FROM` e `app_settings.support_email`).
 
 ## 3. Processo de Release
@@ -41,6 +41,7 @@
 
 ## 4. Smoke Test Pós-Deploy (mínimo)
 
+- [ ] `GET https://escalaposto.com.br/health` e `HEAD https://escalaposto.com.br/health` retornam `200` com `Cache-Control: no-store` (no `GET`, `{"status": "ok", "database": "ok"}`, validando `SELECT 1` no PostgreSQL — PR [#39](https://github.com/mrdanreal/escala-posto/pull/39)), sem autenticação e sem rate limit; confirmar que o monitor externo (quando ativado) aponta para `/health`.
 - [ ] `GET https://escalaposto.com.br/` (Landing Page), `GET https://escalaposto.com.br/app` (SPA autenticada) e `GET https://escalaposto.com.br/equipe` (App da Equipe) respondem `200` com HTTPS válido; `GET /reset-password` responde `302` para `/app#reset`. No `/equipe` em viewport mobile (`<= 640px`), confirmar campos em `16px` (sem zoom automático no iOS), abas/botões `>= 44px`, altura `min-h-dvh` e datas da solicitação iniciando vazias (PR [#32](https://github.com/mrdanreal/escala-posto/pull/32)).
 - [ ] `GET /api/public/signup-config` responde com `active_terms_version` esperado e estado de vagas compatível com o lote vigente (`public_signup_open`, `signup_limit_reached`, `signup_spots_limited`, `beta_invite_allowed`, PR [#34](https://github.com/mrdanreal/escala-posto/pull/34)); se `signup_limit_reached: true`, confirmar aviso amigável com `support_email` e campo de código de convite beta preservado na aba *Criar Conta* (`/app`).
 - [ ] Login do `superadmin` em `/app` funciona e o cookie vem com `HttpOnly` e `Secure`; confirmar `station_limit_exempt: true` em `/api/me` e `/api/billing/status`, badge `ilimitado (Superadmin)` sem CTAs de contratação (PR [#38](https://github.com/mrdanreal/escala-posto/pull/38)), e validar separadamente em aba anônima como conta cliente (`role="admin"`) que o limite de postos (`HTTP 402`) e os CTAs de assinatura seguem ativos.
