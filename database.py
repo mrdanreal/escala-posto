@@ -41,7 +41,10 @@ _PG_ID_TABLES = frozenset({
     "beta_coupons",
     "legal_acceptances",
     "password_reset_tokens",
+    "waitlist_leads",
 })
+
+WAITLIST_VALID_STATUSES: tuple[str, ...] = ("pending", "contacted", "invited", "archived")
 
 DEFAULT_APP_SETTINGS: dict[str, str] = {
     "default_trial_days": "14",
@@ -659,11 +662,26 @@ def init_db():
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS waitlist_leads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                station_name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                whatsapp TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'contacted', 'invited', 'archived')),
+                source TEXT NOT NULL DEFAULT 'signup_limit',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_crew_notifications_emp ON crew_notifications(station_id, employee_ext_id);
             CREATE INDEX IF NOT EXISTS idx_crew_requests_station ON crew_requests(station_id, status);
             CREATE INDEX IF NOT EXISTS idx_legal_acceptances_user ON legal_acceptances(user_id, terms_version);
             CREATE INDEX IF NOT EXISTS idx_legal_acceptances_org ON legal_acceptances(organization_id, terms_version);
             CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);
+            CREATE INDEX IF NOT EXISTS idx_waitlist_leads_email ON waitlist_leads(email);
+            CREATE INDEX IF NOT EXISTS idx_waitlist_leads_status ON waitlist_leads(status);
             """
         )
 

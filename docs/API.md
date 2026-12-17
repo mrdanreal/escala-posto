@@ -38,6 +38,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `GET` | `/api/me` | Autenticado | Contexto completo do usuário (`role`, `organization`, `station_ids`, `legal_acceptance_required`, `active_terms_version`, `must_change_password`). |
 | `POST` | `/api/change-password` | Autenticado | Troca a própria senha (`{current_password, new_password >= 6}`) e zera `must_change_password`. |
 | `GET` | `/api/public/signup-config` | Público | Retorna `public_signup_enabled`, `public_signup_open`, `signup_limit_reached`, `signup_spots_limited`, `beta_invite_allowed`, `default_trial_days`, `default_max_stations_trial`, `active_terms_version`, `support_email` e `legal_terms`. |
+| `POST` | `/api/public/waitlist` | Público (rate limit) | Registra ou atualiza de forma idempotente (por `LOWER(email)` enquanto `status='pending'`) interesse na fila de espera (`{name, station_name, email, whatsapp?, source?}`) em `waitlist_leads` e dispara e-mail *best-effort* para `support_email` e para o interessado. |
 | `GET` | `/api/public/promo/{code}` | Público | Valida cupom promocional (ativo, não expirado, não esgotado) e retorna dias totais de trial e benefícios. |
 | `POST` | `/api/signup` | Público (rate limit) | Cria organização em trial (ou Cortesia Beta se informado convite `beta_coupons` válido), 1º posto zerado (0 turnos e 0 frentistas), usuário `admin`, grava `legal_acceptances`, autentica via cookie e dispara e-mail de boas-vindas. Respeita `signup_org_limit` (`app_settings` > `SIGNUP_ORG_LIMIT`, `0` = sem limite), retornando `403` com `support_email` ao atingir o teto sem convite beta válido. |
 | `GET` | `/api/legal/terms` | Público | Retorna o documento estruturado dos Termos de Uso e Marco Legal para `active_terms_version`. |
@@ -124,6 +125,9 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `POST` | `/api/superadmin/organizations/{org_id}/suspend` | `superadmin` | Suspende organização imediatamente (`status='suspended'`, `{reason}`); bloqueia a organização do próprio superadmin (`400`). |
 | `POST` | `/api/superadmin/organizations/{org_id}/reactivate` | `superadmin` | Reativa organização (`status` opcional + `extend_trial_days`), limpando `suspended_reason` e `suspended_at`. |
 | `GET` | `/api/superadmin/legal-acceptances` | `superadmin` | Trilha de auditoria dos aceites do Marco Legal (filtros opcionais `?organization_id=&terms_version=`, máx. 200). |
+| `GET` | `/api/superadmin/waitlist` | `superadmin` | Lista leads da fila de espera (`waitlist_leads`, mais recentes primeiro), com `pending_count`, `total_count`, `counts_by_status` e filtro opcional `?status=`. |
+| `PUT` | `/api/superadmin/waitlist/{lead_id}` | `superadmin` | Atualiza `status` (`pending`, `contacted`, `invited`, `archived`) e/ou `notes` de um lead da fila de espera. |
+| `DELETE` | `/api/superadmin/waitlist/{lead_id}` | `superadmin` | Remove um lead (teste/spam) de `waitlist_leads`. |
 
 ---
 
