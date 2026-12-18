@@ -297,7 +297,10 @@ def test_asaas_checkout_webhook_auth_transicoes_e_gate_402(tmp_path, monkeypatch
 
     # Sem ASAAS_API_KEY -> /api/billing/asaas/subscribe retorna 503
     monkeypatch.delenv("ASAAS_API_KEY", raising=False)
-    r_503 = client.post("/api/billing/asaas/subscribe", json={"plan": "rede", "cycle": "yearly", "billing_type": "PIX"})
+    r_503 = client.post(
+        "/api/billing/asaas/subscribe",
+        json={"plan": "rede", "cycle": "yearly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
+    )
     assert r_503.status_code == 503
 
     # Injeta cliente Asaas mockado e inicia assinatura do plano Rede (Anual, Pix)
@@ -729,7 +732,7 @@ def test_transicao_cortesia_para_asaas_checkout_antecipado_e_expiracao_automatic
     # Cliente inicia checkout Asaas ANTES da cortesia vencer
     r_sub_a = client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "CREDIT_CARD"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "CREDIT_CARD", "cpf_cnpj": "52998224725"},
     )
     assert r_sub_a.status_code == 200
     sub_a = r_sub_a.json()["subscription_id"]
@@ -808,7 +811,7 @@ def test_transicao_cortesia_para_asaas_checkout_antecipado_e_expiracao_automatic
     # Cliente assina após expiração e PAYMENT_RECEIVED consolida como pagante ativo
     r_sub_b = client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "posto_unico", "cycle": "yearly", "billing_type": "BOLETO"},
+        json={"plan": "posto_unico", "cycle": "yearly", "billing_type": "BOLETO", "cpf_cnpj": "52998224725"},
     )
     assert r_sub_b.status_code == 200
     sub_b = r_sub_b.json()["subscription_id"]
@@ -1080,7 +1083,10 @@ def test_mensagens_api_e_frontend_nao_expoem_asaas_ao_usuario_final(tmp_path, mo
 
     # Sem ASAAS_API_KEY -> 503 com mensagem neutra
     monkeypatch.delenv("ASAAS_API_KEY", raising=False)
-    r_503 = client.post("/api/billing/asaas/subscribe", json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"})
+    r_503 = client.post(
+        "/api/billing/asaas/subscribe",
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
+    )
     assert r_503.status_code == 503
     assert "asaas" not in r_503.json()["detail"].lower()
 
@@ -1118,7 +1124,7 @@ def test_mensagens_api_e_frontend_nao_expoem_asaas_ao_usuario_final(tmp_path, mo
     monkeypatch.setattr(main_mod, "_get_asaas_client", lambda: fake_asaas)
     r_sub = client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "rede", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "rede", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     )
     assert r_sub.status_code == 200
     bs_pending = client.get("/api/billing/status").json()
@@ -1483,7 +1489,7 @@ async function run() {
     document.getElementById("asaasPayMethod").value = "PIX";
     document.getElementById("asaasPayerName").value = "Posto Teste";
     document.getElementById("asaasPayerEmail").value = "a@p.com";
-    document.getElementById("asaasPayerCpfCnpj").value = "";
+    document.getElementById("asaasPayerCpfCnpj").value = "52998224725";
     document.getElementById("btnConfirmAsaasSub").onclick();
   `, ctx);
   const afterSubscribeIntervals = Array.from(intervals.values()).map((i) => i.ms);
@@ -1762,7 +1768,7 @@ def test_pix_nativo_subscribe_fallback_endpoint_isolamento_e_superadmin(tmp_path
     # POST /api/billing/subscribe com PIX retorna pix_qr completo + billing_type
     r_sub_pix = client.post(
         "/api/billing/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     )
     assert r_sub_pix.status_code == 200, r_sub_pix.text
     sub_pix = r_sub_pix.json()
@@ -1830,7 +1836,7 @@ def test_pix_nativo_subscribe_fallback_endpoint_isolamento_e_superadmin(tmp_path
     fake_asaas.pix_qr_error = billing.AsaasAPIError("Falha temporária no provedor de pagamento.", status_code=502)
     r_sub_fallback = client.post(
         "/api/billing/subscribe",
-        json={"plan": "rede", "cycle": "yearly", "billing_type": "PIX"},
+        json={"plan": "rede", "cycle": "yearly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     )
     assert r_sub_fallback.status_code == 200, r_sub_fallback.text
     fb_data = r_sub_fallback.json()
@@ -1858,7 +1864,7 @@ def test_pix_nativo_subscribe_fallback_endpoint_isolamento_e_superadmin(tmp_path
         qr_before = sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode")
         r_bt = client.post(
             "/api/billing/subscribe",
-            json={"plan": "posto_unico", "cycle": "monthly", "billing_type": bt},
+            json={"plan": "posto_unico", "cycle": "monthly", "billing_type": bt, "cpf_cnpj": "52998224725"},
         )
         assert r_bt.status_code == 200, r_bt.text
         bt_data = r_bt.json()
@@ -2095,6 +2101,7 @@ async function run() {
     document.getElementById("asaasPayMethod").value = "PIX";
     document.getElementById("asaasPayerName").value = "Posto Pix";
     document.getElementById("asaasPayerEmail").value = "fin@posto.com.br";
+    document.getElementById("asaasPayerCpfCnpj").value = "52998224725";
     document.getElementById("btnConfirmAsaasSub").onclick();
   `, ctx);
 
@@ -2310,7 +2317,7 @@ def test_trava_pix_only_default_e_reativacao_por_env_var(tmp_path, monkeypatch):
     # 3) PIX segue funcionando normalmente no default
     r_pix = client.post(
         "/api/billing/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     )
     assert r_pix.status_code == 200, r_pix.text
     assert r_pix.json()["billing_type"] == "PIX"
@@ -2340,7 +2347,7 @@ def test_trava_pix_only_default_e_reativacao_por_env_var(tmp_path, monkeypatch):
 
     r_bol_ok = client.post(
         "/api/billing/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "BOLETO"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "BOLETO", "cpf_cnpj": "52998224725"},
     )
     assert r_bol_ok.status_code == 200, r_bol_ok.text
     bol_sub_id = r_bol_ok.json()["subscription_id"]
@@ -2353,7 +2360,7 @@ def test_trava_pix_only_default_e_reativacao_por_env_var(tmp_path, monkeypatch):
     assert client.get("/api/public/signup-config").json()["allowed_billing_types"] == ["PIX", "BOLETO", "CREDIT_CARD"]
     r_cc_ok = client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "rede", "cycle": "yearly", "billing_type": "CREDIT_CARD"},
+        json={"plan": "rede", "cycle": "yearly", "billing_type": "CREDIT_CARD", "cpf_cnpj": "52998224725"},
     )
     assert r_cc_ok.status_code == 200, r_cc_ok.text
     cc_sub_id = r_cc_ok.json()["subscription_id"]
@@ -2525,6 +2532,7 @@ async function run() {
   const pixOnlyCheckout = doc.getElementById("genericModalBody").innerHTML;
   doc.getElementById("asaasPayerName").value = "Posto UI";
   doc.getElementById("asaasPayerEmail").value = "fin@ui.com";
+  doc.getElementById("asaasPayerCpfCnpj").value = "52998224725";
   await doc.getElementById("btnConfirmAsaasSub").onclick();
 
   // Caso B: campo ausente -> fallback ["PIX"]
@@ -2540,6 +2548,7 @@ async function run() {
   vm.runInContext(`abrirCheckoutAsaas("posto_unico", "monthly");`, ctx);
   const allMethodsCheckout = doc.getElementById("genericModalBody").innerHTML;
   doc.getElementById("asaasPayMethod").value = "BOLETO";
+  doc.getElementById("asaasPayerCpfCnpj").value = "52998224725";
   await doc.getElementById("btnConfirmAsaasSub").onclick();
 
   // Caso D: subconjunto ["PIX", "BOLETO"]

@@ -11,6 +11,12 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 
 ## [Não lançado]
 
+### Corrigido
+- **Sincronização automática de CPF/CNPJ no cliente de cobrança (`PUT /customers/{id}`) e obrigatoriedade no checkout** (`billing.py`, `main.py`, `static/app.js`, `tests/test_billing_security_guards_and_reset.py`, `tests/test_billing_asaas_beta.py`, `docs/API.md`):
+  - Adicionado `AsaasClient.update_customer()` (`PUT /customers/{customer_id}`) e atualizado `AsaasClient.get_or_create_customer()` para sincronizar `cpfCnpj` (e nome/e-mail/telefone) quando um cliente já existente é localizado sem CPF/CNPJ ou com documento divergente — bem como quando `existing_customer_id` é reutilizado (fazendo fallback para busca/criação caso o cliente remoto tenha sido removido/`404`, e sem chamada extra quando `cpf_cnpj` vem vazio).
+  - Refinado `is_invalid_customer_error()` para nunca gerar falso positivo em erros de CPF/CNPJ/documento ausente ou inválido (como `"Para criar esta cobrança é necessário preencher o CPF ou CNPJ do cliente."`), reconhecendo apenas cliente realmente inexistente ou removido (`404`/not found).
+  - Campo **CPF ou CNPJ \*** tornado obrigatório no modal de checkout (`abrirCheckoutAsaas` em `static/app.js`, com validação client-side de 11 ou 14 dígitos sem mencionar o provedor) e em `POST /api/billing/subscribe` / `POST /api/billing/asaas/subscribe` (`main.py`, retornando `HTTP 400` claro em português quando ausente ou inválido).
+
 ### Adicionado
 - **Fechamento da trava `past_due`, auto-recuperação de cliente de cobrança, Resetar Cobrança no Superadmin e travas comerciais por plano** (`billing.py`, `main.py`, `static/index.html`, `static/app.js`, `tests/test_billing_security_guards_and_reset.py`, `docs/API.md`, `README.md`):
   - **Segurança da cobrança (`past_due`, cancelamento e webhooks):** `_compute_billing_expired_lock` e `_assert_org_not_billing_expired` agora bloqueiam também `status == "past_due"` (sem cortesia ativa) com `HTTP 402` e mensagem clara em português sem mencionar o provedor; `POST /api/billing/asaas/cancel` preserva `status = 'trial'` (com `trial_ends_at` original) e `stations.billing_status = 'trial'` quando a organização nunca teve pagamento confirmado (fechando o bypass de trial expirado + checkout não pago + cancelamento) e rebaixa `max_stations` ao padrão do trial em cancelamentos pagos e nos webhooks `SUBSCRIPTION_DELETED` e `PAYMENT_REFUNDED` (sem apagar postos existentes).

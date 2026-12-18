@@ -9803,8 +9803,8 @@ function abrirCheckoutAsaas(planId, cycle) {
             <input id="asaasPayerEmail" type="email" value="${esc(defaultEmail)}" placeholder="financeiro@posto.com.br" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
           </div>
           <div>
-            <label class="block font-semibold text-slate-700 mb-1">CPF ou CNPJ</label>
-            <input id="asaasPayerCpfCnpj" placeholder="00.000.000/0001-00" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600 font-mono" />
+            <label class="block font-semibold text-slate-700 mb-1">CPF ou CNPJ *</label>
+            <input id="asaasPayerCpfCnpj" required inputmode="numeric" maxlength="18" placeholder="CPF (11 dígitos) ou CNPJ (14 dígitos)" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600 font-mono" />
           </div>
         </div>
         <div id="asaasCheckoutResult" class="hidden"></div>
@@ -9848,6 +9848,15 @@ function abrirCheckoutAsaas(planId, cycle) {
     const resBox = document.getElementById("asaasCheckoutResult");
     const rawBillingType = String(document.getElementById("asaasPayMethod")?.value || defaultMethod).trim().toUpperCase();
     const selectedBillingType = allowedTypes.includes(rawBillingType) ? rawBillingType : defaultMethod;
+    const payerName = (document.getElementById("asaasPayerName")?.value || "").trim();
+    const payerEmail = (document.getElementById("asaasPayerEmail")?.value || "").trim();
+    const rawCpfCnpj = (document.getElementById("asaasPayerCpfCnpj")?.value || "").trim();
+    const cpfCnpjDigits = rawCpfCnpj.replace(/\D+/g, "");
+    if (cpfCnpjDigits.length !== 11 && cpfCnpjDigits.length !== 14) {
+      showToast("Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para gerar a assinatura.", "warning", 5000);
+      document.getElementById("asaasPayerCpfCnpj")?.focus?.();
+      return;
+    }
     if (selectedBillingType !== "PIX") {
       _clearBillingPixQrState();
     }
@@ -9861,9 +9870,9 @@ function abrirCheckoutAsaas(planId, cycle) {
           plan: planId,
           cycle,
           billing_type: selectedBillingType,
-          payer_name: document.getElementById("asaasPayerName").value.trim(),
-          payer_email: document.getElementById("asaasPayerEmail").value.trim(),
-          cpf_cnpj: document.getElementById("asaasPayerCpfCnpj").value.trim(),
+          payer_name: payerName,
+          payer_email: payerEmail,
+          cpf_cnpj: rawCpfCnpj,
         }),
       });
       const data = await r.json().catch(() => ({}));

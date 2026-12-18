@@ -6948,10 +6948,10 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
         raise HTTPException(status_code=400, detail=str(exc))
 
     cpf_cnpj_digits = clean_cpf_cnpj(payload.cpf_cnpj)
-    if cpf_cnpj_digits and len(cpf_cnpj_digits) not in (11, 14):
+    if len(cpf_cnpj_digits) not in (11, 14):
         raise HTTPException(
             status_code=400,
-            detail="Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido, ou deixe em branco.",
+            detail="Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para emitir a cobrança.",
         )
 
     payer_email = _normalize_email(payload.payer_email, required=False) or (user.get("email") or "").strip().lower()
