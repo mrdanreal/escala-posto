@@ -2,9 +2,11 @@
 
 from datetime import datetime, timedelta, timezone
 import importlib
+import io
 import json
 import shutil
 import subprocess
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -176,7 +178,7 @@ def test_past_due_bloqueia_com_402_e_rebaixa_max_stations(tmp_path, monkeypatch)
     # 1) Assina plano Rede e confirma pagamento -> libera 5 postos e gera escala normalmente
     assert client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "rede", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "rede", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     ).status_code == 200
     assert client.post(
         "/api/billing/asaas/webhook",
@@ -280,7 +282,7 @@ def test_vetor_b_trial_expirado_subscribe_cancel_permanece_bloqueado_402(tmp_pat
     # Vetor B: inicia checkout sem pagar e depois cancela
     r_sub = client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     )
     assert r_sub.status_code == 200
     assert client.post(f"/api/stations/{station_id}/generate", json=_minimal_generate_payload()).status_code == 402
@@ -315,7 +317,7 @@ def test_trial_ativo_subscribe_sem_pagar_e_cancel_preserva_trial_ativo(tmp_path,
 
     assert client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     ).status_code == 200
     r_cancel = client.post("/api/billing/asaas/cancel")
     assert r_cancel.status_code == 200
@@ -355,7 +357,7 @@ def test_auto_recuperacao_customer_invalido_recria_e_retenta_uma_vez(tmp_path, m
 
     r_sub = client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     )
     assert r_sub.status_code == 200, r_sub.text
     body = r_sub.json()
@@ -389,7 +391,7 @@ def test_erro_400_nao_relacionado_a_cliente_nao_recria_cliente(tmp_path, monkeyp
 
     r_sub = client.post(
         "/api/billing/asaas/subscribe",
-        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": "52998224725"},
     )
     assert r_sub.status_code == 400
     assert len(fake_asaas.sub_calls) == 1
@@ -897,3 +899,397 @@ if (!lastModal || !lastModal.title.includes("Resetar cobrança") || lastModal.bo
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "FRONTEND_GUARDS_OK" in proc.stdout
     assert "reset administrativo de cobrança" in INDEX_HTML_PATH.read_text(encoding="utf-8").lower()
+
+
+# =============================================================================
+# 7. SINCRONIZAÇÃO DE CPF/CNPJ NO ASAAS (PUT /customers/{id}) E OBRIGATORIEDADE
+# =============================================================================
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def test_get_or_create_customer_atualiza_cpf_cnpj_via_put_quando_encontrado_sem_documento():
+    requests_log: list[tuple[str, str, dict | None]] = []
+
+    def fake_opener(req, timeout=15):
+        body = json.loads(req.data.decode("utf-8")) if req.data else None
+        requests_log.append((req.get_method(), req.full_url, body))
+        if req.get_method() == "GET" and "/customers" in req.full_url:
+            return _FakeHTTPResponse(
+                {
+                    "data": [
+                        {
+                            "id": "cus_legacy_sem_cpf",
+                            "name": "Marcelo",
+                            "email": "mdanelon@gmail.com",
+                            "cpfCnpj": None,
+                        }
+                    ]
+                }
+            )
+        if req.get_method() == "PUT" and req.full_url.endswith("/customers/cus_legacy_sem_cpf"):
+            return _FakeHTTPResponse(
+                {
+                    "id": "cus_legacy_sem_cpf",
+                    "name": body.get("name"),
+                    "email": body.get("email"),
+                    "cpfCnpj": body.get("cpfCnpj"),
+                }
+            )
+        raise AssertionError(f"Chamada inesperada: {req.get_method()} {req.full_url}")
+
+    cli = billing.AsaasClient(api_key="test_key", env="production", opener=fake_opener)
+    cust = cli.get_or_create_customer(
+        name="Marcelo Danelon",
+        email="mdanelon@gmail.com",
+        cpf_cnpj="13189923892",
+        mobile_phone="(11) 99999-8888",
+        external_reference="org:12",
+    )
+
+    assert cust["id"] == "cus_legacy_sem_cpf"
+    assert cust["cpfCnpj"] == "13189923892"
+    put_calls = [(m, u, b) for m, u, b in requests_log if m == "PUT"]
+    assert len(put_calls) == 1
+    assert put_calls[0][1].endswith("/customers/cus_legacy_sem_cpf")
+    assert put_calls[0][2] == {
+        "name": "Marcelo Danelon",
+        "email": "mdanelon@gmail.com",
+        "cpfCnpj": "13189923892",
+        "mobilePhone": "11999998888",
+    }
+
+    # Se o cliente remoto já tiver o mesmo CPF/CNPJ (mesmo com máscara), NÃO dispara PUT desnecessário
+    requests_log.clear()
+
+    def fake_opener_same_cpf(req, timeout=15):
+        body = json.loads(req.data.decode("utf-8")) if req.data else None
+        requests_log.append((req.get_method(), req.full_url, body))
+        if req.get_method() == "GET" and "/customers" in req.full_url:
+            return _FakeHTTPResponse(
+                {"data": [{"id": "cus_already_synced", "cpfCnpj": "131.899.238-92"}]}
+            )
+        raise AssertionError(f"Não deveria chamar {req.get_method()} {req.full_url}")
+
+    cli_same = billing.AsaasClient(api_key="test_key", env="production", opener=fake_opener_same_cpf)
+    cust_same = cli_same.get_or_create_customer(
+        name="Marcelo Danelon",
+        email="mdanelon@gmail.com",
+        cpf_cnpj="13189923892",
+        external_reference="org:12",
+    )
+    assert cust_same["id"] == "cus_already_synced"
+    assert not any(m == "PUT" for m, _, _ in requests_log)
+
+
+def test_get_or_create_customer_existing_id_sincroniza_cpf_e_recupera_de_404():
+    # Caso A: existing_customer_id + cpf_cnpj -> sincroniza via PUT /customers/{id}
+    calls_a: list[tuple[str, str, dict | None]] = []
+
+    def opener_a(req, timeout=15):
+        body = json.loads(req.data.decode("utf-8")) if req.data else None
+        calls_a.append((req.get_method(), req.full_url, body))
+        if req.get_method() == "PUT" and req.full_url.endswith("/customers/cus_existing_1"):
+            return _FakeHTTPResponse({"id": "cus_existing_1", "cpfCnpj": body["cpfCnpj"]})
+        raise AssertionError(f"Chamada inesperada: {req.get_method()} {req.full_url}")
+
+    cli_a = billing.AsaasClient(api_key="k", env="sandbox", opener=opener_a)
+    res_a = cli_a.get_or_create_customer(
+        name="Posto Alfa",
+        email="fin@alfa.com",
+        cpf_cnpj="131.899.238-92",
+        existing_customer_id="cus_existing_1",
+    )
+    assert res_a["id"] == "cus_existing_1"
+    assert len(calls_a) == 1
+    assert calls_a[0][0] == "PUT"
+    assert calls_a[0][2]["cpfCnpj"] == "13189923892"
+
+    # Caso B: existing_customer_id sem cpf_cnpj -> preserva comportamento atual sem chamada HTTP extra
+    def opener_never(req, timeout=15):
+        raise AssertionError("Não deve fazer chamada HTTP quando existing_customer_id não tem cpf_cnpj")
+
+    cli_b = billing.AsaasClient(api_key="k", env="sandbox", opener=opener_never)
+    assert cli_b.get_or_create_customer(name="Posto Alfa", existing_customer_id="cus_existing_1") == {"id": "cus_existing_1"}
+
+    # Caso C: existing_customer_id retorna 404 no PUT -> fallback automático para find_customer / create_customer
+    calls_c: list[tuple[str, str, dict | None]] = []
+
+    def opener_c(req, timeout=15):
+        body = json.loads(req.data.decode("utf-8")) if req.data else None
+        calls_c.append((req.get_method(), req.full_url, body))
+        if req.get_method() == "PUT" and req.full_url.endswith("/customers/cus_deleted_404"):
+            err_body = json.dumps({"errors": [{"code": "not_found", "description": "Cliente não encontrado."}]}).encode("utf-8")
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(err_body))
+        if req.get_method() == "GET" and "/customers" in req.full_url:
+            return _FakeHTTPResponse({"data": []})
+        if req.get_method() == "POST" and req.full_url.endswith("/customers"):
+            return _FakeHTTPResponse({"id": "cus_recreated_after_404", "cpfCnpj": body["cpfCnpj"]})
+        raise AssertionError(f"Chamada inesperada: {req.get_method()} {req.full_url}")
+
+    cli_c = billing.AsaasClient(api_key="k", env="sandbox", opener=opener_c)
+    res_c = cli_c.get_or_create_customer(
+        name="Posto Alfa",
+        email="fin@alfa.com",
+        cpf_cnpj="13189923892",
+        external_reference="org:55",
+        existing_customer_id="cus_deleted_404",
+    )
+    assert res_c["id"] == "cus_recreated_after_404"
+    assert [m for m, _, _ in calls_c][0] == "PUT"
+    assert any(m == "POST" and u.endswith("/customers") and b["cpfCnpj"] == "13189923892" for m, u, b in calls_c)
+
+    # Caso D: PUT retorna 400 por CPF inválido -> NÃO mascarar com fallback; propagar AsaasAPIError
+    def opener_d(req, timeout=15):
+        err_body = json.dumps(
+            {"errors": [{"code": "invalid_cpfCnpj", "description": "O CPF ou CNPJ informado é inválido."}]}
+        ).encode("utf-8")
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(err_body))
+
+    cli_d = billing.AsaasClient(api_key="k", env="sandbox", opener=opener_d)
+    with pytest.raises(billing.AsaasAPIError) as exc_d:
+        cli_d.get_or_create_customer(
+            name="Posto Alfa",
+            email="fin@alfa.com",
+            cpf_cnpj="11111111111",
+            existing_customer_id="cus_existing_1",
+        )
+    assert exc_d.value.status_code == 400
+
+
+def test_is_invalid_customer_error_nao_da_falso_positivo_em_cpf_ausente():
+    # Erro real de produção no Asaas quando o cliente existe mas está sem CPF/CNPJ -> False!
+    err_missing_doc = billing.AsaasAPIError(
+        "Não foi possível processar a cobrança: Para criar esta cobrança é necessário preencher o CPF ou CNPJ do cliente.",
+        status_code=400,
+        errors=[
+            {
+                "code": "invalid_action",
+                "description": "Para criar esta cobrança é necessário preencher o CPF ou CNPJ do cliente.",
+            }
+        ],
+    )
+    assert billing.is_invalid_customer_error(err_missing_doc) is False
+
+    # Sem errors[] estruturado, apenas string com menção a CPF/CNPJ e "cliente" -> False!
+    err_missing_doc_plain = billing.AsaasAPIError(
+        "Para criar esta cobrança é necessário preencher o CPF ou CNPJ do cliente.",
+        status_code=400,
+    )
+    assert billing.is_invalid_customer_error(err_missing_doc_plain) is False
+
+    # Erro de CPF/CNPJ inválido -> False!
+    err_bad_doc = billing.AsaasAPIError(
+        "Não foi possível processar a cobrança: O campo cpfCnpj do cliente é inválido.",
+        status_code=400,
+        errors=[{"code": "invalid_cpfCnpj", "description": "O campo cpfCnpj do cliente é inválido."}],
+    )
+    assert billing.is_invalid_customer_error(err_bad_doc) is False
+
+    # HTTP 404 -> True!
+    assert billing.is_invalid_customer_error(billing.AsaasAPIError("Não encontrado", status_code=404)) is True
+
+    # Cliente realmente inexistente/removido -> True!
+    assert (
+        billing.is_invalid_customer_error(
+            billing.AsaasAPIError(
+                "Cliente removido",
+                status_code=400,
+                errors=[{"code": "customer_not_found", "description": "O customer informado foi removido."}],
+            )
+        )
+        is True
+    )
+    assert (
+        billing.is_invalid_customer_error(
+            billing.AsaasAPIError("O campo customer informado é inválido ou foi removido.", status_code=400)
+        )
+        is True
+    )
+
+
+def test_subscribe_exige_cpf_cnpj_valido_com_400_sem_chamar_provedor(tmp_path, monkeypatch):
+    _, main, client = _load_app(tmp_path, monkeypatch)
+    fake_asaas = _FakeAsaasClient()
+    monkeypatch.setattr(main, "_get_asaas_client", lambda: fake_asaas)
+
+    _signup_client(client, 9)
+
+    for route in ("/api/billing/subscribe", "/api/billing/asaas/subscribe"):
+        for invalid_cpf in (None, "", "   ", "12345", "123456789012", "123456789012345"):
+            payload = {"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"}
+            if invalid_cpf is not None:
+                payload["cpf_cnpj"] = invalid_cpf
+            r = client.post(route, json=payload)
+            assert r.status_code == 400, (route, invalid_cpf, r.status_code, r.text)
+            detail = r.json()["detail"]
+            assert "11 dígitos" in detail and "14 dígitos" in detail
+            _assert_no_asaas_leak(detail)
+
+    assert len(fake_asaas.customer_calls) == 0
+    assert len(fake_asaas.sub_calls) == 0
+
+    # CPF sem máscara (11 dígitos), CPF com máscara e CNPJ (14 dígitos) passam
+    for valid_doc, expected_digits in (
+        ("13189923892", "13189923892"),
+        ("131.899.238-92", "13189923892"),
+        ("11.222.333/0001-81", "11222333000181"),
+    ):
+        r_ok = client.post(
+            "/api/billing/subscribe",
+            json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX", "cpf_cnpj": valid_doc},
+        )
+        assert r_ok.status_code == 200, (valid_doc, r_ok.text)
+        assert fake_asaas.customer_calls[-1]["cpf_cnpj"] == expected_digits
+
+
+def test_frontend_modal_checkout_exige_cpf_cnpj_valido_sem_mencionar_asaas():
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial.filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => c && set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+const elements = {};
+function makeEl(id) {
+  return {
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    className: "", classList: makeClassList(), dataset: {}, onclick: null, focused: false,
+    focus() { this.focused = true; },
+    setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, addEventListener() {}, appendChild() {}, remove() {},
+  };
+}
+const doc = {
+  hidden: false,
+  documentElement: { classList: makeClassList() },
+  getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+  querySelector() { return makeEl("q"); },
+  createElement() { return makeEl("dyn"); },
+  addEventListener() {},
+};
+const fetchCalls = [];
+const sandbox = {
+  console, document: doc,
+  window: { innerWidth: 1440, innerHeight: 900, location: { origin: "https://escalaposto.com.br" }, addEventListener() {} },
+  location: { hash: "", search: "", pathname: "/app", reload() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  URLSearchParams,
+  fetch: async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    if (url === "/api/billing/asaas/subscribe") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          subscription_id: "sub_ui_1",
+          plan: "posto_unico",
+          plan_name: "Posto Único",
+          cycle: "monthly",
+          billing_type: "PIX",
+          value: 149.0,
+          next_due_date: "2026-12-21",
+          invoice_url: "https://pay.test/inv/1",
+          pix_qr: null,
+        }),
+      };
+    }
+    return { ok: false, status: 401, json: async () => ({}) };
+  },
+  setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+  Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+  encodeURIComponent, decodeURIComponent,
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), sandbox);
+
+const toasts = [];
+let modalCfg = null;
+sandbox.showToast = (msg, type) => toasts.push({ msg, type });
+sandbox.openGenericModal = (cfg) => { modalCfg = cfg; };
+sandbox.carregarBillingStatus = async () => ({});
+
+vm.runInContext(`
+  currentUser = { role: "admin", email: "mdanelon@gmail.com", organization: { id: 12, name: "Posto Marcelo" } };
+  billingStatusCache = {
+    organization: { id: 12, name: "Posto Marcelo" },
+    allowed_billing_types: ["PIX"],
+    plans: [{ id: "posto_unico", name: "Posto Único", monthly_price: 149, yearly_price: 1428, yearly_monthly_equivalent: 119 }],
+  };
+`, sandbox);
+
+sandbox.abrirCheckoutAsaas("posto_unico", "monthly");
+if (!modalCfg || !modalCfg.bodyHtml.includes("CPF ou CNPJ *") || !modalCfg.bodyHtml.includes('id="asaasPayerCpfCnpj" required')) {
+  throw new Error("Modal de checkout não marcou CPF ou CNPJ como obrigatório");
+}
+if (modalCfg.bodyHtml.toLowerCase().includes("asaas")) {
+  // ids técnicos são permitidos no HTML, mas texto visível não deve citar Asaas
+  const visible = modalCfg.bodyHtml.replace(/<[^>]+>/g, " ").toLowerCase();
+  if (visible.includes("asaas")) throw new Error("Texto visível do modal citou Asaas");
+}
+
+(async () => {
+  doc.getElementById("asaasPayerName").value = "Marcelo Danelon";
+  doc.getElementById("asaasPayerEmail").value = "mdanelon@gmail.com";
+
+  // 1) Vazio e incompleto bloqueiam antes do fetch
+  for (const bad of ["", "12345", "123.456.789-0"]) {
+    doc.getElementById("asaasPayerCpfCnpj").value = bad;
+    await doc.getElementById("btnConfirmAsaasSub").onclick();
+  }
+  const subCallsBefore = fetchCalls.filter((c) => c.url === "/api/billing/asaas/subscribe").length;
+  if (subCallsBefore !== 0) throw new Error("fetch foi disparado com CPF/CNPJ inválido");
+  if (toasts.length !== 3 || !toasts.every((t) => t.type === "warning" && !t.msg.toLowerCase().includes("asaas"))) {
+    throw new Error("Toasts de validação CPF/CNPJ inesperados: " + JSON.stringify(toasts));
+  }
+
+  // 2) CPF válido de 11 dígitos sem máscara dispara fetch normalmente
+  doc.getElementById("asaasPayerCpfCnpj").value = "13189923892";
+  await doc.getElementById("btnConfirmAsaasSub").onclick();
+  const subCall = fetchCalls.find((c) => c.url === "/api/billing/asaas/subscribe");
+  if (!subCall) throw new Error("fetch não foi chamado com CPF válido");
+  const sent = JSON.parse(subCall.opts.body);
+  if (sent.cpf_cnpj !== "13189923892") throw new Error("cpf_cnpj enviado incorreto: " + sent.cpf_cnpj);
+  console.log("FRONTEND_CPF_MODAL_OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness, str(APP_JS_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "FRONTEND_CPF_MODAL_OK" in proc.stdout

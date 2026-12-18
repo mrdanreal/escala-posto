@@ -119,31 +119,46 @@ class AsaasAPIError(RuntimeError):
 
 
 def is_invalid_customer_error(exc: AsaasAPIError) -> bool:
-    """Identifica erros 400/404 do provedor que indicam cliente inexistente/removido ou de outro ambiente."""
+    """Identifica erros 400/404 do provedor que indicam cliente realmente inexistente ou removido."""
     if exc.status_code == 404:
         return True
     if exc.status_code != 400:
         return False
-    hints = (
-        "customer",
-        "cliente",
+
+    doc_exclusions = ("cpf", "cnpj", "cpfcnpj", "documento")
+    not_found_hints = (
         "not_found",
         "not found",
         "não encontrado",
         "nao encontrado",
         "inexist",
         "remov",
+        "delet",
+        "invalid_customer",
+        "customer_not_found",
     )
+    customer_tokens = ("customer", "cliente")
+    invalid_tokens = ("inválid", "invalid")
+
+    def _matches(text: str) -> bool:
+        low = (text or "").lower()
+        if any(d in low for d in doc_exclusions):
+            return False
+        if any(h in low for h in not_found_hints):
+            return True
+        if any(c in low for c in customer_tokens) and any(inv in low for inv in invalid_tokens):
+            return True
+        return False
+
     if exc.errors:
         for err in exc.errors:
             if not isinstance(err, dict):
                 continue
-            combined = f"{err.get('code') or ''} {err.get('description') or ''}".lower()
-            if any(h in combined for h in hints):
+            combined = f"{err.get('code') or ''} {err.get('description') or ''}"
+            if _matches(combined):
                 return True
         return False
-    low_msg = str(exc).lower()
-    return any(h in low_msg for h in (*hints, "inválid", "invalid", "http 400"))
+    return _matches(str(exc))
 
 
 def get_asaas_env() -> str:
@@ -431,6 +446,33 @@ class AsaasClient:
             body["externalReference"] = external_reference.strip()
         return self._request("POST", "/customers", payload=body)
 
+    def update_customer(
+        self,
+        customer_id: str,
+        *,
+        name: str = "",
+        email: str = "",
+        cpf_cnpj: str = "",
+        mobile_phone: str = "",
+    ) -> dict[str, Any]:
+        cid = (customer_id or "").strip()
+        if not cid:
+            raise ValueError("Identificador do cliente inválido.")
+        body: dict[str, Any] = {}
+        if name.strip():
+            body["name"] = name.strip()
+        if email.strip():
+            body["email"] = email.strip().lower()
+        digits = clean_cpf_cnpj(cpf_cnpj)
+        if digits:
+            body["cpfCnpj"] = digits
+        phone_digits = re.sub(r"\D+", "", mobile_phone or "")
+        if phone_digits:
+            body["mobilePhone"] = phone_digits
+        if not body:
+            return {"id": cid}
+        return self._request("PUT", f"/customers/{urllib.parse.quote(cid, safe='')}", payload=body)
+
     def get_or_create_customer(
         self,
         *,
@@ -438,23 +480,56 @@ class AsaasClient:
         email: str = "",
         cpf_cnpj: str = "",
         phone: str = "",
+        mobile_phone: str = "",
         external_reference: str = "",
         existing_customer_id: str = "",
     ) -> dict[str, Any]:
-        if existing_customer_id.strip():
-            return {"id": existing_customer_id.strip()}
+        digits = clean_cpf_cnpj(cpf_cnpj)
+        resolved_phone = mobile_phone or phone
+        existing_cid = existing_customer_id.strip()
+        if existing_cid:
+            if not digits:
+                return {"id": existing_cid}
+            try:
+                updated = self.update_customer(
+                    existing_cid,
+                    name=name,
+                    email=email,
+                    cpf_cnpj=digits,
+                    mobile_phone=resolved_phone,
+                )
+                return updated if (isinstance(updated, dict) and updated.get("id")) else {"id": existing_cid}
+            except AsaasAPIError as exc:
+                if not is_invalid_customer_error(exc):
+                    raise
+                logger.warning(
+                    "Asaas update_customer rejected stale customer %s (%s); falling back to find/create.",
+                    existing_cid,
+                    exc,
+                )
         found = self.find_customer(
             email=email,
-            cpf_cnpj=cpf_cnpj,
+            cpf_cnpj=digits,
             external_reference=external_reference,
         )
         if found and found.get("id"):
+            found_cid = str(found["id"]).strip()
+            found_cpf = clean_cpf_cnpj(found.get("cpfCnpj"))
+            if digits and found_cpf != digits:
+                updated = self.update_customer(
+                    found_cid,
+                    name=name,
+                    email=email,
+                    cpf_cnpj=digits,
+                    mobile_phone=resolved_phone,
+                )
+                return updated if (isinstance(updated, dict) and updated.get("id")) else found
             return found
         return self.create_customer(
             name=name,
             email=email,
-            cpf_cnpj=cpf_cnpj,
-            phone=phone,
+            cpf_cnpj=digits,
+            phone=resolved_phone,
             external_reference=external_reference,
         )
 
