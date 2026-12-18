@@ -55,6 +55,8 @@ from billing import (
     get_allowed_billing_types,
     get_asaas_provider_info,
     get_plan_charge_spec,
+    get_plan_limits,
+    is_invalid_customer_error,
     list_billing_plans,
     parse_external_reference,
     sanitize_base64_image,
@@ -657,6 +659,8 @@ def _compute_billing_expired_lock(org_summary: Optional[dict], *, is_exempt: boo
     billing_mode = org_summary.get("billing_mode") or ""
     if status in ("active", "suspended") or billing_mode in ("active", "asaas_active", "complimentary", "suspended"):
         return False
+    if status == "past_due" or billing_mode == "past_due":
+        return True
     if status == "trial" and bool(org_summary.get("trial_expired")):
         return True
     if billing_mode == "complimentary_expired" or (bool(org_summary.get("complimentary_expired")) and status != "active"):
@@ -687,7 +691,12 @@ def _assert_org_not_billing_expired(conn, user: dict) -> None:
     org_summary = _format_org_summary(org_row)
     if not _compute_billing_expired_lock(org_summary, is_exempt=False):
         return
-    if org_summary.get("billing_mode") == "complimentary_expired" or org_summary.get("complimentary_expired"):
+    if org_summary.get("status") == "past_due" or org_summary.get("billing_mode") == "past_due":
+        detail = (
+            "Sua assinatura está pendente ou cancelada. Regularize o pagamento em Plano & Assinatura "
+            "para voltar a gerar e publicar escalas."
+        )
+    elif org_summary.get("billing_mode") == "complimentary_expired" or org_summary.get("complimentary_expired"):
         detail = (
             "Seu período de cortesia beta foi encerrado. Seu histórico continua disponível para consulta, "
             "mas gerar, editar, publicar ou exportar escalas exige efetivar uma assinatura em Plano & Assinatura."
@@ -698,6 +707,114 @@ def _assert_org_not_billing_expired(conn, user: dict) -> None:
             "mas gerar, editar, publicar ou exportar escalas exige efetivar uma assinatura em Plano & Assinatura."
         )
     raise HTTPException(status_code=402, detail=detail)
+
+
+def _normalize_employee_name_key(raw_name: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", str(raw_name or "").strip().lower())
+
+
+def _normalize_cpf_digits_safe(raw_cpf: Optional[str]) -> str:
+    digits = re.sub(r"\D+", "", str(raw_cpf or "").strip())
+    return digits if len(digits) == 11 else ""
+
+
+def _count_distinct_employee_identities(records: list[tuple[str, str]]) -> int:
+    cpf_set: set[str] = set()
+    names_with_cpf: set[str] = set()
+    name_only_set: set[str] = set()
+    for raw_cpf, raw_name in records:
+        cpf_digits = _normalize_cpf_digits_safe(raw_cpf)
+        name_key = _normalize_employee_name_key(raw_name)
+        if cpf_digits:
+            cpf_set.add(cpf_digits)
+            if name_key:
+                names_with_cpf.add(name_key)
+        elif name_key:
+            name_only_set.add(name_key)
+    return len(cpf_set) + len(name_only_set - names_with_cpf)
+
+
+def _get_org_plan_limits(conn, user: dict) -> Optional[dict[str, int]]:
+    if _is_superadmin(user):
+        return None
+    org_id = user.get("organization_id")
+    if org_id is None or _is_platform_org(conn, org_id):
+        return None
+    org_row = conn.execute("SELECT plan, max_stations FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    if not org_row:
+        return None
+    limits = get_plan_limits(org_row["plan"])
+    limits["max_stations"] = int(org_row["max_stations"] or limits["max_stations"])
+    return limits
+
+
+def _assert_station_plan_limits(conn, user: dict, *, shift_count: int, employee_count: int) -> None:
+    limits = _get_org_plan_limits(conn, user)
+    if not limits:
+        return
+    max_emps = limits["max_employees_per_station"]
+    if employee_count > max_emps:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"Limite do plano atingido: seu plano permite até {max_emps} frentista(s) por posto "
+                f"(você informou {employee_count}). Faça upgrade em Plano & Assinatura para ampliar a capacidade da equipe."
+            ),
+        )
+    max_shifts = limits["max_shifts_per_station"]
+    if shift_count > max_shifts:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"Limite do plano atingido: seu plano permite até {max_shifts} turno(s) por posto "
+                f"(você informou {shift_count}). Faça upgrade em Plano & Assinatura para configurar mais turnos."
+            ),
+        )
+
+
+def _assert_station_distinct_employees_30d(
+    conn,
+    user: dict,
+    station_id: int,
+    requested_employees: list[Any],
+) -> None:
+    limits = _get_org_plan_limits(conn, user)
+    if not limits:
+        return
+    max_distinct = limits["max_distinct_employees_30d"]
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=30)
+
+    records: list[tuple[str, str]] = []
+    sched_rows = conn.execute(
+        "SELECT created_at, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 120",
+        (station_id,),
+    ).fetchall()
+    for sr in sched_rows:
+        created_dt = _parse_utc_deadline(sr["created_at"])
+        if created_dt is None or created_dt < cutoff_dt:
+            continue
+        try:
+            data = json.loads(sr["result_json"] or "{}")
+        except Exception:
+            continue
+        for emp_item in data.get("employee_summary") or []:
+            if not isinstance(emp_item, dict):
+                continue
+            records.append((str(emp_item.get("cpf") or ""), str(emp_item.get("name") or "")))
+
+    for req_emp in requested_employees or []:
+        records.append((str(getattr(req_emp, "cpf", "") or ""), str(getattr(req_emp, "name", "") or "")))
+
+    distinct_count = _count_distinct_employee_identities(records)
+    if distinct_count > max_distinct:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"Limite do plano atingido: este posto atingiu {distinct_count} frentista(s) distintos nas escalas "
+                f"dos últimos 30 dias (limite do plano: {max_distinct} por posto, incluindo margem de rotatividade). "
+                "Para gerenciar mais de um posto ou equipe maior, faça upgrade em Plano & Assinatura."
+            ),
+        )
 
 
 def _build_user_context(conn, user_row) -> dict:
@@ -1332,6 +1449,11 @@ class SuspendOrgPayload(BaseModel):
 class ReactivateOrgPayload(BaseModel):
     status: Optional[str] = Field(None, pattern="^(trial|active)$")
     extend_trial_days: Optional[int] = Field(None, ge=1, le=365)
+
+
+class SuperadminResetBillingPayload(BaseModel):
+    reset_complimentary: bool = True
+    renew_trial: Optional[bool] = None
 
 
 class UserStationsUpdatePayload(BaseModel):
@@ -2655,6 +2777,9 @@ def create_station(payload: StationCreatePayload, user: dict = Depends(require_a
     name_clean = payload.name.strip()
     code_clean = payload.code.strip()
     with get_conn() as conn:
+        _assert_org_not_billing_expired(conn, user)
+        if payload.shifts:
+            _assert_station_plan_limits(conn, user, shift_count=len(payload.shifts), employee_count=0)
         org = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
         org = _sync_expired_complimentary_if_needed(conn, org)
         max_stations = int(org["max_stations"]) if org else 1
@@ -2871,6 +2996,14 @@ def save_station_holidays(station_id: int, payload: StationHolidaysPayload, user
 @app.put("/api/stations/{station_id}/config")
 def save_station_config(station_id: int, payload: StationConfigPayload, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
+    with get_conn() as conn:
+        _assert_org_not_billing_expired(conn, user)
+        _assert_station_plan_limits(
+            conn,
+            user,
+            shift_count=len(payload.shifts),
+            employee_count=len(payload.employees),
+        )
     normalized_emps = []
     seen_cpfs: dict[str, str] = {}
     seen_regs: dict[str, str] = {}
@@ -2953,6 +3086,7 @@ def create_station_absence(
         )
 
     with get_conn() as conn:
+        _assert_org_not_billing_expired(conn, user)
         if payload.type == "ferias":
             st_row = conn.execute(
                 "SELECT holidays_json FROM stations WHERE id = ?", (station_id,)
@@ -3113,6 +3247,7 @@ def delete_station_absence(
     start_iso = payload.start.isoformat()
     end_iso = payload.end.isoformat()
     with get_conn() as conn:
+        _assert_org_not_billing_expired(conn, user)
         emp_row = conn.execute(
             "SELECT id, absences_json FROM employees WHERE station_id = ? AND ext_id = ?",
             (station_id, payload.employee_id),
@@ -3145,6 +3280,13 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
     check_station_access(user, station_id, write=True)
     with get_conn() as conn:
         _assert_org_not_billing_expired(conn, user)
+        _assert_station_plan_limits(
+            conn,
+            user,
+            shift_count=len(req.shifts),
+            employee_count=len(req.employees),
+        )
+        _assert_station_distinct_employees_30d(conn, user, station_id, req.employees)
     if not req.shifts or not req.employees:
         raise HTTPException(status_code=400, detail="Cadastre ao menos 1 turno e 1 funcionário.")
     save_station_config(station_id, StationConfigPayload(shifts=req.shifts, employees=req.employees), user)
@@ -3336,6 +3478,7 @@ def delete_saved_schedule(schedule_id: int, user: dict = Depends(get_current_use
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
+        _assert_org_not_billing_expired(conn, user)
         conn.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
     return {"ok": True}
 
@@ -4147,6 +4290,7 @@ def list_station_crew_access(station_id: int, user: dict = Depends(get_current_u
 def create_crew_link(station_id: int, employee_id: str, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
     with get_conn() as conn:
+        _assert_org_not_billing_expired(conn, user)
         emp = conn.execute(
             "SELECT ext_id, name FROM employees WHERE station_id = ? AND ext_id = ?", (station_id, employee_id)
         ).fetchone()
@@ -4398,6 +4542,7 @@ def decide_crew_request(request_id: int, payload: CrewRequestDecisionPayload, us
         if not req:
             raise HTTPException(status_code=404, detail="Solicitação não encontrada.")
         check_station_access(user, req["station_id"], write=True)
+        _assert_org_not_billing_expired(conn, user)
         if req["status"] != "pending":
             raise HTTPException(status_code=400, detail="Esta solicitação já foi respondida ou cancelada.")
 
@@ -6402,6 +6547,133 @@ def superadmin_reactivate_organization(
     return _format_org_summary(updated)
 
 
+@app.post("/api/superadmin/organizations/{org_id}/reset-billing")
+def superadmin_reset_organization_billing(
+    org_id: int,
+    payload: Optional[SuperadminResetBillingPayload] = None,
+    user: dict = Depends(require_superadmin),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        if org_id == user["organization_id"] or _is_platform_org(conn, org_id):
+            raise HTTPException(
+                status_code=400,
+                detail="A conta técnica da plataforma não possui cobrança para resetar.",
+            )
+        old_sub_id = (row["billing_subscription_id"] or "").strip()
+
+    asaas_canceled = False
+    asaas_note = "Nenhuma assinatura externa vinculada; estado local limpo."
+    if old_sub_id:
+        try:
+            client = _get_asaas_client()
+            client.cancel_subscription(old_sub_id)
+            asaas_canceled = True
+            asaas_note = "Assinatura anterior cancelada no gateway de pagamento."
+        except AsaasConfigError:
+            asaas_note = "Gateway de pagamento não configurado; apenas o estado local foi limpo."
+        except AsaasAPIError as exc:
+            if exc.status_code == 404:
+                asaas_note = "Assinatura anterior não encontrada no gateway (já removida ou inexistente); estado local limpo."
+            else:
+                asaas_note = f"Não foi possível cancelar a assinatura externa (HTTP {exc.status_code}); estado local limpo."
+                _billing_logger.warning("Best-effort cancel during reset-billing failed for org %s: %s", org_id, exc)
+        except Exception as exc:
+            asaas_note = "Falha de comunicação ao cancelar assinatura externa; estado local limpo."
+            _billing_logger.warning("Unexpected error during reset-billing cancel for org %s: %s", org_id, exc)
+
+    now_dt = datetime.now(timezone.utc)
+    reset_comp = True if payload is None else bool(payload.reset_complimentary)
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        app_settings = _get_parsed_app_settings(conn)
+        default_trial_max = int(app_settings["default_max_stations_trial"])
+        default_trial_days = int(app_settings["default_trial_days"])
+
+        cur_trial_dt = _parse_utc_deadline(row["trial_ends_at"])
+        should_renew_trial = (
+            bool(payload.renew_trial)
+            if (payload is not None and payload.renew_trial is not None)
+            else (cur_trial_dt is None or cur_trial_dt <= now_dt)
+        )
+        next_trial_ends_at = (
+            (now_dt + timedelta(days=default_trial_days)).isoformat()
+            if should_renew_trial
+            else row["trial_ends_at"]
+        )
+
+        if reset_comp:
+            conn.execute(
+                """
+                UPDATE organizations
+                SET plan = 'trial',
+                    status = 'trial',
+                    max_stations = ?,
+                    trial_ends_at = ?,
+                    suspended_reason = '',
+                    suspended_at = NULL,
+                    billing_customer_id = '',
+                    billing_subscription_id = '',
+                    billing_provider = '',
+                    billing_cycle = '',
+                    billing_payment_method = '',
+                    billing_invoice_url = '',
+                    billing_pending_plan = '',
+                    billing_last_event = '',
+                    billing_last_event_at = NULL,
+                    complimentary_active = 0,
+                    complimentary_until = NULL,
+                    complimentary_reason = '',
+                    complimentary_granted_by = '',
+                    complimentary_granted_at = NULL
+                WHERE id = ?
+                """,
+                (default_trial_max, next_trial_ends_at, org_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE organizations
+                SET plan = 'trial',
+                    status = 'trial',
+                    max_stations = ?,
+                    trial_ends_at = ?,
+                    suspended_reason = '',
+                    suspended_at = NULL,
+                    billing_customer_id = '',
+                    billing_subscription_id = '',
+                    billing_provider = '',
+                    billing_cycle = '',
+                    billing_payment_method = '',
+                    billing_invoice_url = '',
+                    billing_pending_plan = '',
+                    billing_last_event = '',
+                    billing_last_event_at = NULL
+                WHERE id = ?
+                """,
+                (default_trial_max, next_trial_ends_at, org_id),
+            )
+        conn.execute(
+            "UPDATE stations SET billing_status = 'trial' WHERE organization_id = ?",
+            (org_id,),
+        )
+        updated = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+
+    return {
+        "ok": True,
+        "asaas_canceled": asaas_canceled,
+        "asaas_note": asaas_note,
+        "previous_subscription_id": old_sub_id,
+        "trial_renewed": should_renew_trial,
+        "complimentary_reset": reset_comp,
+        "organization": _format_org_summary(updated),
+    }
+
+
 @app.get("/api/superadmin/legal-acceptances")
 def superadmin_list_legal_acceptances(
     organization_id: Optional[int] = None,
@@ -6521,12 +6793,17 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
     pending_billing_type = current_billing_type if payment_pending else None
     allowed_billing_types = list(get_allowed_billing_types())
     billing_expired_lock = _compute_billing_expired_lock(org_summary, is_exempt=is_exempt_org)
+    plan_limits = {
+        **get_plan_limits(org_summary.get("plan")),
+        "max_stations": int(org_summary.get("max_stations") or 1),
+    }
 
     return {
         "organization": org_summary,
         "billing_mode": billing_mode,
         "billing_label": org_summary["billing_label"],
         "billing_expired_lock": billing_expired_lock,
+        "plan_limits": plan_limits,
         "trial_days_remaining": org_summary["trial_days_remaining"],
         "complimentary_days_remaining": org_summary["complimentary_days_remaining"],
         "beta_feedback_submitted": beta_feedback_submitted,
@@ -6725,15 +7002,61 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
 
         next_due = _today_local().isoformat()
         ext_ref = build_external_reference(org_id, spec["plan_id"], spec["cycle"])
-        sub = client.create_subscription(
-            customer_id=customer_id,
-            billing_type=payload.billing_type,
-            value=spec["value"],
-            cycle=spec["asaas_cycle"],
-            next_due_date=next_due,
-            description=spec["description"],
-            external_reference=ext_ref,
-        )
+        try:
+            sub = client.create_subscription(
+                customer_id=customer_id,
+                billing_type=payload.billing_type,
+                value=spec["value"],
+                cycle=spec["asaas_cycle"],
+                next_due_date=next_due,
+                description=spec["description"],
+                external_reference=ext_ref,
+            )
+        except AsaasAPIError as exc:
+            if existing_customer_id and is_invalid_customer_error(exc):
+                _billing_logger.warning(
+                    "Subscription creation rejected stale customer %s for org %s (%s); recreating customer and retrying once.",
+                    customer_id,
+                    org_id,
+                    exc,
+                )
+                recreated = client.get_or_create_customer(
+                    name=payer_name,
+                    email=payer_email,
+                    cpf_cnpj=cpf_cnpj_digits,
+                    phone=payload.phone,
+                    external_reference=build_external_reference(org_id),
+                    existing_customer_id="",
+                )
+                new_customer_id = str(recreated.get("id") or "").strip()
+                if (not new_customer_id or new_customer_id == existing_customer_id) and hasattr(client, "create_customer"):
+                    recreated = client.create_customer(
+                        name=payer_name,
+                        email=payer_email,
+                        cpf_cnpj=cpf_cnpj_digits,
+                        phone=payload.phone,
+                        external_reference=build_external_reference(org_id),
+                    )
+                    new_customer_id = str(recreated.get("id") or "").strip()
+                if not new_customer_id:
+                    raise AsaasAPIError("O provedor de pagamento não retornou o identificador do cliente.", status_code=502)
+                customer_id = new_customer_id
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE organizations SET billing_customer_id = ? WHERE id = ?",
+                        (customer_id, org_id),
+                    )
+                sub = client.create_subscription(
+                    customer_id=customer_id,
+                    billing_type=payload.billing_type,
+                    value=spec["value"],
+                    cycle=spec["asaas_cycle"],
+                    next_due_date=next_due,
+                    description=spec["description"],
+                    external_reference=ext_ref,
+                )
+            else:
+                raise
         sub_id = str(sub.get("id") or "").strip()
         if not sub_id:
             raise AsaasAPIError("O provedor de pagamento não retornou o identificador da assinatura.", status_code=502)
@@ -6829,6 +7152,8 @@ def billing_asaas_cancel(user: dict = Depends(require_admin)):
     with get_conn() as conn:
         org_row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
         comp = _evaluate_org_complimentary(org_row)
+        default_trial_max = int(_get_parsed_app_settings(conn)["default_max_stations_trial"])
+        had_paid_subscription = _has_confirmed_asaas_subscription(dict(org_row)) or (org_row["status"] == "past_due")
         if comp["effective"]:
             conn.execute(
                 """
@@ -6839,16 +7164,41 @@ def billing_asaas_cancel(user: dict = Depends(require_admin)):
                 """,
                 (now_iso, org_id),
             )
+        elif not had_paid_subscription:
+            next_org_status = "suspended" if org_row["status"] == "suspended" else "trial"
+            conn.execute(
+                """
+                UPDATE organizations
+                SET status = ?,
+                    max_stations = ?,
+                    billing_subscription_id = '',
+                    billing_invoice_url = '',
+                    billing_pending_plan = '',
+                    billing_last_event = 'SUBSCRIPTION_CANCELED',
+                    billing_last_event_at = ?
+                WHERE id = ?
+                """,
+                (next_org_status, default_trial_max, now_iso, org_id),
+            )
+            conn.execute(
+                "UPDATE stations SET billing_status = 'trial' WHERE organization_id = ?",
+                (org_id,),
+            )
         else:
             next_org_status = "suspended" if org_row["status"] == "suspended" else "past_due"
             conn.execute(
                 """
                 UPDATE organizations
-                SET status = ?, billing_subscription_id = '', billing_invoice_url = '', billing_pending_plan = '',
-                    billing_last_event = 'SUBSCRIPTION_CANCELED', billing_last_event_at = ?
+                SET status = ?,
+                    max_stations = ?,
+                    billing_subscription_id = '',
+                    billing_invoice_url = '',
+                    billing_pending_plan = '',
+                    billing_last_event = 'SUBSCRIPTION_CANCELED',
+                    billing_last_event_at = ?
                 WHERE id = ?
                 """,
-                (next_org_status, now_iso, org_id),
+                (next_org_status, default_trial_max, now_iso, org_id),
             )
             conn.execute(
                 "UPDATE stations SET billing_status = 'suspended' WHERE organization_id = ?",
@@ -7014,17 +7364,22 @@ async def billing_asaas_webhook(request: Request):
         next_org_status = "suspended" if org_row["status"] == "suspended" else "past_due"
         next_sub_id = "" if event == "SUBSCRIPTION_DELETED" else (sub_id or (org_row["billing_subscription_id"] or ""))
         next_invoice = invoice_url or (org_row["billing_invoice_url"] or "")
+        if event in ("SUBSCRIPTION_DELETED", "PAYMENT_REFUNDED"):
+            next_max_stations = int(_get_parsed_app_settings(conn)["default_max_stations_trial"])
+        else:
+            next_max_stations = int(org_row["max_stations"] or 1)
         conn.execute(
             """
             UPDATE organizations
             SET status = ?,
+                max_stations = ?,
                 billing_subscription_id = ?,
                 billing_invoice_url = ?,
                 billing_last_event = ?,
                 billing_last_event_at = ?
             WHERE id = ?
             """,
-            (next_org_status, next_sub_id, next_invoice, event, now_iso, org_id),
+            (next_org_status, next_max_stations, next_sub_id, next_invoice, event, now_iso, org_id),
         )
         conn.execute(
             "UPDATE stations SET billing_status = ? WHERE organization_id = ?",

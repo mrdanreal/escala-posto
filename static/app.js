@@ -1450,7 +1450,13 @@ function isBillingExpiredLock() {
   if (org.status === "active" || mode === "active" || mode === "asaas_active" || mode === "complimentary") {
     return false;
   }
-  return Boolean((org.status === "trial" && org.trial_expired) || mode === "complimentary_expired" || org.complimentary_expired);
+  return Boolean(
+    org.status === "past_due" ||
+      mode === "past_due" ||
+      (org.status === "trial" && org.trial_expired) ||
+      mode === "complimentary_expired" ||
+      org.complimentary_expired
+  );
 }
 
 function _hasSubmittedBetaFeedback() {
@@ -1503,9 +1509,11 @@ function renderBillingTrialBanners() {
     if (expiredEl) {
       if (expiredText) {
         expiredText.textContent =
-          mode === "complimentary_expired" || org.complimentary_expired
-            ? "Sua Cortesia Beta terminou. Seu histórico continua disponível para consulta; efetive uma assinatura para gerar, editar, publicar ou exportar escalas."
-            : "Seu período de teste gratuito terminou. Seu histórico continua disponível para consulta; efetive uma assinatura para gerar, editar, publicar ou exportar escalas.";
+          mode === "past_due" || org.status === "past_due"
+            ? "Sua assinatura está pendente ou cancelada. Regularize o pagamento em Plano & Assinatura para voltar a gerar e publicar escalas."
+            : mode === "complimentary_expired" || org.complimentary_expired
+              ? "Sua Cortesia Beta terminou. Seu histórico continua disponível para consulta; efetive uma assinatura para gerar, editar, publicar ou exportar escalas."
+              : "Seu período de teste gratuito terminou. Seu histórico continua disponível para consulta; efetive uma assinatura para gerar, editar, publicar ou exportar escalas.";
       }
       if (expiredFbBtn) expiredFbBtn.classList.toggle("hidden", feedbackSubmitted);
       expiredEl.classList.remove("hidden");
@@ -1573,19 +1581,26 @@ function abrirModalBillingExpirado(customDetail = "") {
   const modal = document.getElementById("billingExpiredModal");
   if (!modal) return;
   const org = currentUser.organization || {};
-  const isComp = org.billing_mode === "complimentary_expired" || Boolean(org.complimentary_expired);
+  const isPastDue = org.status === "past_due" || org.billing_mode === "past_due";
+  const isComp = !isPastDue && (org.billing_mode === "complimentary_expired" || Boolean(org.complimentary_expired));
   const titleEl = document.getElementById("billingExpiredModalTitle");
   const descEl = document.getElementById("billingExpiredModalDesc");
   const fbBtn = document.getElementById("btnExpiredModalFeedback");
   if (titleEl) {
-    titleEl.textContent = isComp ? "Sua Cortesia Beta foi encerrada" : "Seu período de teste terminou";
+    titleEl.textContent = isPastDue
+      ? "Assinatura pendente ou cancelada"
+      : isComp
+        ? "Sua Cortesia Beta foi encerrada"
+        : "Seu período de teste terminou";
   }
   if (descEl) {
     descEl.textContent =
       (customDetail || "").trim() ||
-      (isComp
-        ? "Sua Cortesia Beta chegou ao fim. Todas as escalas e laudos já gerados continuam disponíveis no seu histórico para consulta."
-        : "Seu período de teste gratuito chegou ao fim. Todas as escalas e laudos já gerados continuam disponíveis no seu histórico para consulta.");
+      (isPastDue
+        ? "Sua assinatura está pendente ou cancelada. Seu histórico continua disponível para consulta; regularize o pagamento em Plano & Assinatura para voltar a gerar e publicar escalas."
+        : isComp
+          ? "Sua Cortesia Beta chegou ao fim. Todas as escalas e laudos já gerados continuam disponíveis no seu histórico para consulta."
+          : "Seu período de teste gratuito chegou ao fim. Todas as escalas e laudos já gerados continuam disponíveis no seu histórico para consulta.");
   }
   if (fbBtn) {
     fbBtn.classList.toggle("hidden", _hasSubmittedBetaFeedback());
@@ -1610,11 +1625,16 @@ function abrirFeedbackPeloModalExpirado() {
 
 function tratarErro402Vencimento(res, data) {
   if (!res || res.status !== 402 || isSuperadminUser()) return false;
+  const detail = extractApiError(data, "");
+  if (/^Limite do plano atingido/i.test(detail)) {
+    showToast(detail, "warning");
+    return true;
+  }
   if (currentUser) {
     currentUser.billing_expired_lock = true;
   }
   renderBillingTrialBanners();
-  abrirModalBillingExpirado(extractApiError(data, ""));
+  abrirModalBillingExpirado(detail);
   return true;
 }
 
@@ -6510,6 +6530,7 @@ async function salvarCadastroPosto(silentSuccessToast = false) {
   });
   if (!res.ok) {
     const b = await res.json().catch(() => ({}));
+    if (tratarErro402Vencimento(res, b)) return false;
     showToast(extractApiError(b, "Erro ao salvar cadastro."), "error");
     return false;
   }
@@ -11183,6 +11204,11 @@ function renderSuperadminOrgs() {
           }
           <button type="button" onclick="abrirModalEditarOrg(${o.id})" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold cursor-pointer">Plano / Trial</button>
           ${
+            !o.is_platform_org
+              ? `<button type="button" onclick="abrirModalResetarCobrancaOrg(${o.id})" class="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-semibold cursor-pointer">Resetar cobrança</button>`
+              : ""
+          }
+          ${
             o.status === "suspended"
               ? `<button type="button" onclick="reativarOrgSuperadmin(${o.id})" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer">Reativar</button>`
               : !o.is_platform_org
@@ -11438,10 +11464,23 @@ function abrirModalEditarOrg(orgId) {
       </div>
     `,
     footerHtml: `
-      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
-      <button type="button" id="btnSaSaveOrg" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Alterações</button>
+      <div class="flex flex-wrap items-center justify-between gap-2 w-full">
+        ${
+          !org.is_platform_org
+            ? `<button type="button" id="btnSaOpenResetBillingFromEdit" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 cursor-pointer">Resetar cobrança</button>`
+            : `<span></span>`
+        }
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+          <button type="button" id="btnSaSaveOrg" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Alterações</button>
+        </div>
+      </div>
     `,
   });
+  const btnOpenReset = document.getElementById("btnSaOpenResetBillingFromEdit");
+  if (btnOpenReset) {
+    btnOpenReset.onclick = () => abrirModalResetarCobrancaOrg(orgId);
+  }
   document.getElementById("btnSaSaveOrg").onclick = async () => {
     const ext = parseInt(document.getElementById("saEditOrgExtendDays").value || "0", 10);
     const payload = {
@@ -11463,6 +11502,68 @@ function abrirModalEditarOrg(orgId) {
     closeGenericModal();
     await carregarSuperadminDados();
     showToast("Organização atualizada com sucesso!", "success");
+  };
+}
+
+function abrirModalResetarCobrancaOrg(orgId) {
+  const org = superadminOrgs.find((o) => o.id === orgId);
+  if (!org || org.is_platform_org) return;
+  openGenericModal({
+    title: `Resetar cobrança — ${org.name}`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950 leading-relaxed">
+          Esta ação limpa o vínculo de assinatura e o histórico local de cobrança desta organização (cancelando eventual assinatura ativa no gateway de pagamento em modo <em>best-effort</em>), retorna o plano e o status para <strong>Trial</strong> e redefine os postos para o estado inicial de teste — <strong>sem apagar postos, funcionários nem escalas</strong>.
+        </div>
+        <div class="space-y-2 pt-1">
+          <label class="flex items-start gap-2 cursor-pointer text-slate-700">
+            <input id="saResetRenewTrial" type="checkbox" checked class="mt-0.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500" />
+            <span><strong>Renovar período de trial</strong> a partir de hoje (usando o padrão configurado em Parâmetros)</span>
+          </label>
+          <label class="flex items-start gap-2 cursor-pointer text-slate-700">
+            <input id="saResetComplimentary" type="checkbox" checked class="mt-0.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500" />
+            <span><strong>Desativar cortesia beta</strong> ativa desta organização, se houver</span>
+          </label>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaConfirmResetBilling" class="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white cursor-pointer">Confirmar reset de cobrança</button>
+    `,
+  });
+  document.getElementById("btnSaConfirmResetBilling").onclick = async () => {
+    const btn = document.getElementById("btnSaConfirmResetBilling");
+    const renewTrial = Boolean(document.getElementById("saResetRenewTrial")?.checked);
+    const resetComplimentary = Boolean(document.getElementById("saResetComplimentary")?.checked);
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Resetando...";
+    }
+    try {
+      const res = await fetch(`/api/superadmin/organizations/${orgId}/reset-billing`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reset_complimentary: resetComplimentary,
+          renew_trial: renewTrial,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(extractApiError(body, "Erro ao resetar cobrança da organização."), "error");
+        return;
+      }
+      closeGenericModal();
+      await carregarSuperadminDados();
+      const note = (body.asaas_note || "").trim();
+      showToast(note ? `Cobrança resetada para Trial. ${note}` : "Cobrança resetada para Trial com sucesso!", "success");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Confirmar reset de cobrança";
+      }
+    }
   };
 }
 
