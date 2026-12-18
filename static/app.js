@@ -241,6 +241,7 @@ function openGenericModal({ title, bodyHtml, footerHtml, wide = false }) {
   billingIntegrationsStationId = null;
   const box = document.querySelector("#genericModal > div");
   if (box) {
+    box.classList.remove("max-w-xl");
     box.classList.toggle("max-w-md", !wide);
     box.classList.toggle("max-w-3xl", wide);
   }
@@ -1903,6 +1904,7 @@ async function fazerLogin() {
 
 async function fazerLogout() {
   stopBillingStatusPolling();
+  _clearBillingPixQrState();
   await fetch("/api/logout", { method: "POST" });
   if (location.hash || location.search || (location.pathname && location.pathname !== "/app")) {
     location.href = "/app";
@@ -8711,6 +8713,256 @@ let billingLastRenderSignature = "";
 let billingActiveModalMode = null;
 let billingIntegrationsStationId = null;
 let billingFocusListenersBound = false;
+let billingPixQrCache = null;
+let billingPixQrFetchedSubId = "";
+let billingPixQrInFlight = false;
+
+function _sanitizeBase64Png(raw) {
+  if (typeof raw !== "string") return "";
+  let cleaned = raw.trim();
+  if (!cleaned) return "";
+  cleaned = cleaned.replace(/^data:image\/png;base64,/i, "").replace(/\s+/g, "");
+  if (cleaned.length < 4 || cleaned.length % 4 === 1) return "";
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return "";
+  return cleaned;
+}
+
+function _hasUsablePixQr(pixQr) {
+  if (!pixQr || typeof pixQr !== "object") return false;
+  const img = _sanitizeBase64Png(pixQr.encoded_image || pixQr.encodedImage || "");
+  const payload = typeof pixQr.payload === "string" ? pixQr.payload : "";
+  return Boolean(img || payload.trim());
+}
+
+function _formatPixValidity(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+  if (m) {
+    const [, y, mo, d, hh, mm] = m;
+    return hh && mm ? `${d}/${mo}/${y} às ${hh}:${mm}` : `${d}/${mo}/${y}`;
+  }
+  return s;
+}
+
+function _getPendingBillingType(bs) {
+  if (!bs) return "";
+  const raw =
+    bs.pending_billing_type ??
+    bs.billing_type ??
+    bs.asaas?.payment_method ??
+    bs.organization?.billing_payment_method ??
+    "";
+  return String(raw || "").trim().toUpperCase();
+}
+
+function _isPendingPixBilling(bs) {
+  if (!bs || !isBillingPendingConfirmation(bs)) return false;
+  if (isStationLimitExempt(bs) || isSuperadminUser()) return false;
+  const bt = _getPendingBillingType(bs);
+  return bt === "PIX" || bt === "UNDEFINED";
+}
+
+function _clearBillingPixQrState(options = {}) {
+  billingPixQrCache = null;
+  if (!options.keepFetchedSubId) {
+    billingPixQrFetchedSubId = "";
+  }
+  billingPixQrInFlight = false;
+}
+
+function _normalizePixQrRecord(rawPixQr, meta = {}) {
+  if (!_hasUsablePixQr(rawPixQr)) return null;
+  const encodedImage = _sanitizeBase64Png(rawPixQr.encoded_image || rawPixQr.encodedImage || "");
+  const payload = typeof rawPixQr.payload === "string" ? rawPixQr.payload : "";
+  const rawVal = rawPixQr.value ?? meta.value;
+  const numVal = rawVal !== null && rawVal !== undefined && rawVal !== "" ? Number(rawVal) : null;
+  return {
+    subscription_id: String(meta.subscription_id || "").trim(),
+    payment_id: String(rawPixQr.payment_id || rawPixQr.paymentId || "").trim(),
+    encoded_image: encodedImage,
+    payload,
+    expiration_date: String(rawPixQr.expiration_date || rawPixQr.expirationDate || "").trim(),
+    value: Number.isFinite(numVal) ? numVal : null,
+    due_date: String(rawPixQr.due_date || rawPixQr.dueDate || meta.due_date || "").trim(),
+    plan: String(meta.plan || "").trim(),
+    plan_name: String(meta.plan_name || "").trim(),
+    cycle: String(meta.cycle || "monthly").trim().toLowerCase(),
+  };
+}
+
+function copiarCodigoPix(btn, fieldId) {
+  const field = fieldId ? document.getElementById(fieldId) : null;
+  const code = field ? String(field.value || "") : String(billingPixQrCache?.payload || "");
+  if (!code) return;
+
+  const confirmCopy = () => {
+    showToast("Código Pix copiado!", "success", 4000);
+    if (btn) {
+      const prev = btn.dataset?.origLabel || btn.textContent || "Copiar código Pix";
+      if (btn.dataset && !btn.dataset.origLabel) btn.dataset.origLabel = prev;
+      btn.textContent = "Código Pix copiado!";
+      btn.classList?.add("pix-copy-btn-copied");
+      setTimeout(() => {
+        btn.textContent = btn.dataset?.origLabel || "Copiar código Pix";
+        btn.classList?.remove("pix-copy-btn-copied");
+      }, 2800);
+    }
+    const feedbackEl = fieldId ? document.getElementById(`${fieldId}_feedback`) : null;
+    if (feedbackEl) {
+      feedbackEl.textContent = "Código Pix copiado!";
+      feedbackEl.classList?.remove("hidden");
+      setTimeout(() => feedbackEl.classList?.add("hidden"), 3200);
+    }
+  };
+
+  if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard
+      .writeText(code)
+      .then(confirmCopy)
+      .catch(() => {
+        try {
+          if (field && typeof field.select === "function") field.select();
+          if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+            document.execCommand("copy");
+          }
+        } catch {}
+        confirmCopy();
+      });
+  } else {
+    try {
+      if (field && typeof field.select === "function") field.select();
+      if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+        document.execCommand("copy");
+      }
+    } catch {}
+    confirmCopy();
+  }
+}
+
+async function carregarPixQrCodeSePendente(bs) {
+  if (!bs || !_isPendingPixBilling(bs)) return null;
+  if (currentUser && !["admin", "gerente"].includes(currentUser.role)) return null;
+  const subId = String(bs.asaas?.subscription_id || bs.organization?.billing_subscription_id || "").trim();
+  if (!subId) return null;
+  if (billingPixQrFetchedSubId === subId || billingPixQrInFlight) return billingPixQrCache;
+
+  billingPixQrInFlight = true;
+  billingPixQrFetchedSubId = subId;
+  try {
+    const res = await fetch("/api/billing/pix-qrcode", noCache);
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => ({}));
+    if (billingPixQrFetchedSubId !== subId) return null;
+    const pendingPlanId = data.plan || bs.asaas?.pending_plan || bs.organization?.billing_pending_plan || bs.organization?.plan || "";
+    const planObj = (bs.plans || []).find((p) => p.id === pendingPlanId);
+    const cycle = data.cycle || bs.asaas?.cycle || bs.organization?.billing_cycle || "monthly";
+    const fallbackVal = planObj ? (cycle === "yearly" ? planObj.yearly_price : planObj.monthly_price) : null;
+    const normalized = _normalizePixQrRecord(data.pix_qr, {
+      subscription_id: subId,
+      plan: pendingPlanId,
+      plan_name: data.plan_name || planObj?.name || "",
+      cycle,
+      value: fallbackVal,
+    });
+    billingPixQrCache = normalized;
+    return normalized;
+  } catch {
+    return null;
+  } finally {
+    billingPixQrInFlight = false;
+  }
+}
+
+function _buildPixQrCardHtml(pixQr, options = {}) {
+  if (!_hasUsablePixQr(pixQr)) return "";
+  const cleanB64 = _sanitizeBase64Png(pixQr.encoded_image || pixQr.encodedImage || "");
+  const payload = typeof pixQr.payload === "string" ? pixQr.payload : "";
+  const cycleLabel = pixQr.cycle === "yearly" ? "Ciclo Anual (-20%)" : "Ciclo Mensal";
+  const planTitle = pixQr.plan_name || (pixQr.plan === "rede" ? "Rede (até 5 postos)" : pixQr.plan === "posto_unico" ? "Posto Único" : "Assinatura");
+  const valueStr = pixQr.value !== null && pixQr.value !== undefined ? _formatBRL(pixQr.value) : "";
+  const expStr = _formatPixValidity(pixQr.expiration_date);
+  const dueStr = _formatPixValidity(pixQr.due_date);
+  const validityLabel = expStr ? `Válido até ${expStr}` : dueStr ? `Vencimento: ${dueStr}` : "";
+  const fieldId = options.fieldId || `pixCopyPaste_${options.containerId || "panel"}`;
+  const fromSubscribe = !!options.fromSubscribe;
+  const canCancel = Boolean(options.canManage && options.subscriptionId && !fromSubscribe);
+
+  return `
+    <div data-billing-pix-card="true" class="pix-qr-card p-4 space-y-3 text-xs text-slate-800">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="space-y-0.5">
+          <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-teal-100 text-teal-900 text-[10px] font-bold uppercase tracking-wide">
+            Pix • Pagamento na tela
+          </div>
+          <div class="font-display text-sm font-bold text-slate-900 pt-0.5">
+            ${fromSubscribe ? "Assinatura criada com sucesso! Pague via Pix abaixo" : "Pagamento Pix pendente — pague direto nesta tela"}
+          </div>
+        </div>
+        ${
+          valueStr
+            ? `<div class="text-right">
+                <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Valor</div>
+                <div class="font-display text-lg font-extrabold text-teal-900">${esc(valueStr)}</div>
+              </div>`
+            : ""
+        }
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 bg-white/80 border border-teal-100 rounded-lg px-3 py-2">
+        <span><strong>Plano:</strong> ${esc(planTitle)} (${esc(cycleLabel)})</span>
+        ${validityLabel ? `<span><strong>${expStr ? "Validade" : "Vencimento"}:</strong> ${esc(expStr || dueStr)}</span>` : ""}
+      </div>
+
+      <div class="grid grid-cols-1 ${cleanB64 && payload ? "sm:grid-cols-[auto_1fr]" : ""} gap-4 items-center">
+        ${
+          cleanB64
+            ? `<div class="flex flex-col items-center gap-1.5">
+                <div class="pix-qr-frame">
+                  <img src="data:image/png;base64,${cleanB64}" alt="QR Code Pix para pagamento da assinatura" class="pix-qr-image w-44 h-44 sm:w-48 sm:h-48 object-contain" />
+                </div>
+                <span class="text-[11px] text-slate-500 text-center">Aponte a câmera do app do seu banco</span>
+              </div>`
+            : ""
+        }
+        ${
+          payload
+            ? `<div class="space-y-2 min-w-0">
+                <label for="${esc(fieldId)}" class="block text-[11px] font-bold text-slate-700">Pix Copia e Cola</label>
+                <textarea id="${esc(fieldId)}" readonly rows="3" onclick="this.select()" aria-label="Código Pix Copia e Cola"
+                  class="pix-copy-paste-field w-full rounded-lg border border-teal-300 bg-white px-2.5 py-2 font-mono text-[11px] text-slate-800 select-all outline-none focus:border-teal-600">${esc(payload)}</textarea>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" onclick="copiarCodigoPix(this, '${esc(fieldId)}')"
+                    class="pix-copy-btn w-full sm:w-auto inline-flex items-center justify-center px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition cursor-pointer">
+                    Copiar código Pix
+                  </button>
+                  <span id="${esc(fieldId)}_feedback" class="hidden text-[11px] font-semibold text-emerald-800"></span>
+                </div>
+              </div>`
+            : ""
+        }
+      </div>
+
+      <div class="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-950 flex items-start gap-2">
+        <span class="inline-block w-2 h-2 mt-1 rounded-full bg-emerald-600 animate-pulse shrink-0"></span>
+        <span>
+          Assim que você concluir o pagamento no aplicativo do seu banco, <strong>sua assinatura será ativada automaticamente nesta tela em poucos segundos</strong> — não é preciso recarregar a página.
+        </span>
+      </div>
+
+      ${
+        canCancel
+          ? `<div class="flex justify-end pt-0.5">
+              <button type="button" onclick="cancelarAssinaturaAsaas()"
+                class="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-slate-200 hover:border-red-200 text-slate-600 hover:text-red-700 text-[11px] font-semibold transition cursor-pointer">
+                Cancelar cobrança pendente
+              </button>
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
 
 function _copyTextWithToast(text, label = "Copiado!") {
   const val = String(text || "");
@@ -8798,12 +9050,15 @@ function _computeBillingRenderSignature(bs) {
     provider.subscription_id || "",
     provider.invoice_url || "",
     provider.payment_method || "",
+    bs.pending_billing_type || "",
     provider.cycle || "",
     provider.last_event || "",
     !!comp.active,
     !!comp.expired,
     comp.until || "",
     billingJustActivated,
+    billingPixQrCache?.payment_id || "",
+    _hasUsablePixQr(billingPixQrCache),
   ]);
 }
 
@@ -8938,6 +9193,7 @@ function _syncStationsBillingFromStatus(bs) {
 
 function _onBillingSubscriptionActivated(bs) {
   stopBillingStatusPolling();
+  _clearBillingPixQrState();
   billingJustActivated = true;
   billingLastRenderSignature = _computeBillingRenderSignature(bs);
   if (currentUser) {
@@ -9015,10 +9271,34 @@ async function carregarBillingStatus(options = {}) {
       return nextBs;
     }
 
+    const currentSubId = String(nextBs.asaas?.subscription_id || nextBs.organization?.billing_subscription_id || "").trim();
     if (nowPending || options.forceAwaitConfirmation) {
       startBillingStatusPolling({ awaitingConfirmation: true });
+      if (!_isPendingPixBilling(nextBs)) {
+        _clearBillingPixQrState();
+      } else if (
+        billingPixQrCache &&
+        currentSubId &&
+        billingPixQrCache.subscription_id &&
+        billingPixQrCache.subscription_id !== currentSubId
+      ) {
+        _clearBillingPixQrState();
+      }
+      if (
+        !options.fromPoll &&
+        !options.skipPixFetch &&
+        _isPendingPixBilling(nextBs) &&
+        currentSubId &&
+        (billingPixQrFetchedSubId !== currentSubId || !_hasUsablePixQr(billingPixQrCache))
+      ) {
+        if (billingPixQrFetchedSubId === currentSubId && !_hasUsablePixQr(billingPixQrCache)) {
+          billingPixQrFetchedSubId = "";
+        }
+        await carregarPixQrCodeSePendente(nextBs);
+      }
     } else {
       stopBillingStatusPolling();
+      _clearBillingPixQrState();
     }
 
     const nextSig = _computeBillingRenderSignature(nextBs);
@@ -9143,6 +9423,14 @@ function _buildBillingStatusHtml(bs, options = {}) {
   const containerId = options.containerId || "adminBillingBody";
   const showMigrationPlans = !!options.showMigrationPlans;
   const isPending = isBillingPendingConfirmation(bs);
+  const showPixCard = isPending && _isPendingPixBilling(bs) && _hasUsablePixQr(billingPixQrCache);
+  const pixCardHtml = showPixCard
+    ? _buildPixQrCardHtml(billingPixQrCache, {
+        containerId,
+        canManage,
+        subscriptionId: asaas.subscription_id || org.billing_subscription_id || "",
+      })
+    : "";
 
   const badgeMap = {
     complimentary: { cls: "bg-indigo-100 text-indigo-900 border-indigo-200", label: "Cortesia Beta" },
@@ -9207,7 +9495,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
             : ""
         }
         ${
-          isPending && asaas.invoice_url
+          isPending && asaas.invoice_url && !showPixCard
             ? `<div class="pt-1">
                 <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
                   class="inline-flex items-center px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold">
@@ -9257,7 +9545,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
           Suas escalas publicadas e histórico jurídico continuam preservados, mas as integrações automatizadas (webhooks, API Pull e envio automático) retornam <code>HTTP 402</code> até a ativação de um plano pago.
         </div>
         ${
-          asaas.invoice_url
+          asaas.invoice_url && !showPixCard
             ? `<div class="pt-1">
                 <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
                   class="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold">
@@ -9283,7 +9571,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
           No Trial você já gera escalas 5x2/12x36 e laudos CLT sem cartão. Assine abaixo para liberar Webhooks HMAC-SHA256, API Pull, envio automático e mais postos.
         </div>
         ${
-          asaas.invoice_url
+          asaas.invoice_url && !showPixCard
             ? `<div class="pt-1">
                 <a href="${esc(asaas.invoice_url)}" target="_blank" rel="noopener noreferrer"
                   class="inline-flex items-center px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold">
@@ -9315,6 +9603,7 @@ function _buildBillingStatusHtml(bs, options = {}) {
       ${superadminExemptHtml}
       ${activatedBannerHtml}
       ${pendingBannerHtml}
+      ${pixCardHtml}
       ${detailBlock}
       ${shouldShowPlans ? _buildBillingPlansHtml(bs, { isMigration: mode === "complimentary", containerId }) : ""}
       ${!limitExempt && !canManage && bs.show_subscribe_cta ? `<div class="text-[11px] text-slate-500">Solicite ao Administrador da organização para concluir a assinatura do plano.</div>` : ""}
@@ -9347,6 +9636,7 @@ function renderBillingModalContent(showMigrationPlans = false) {
     footerHtml: `
       <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Fechar</button>
     `,
+    wide: true,
   });
   billingActiveModalMode = "status";
 }
@@ -9400,7 +9690,7 @@ function abrirCheckoutAsaas(planId, cycle) {
             <input id="asaasPayerCpfCnpj" placeholder="00.000.000/0001-00" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600 font-mono" />
           </div>
         </div>
-        <div id="asaasCheckoutResult" class="hidden rounded-xl border border-emerald-300 bg-emerald-50 p-3 space-y-2 text-emerald-950"></div>
+        <div id="asaasCheckoutResult" class="hidden"></div>
       </div>
     `,
     footerHtml: `
@@ -9410,9 +9700,33 @@ function abrirCheckoutAsaas(planId, cycle) {
   });
   billingActiveModalMode = "checkout";
 
+  const payMethodEl = document.getElementById("asaasPayMethod");
+  if (payMethodEl) {
+    payMethodEl.onchange = () => {
+      _clearBillingPixQrState();
+      const resBox = document.getElementById("asaasCheckoutResult");
+      if (resBox) {
+        resBox.innerHTML = "";
+        resBox.classList.add("hidden");
+      }
+      const btn = document.getElementById("btnConfirmAsaasSub");
+      if (btn) btn.classList.remove("hidden");
+      const box = document.querySelector("#genericModal > div");
+      if (box) {
+        box.classList.remove("max-w-xl");
+        box.classList.add("max-w-md");
+      }
+      renderBillingPanel("adminBillingBody");
+    };
+  }
+
   document.getElementById("btnConfirmAsaasSub").onclick = async () => {
     const btn = document.getElementById("btnConfirmAsaasSub");
     const resBox = document.getElementById("asaasCheckoutResult");
+    const selectedBillingType = String(document.getElementById("asaasPayMethod").value || "PIX").trim().toUpperCase();
+    if (selectedBillingType !== "PIX") {
+      _clearBillingPixQrState();
+    }
     btn.disabled = true;
     btn.textContent = "Gerando cobrança...";
     try {
@@ -9422,7 +9736,7 @@ function abrirCheckoutAsaas(planId, cycle) {
         body: JSON.stringify({
           plan: planId,
           cycle,
-          billing_type: document.getElementById("asaasPayMethod").value,
+          billing_type: selectedBillingType,
           payer_name: document.getElementById("asaasPayerName").value.trim(),
           payer_email: document.getElementById("asaasPayerEmail").value.trim(),
           cpf_cnpj: document.getElementById("asaasPayerCpfCnpj").value.trim(),
@@ -9433,28 +9747,66 @@ function abrirCheckoutAsaas(planId, cycle) {
         showToast(extractApiError(data, "Não foi possível iniciar a assinatura."), "error", 6000);
         return;
       }
-      await carregarBillingStatus({ forceAwaitConfirmation: true });
-      showToast("Assinatura criada com sucesso! Acesse o link da fatura para concluir o pagamento.", "success", 6000);
-      if (resBox) {
-        resBox.classList.remove("hidden");
-        resBox.innerHTML = `
-          <div class="font-bold">Assinatura criada com sucesso!</div>
-          <div>Assim que o pagamento for confirmado, todos os postos serão liberados automaticamente. Esta tela atualiza o status sozinha — não é preciso recarregar a página.</div>
-          ${
-            data.invoice_url
-              ? `<div class="pt-1 flex flex-wrap gap-2">
-                  <a href="${esc(data.invoice_url)}" target="_blank" rel="noopener noreferrer"
-                    class="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
-                    Abrir Fatura / Pagar &rarr;
-                  </a>
-                  <button type="button" onclick="_copyTextWithToast('${esc(data.invoice_url)}', 'Link da fatura copiado!')"
-                    class="px-3 py-2 rounded-lg bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold cursor-pointer">
-                    Copiar Link
-                  </button>
-                </div>`
-              : ""
-          }
-        `;
+
+      const subId = String(data.subscription_id || "").trim();
+      const isNativePix = selectedBillingType === "PIX" && _hasUsablePixQr(data.pix_qr);
+      if (isNativePix) {
+        billingPixQrCache = _normalizePixQrRecord(data.pix_qr, {
+          subscription_id: subId,
+          plan: data.plan || planId,
+          plan_name: data.plan_name || planObj.name,
+          cycle: data.cycle || cycle,
+          value: data.value ?? value,
+          due_date: data.next_due_date || "",
+        });
+        billingPixQrFetchedSubId = subId;
+      } else {
+        _clearBillingPixQrState();
+        billingPixQrFetchedSubId = subId;
+      }
+
+      await carregarBillingStatus({ forceAwaitConfirmation: true, skipPixFetch: true });
+
+      if (isNativePix && billingPixQrCache) {
+        showToast("QR Code Pix gerado! Escaneie ou copie o código Pix para ativar sua assinatura automaticamente.", "success", 6000);
+        const box = document.querySelector("#genericModal > div");
+        if (box) {
+          box.classList.remove("max-w-md");
+          box.classList.add("max-w-xl");
+        }
+        if (resBox) {
+          resBox.classList.remove("hidden");
+          resBox.innerHTML = _buildPixQrCardHtml(billingPixQrCache, {
+            fromSubscribe: true,
+            fieldId: "pixPayloadCheckout",
+            canManage: false,
+          });
+        }
+      } else {
+        showToast("Assinatura criada com sucesso! Acesse o link da fatura para concluir o pagamento.", "success", 6000);
+        if (resBox) {
+          resBox.classList.remove("hidden");
+          resBox.innerHTML = `
+            <div class="rounded-xl border border-emerald-300 bg-emerald-50 p-3 space-y-2 text-emerald-950">
+              <div class="font-bold">Assinatura criada com sucesso!</div>
+              <div>Assim que o pagamento for confirmado, todos os postos serão liberados automaticamente. Esta tela atualiza o status sozinha — não é preciso recarregar a página.</div>
+              ${
+                data.invoice_url
+                  ? `<div class="pt-1 flex flex-wrap gap-2">
+                      <a href="${esc(data.invoice_url)}" target="_blank" rel="noopener noreferrer"
+                        class="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
+                        Abrir Fatura / Pagar &rarr;
+                      </a>
+                      <button type="button" onclick="_copyTextWithToast('${esc(data.invoice_url)}', 'Link da fatura copiado!')"
+                        class="px-3 py-2 rounded-lg bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold cursor-pointer">
+                        Copiar Link
+                      </button>
+                    </div>`
+                  : ""
+              }
+            </div>
+          `;
+        }
       }
       btn.classList.add("hidden");
     } finally {
@@ -9485,6 +9837,7 @@ async function cancelarAssinaturaAsaas() {
       return;
     }
     billingJustActivated = false;
+    _clearBillingPixQrState();
     stopBillingStatusPolling();
     closeGenericModal();
     await carregarBillingStatus();

@@ -146,6 +146,16 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `POST` | `/api/beta-feedback` | Autenticado (rate limit `MAX_FEEDBACK_PER_IP`) | Registra avaliação rápida do beta (`rating` 1–5, `would_subscribe` `sim`/`talvez`/`nao`, `best_part`, `improvement_or_blocker`, `trigger_context`, `station_id?` validado na org), dispara e-mail *best-effort* para `support_email` e retorna `201` (sem `admin_notes`). Nunca bloqueado pela trava `402`. |
 | `GET` | `/api/beta-feedback/mine` | Autenticado | Indica se a organização já enviou feedback (`submitted`, `count`) e lista os envios da própria organização (sem `admin_notes`). |
 
+### 2.9 Cobrança Recorrente, Pix Nativo e Assinaturas (6 rotas)
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| `GET` | `/api/billing/status` | Operacional (`428`/`403`) | Retorna estado comercial da organização (`billing_mode`, `billing_label`, `billing_expired_lock`, `trial_days_remaining`, `complimentary_days_remaining`, `payment_pending`, `pending_billing_type`, `billing_type`, `can_manage_billing`, `is_superadmin`, `station_limit_exempt`, `show_subscribe_cta`, `complimentary`, `asaas`, `plans`, `stations`). Leve (sem chamadas externas ao provedor), adequado para o polling de 5s. |
+| `GET` | `/api/billing/pix-qrcode` | `admin` / `gerente` da org | Consulta sob demanda a cobrança Pix pendente da assinatura atual da organização e retorna `{pix_qr: {payment_id, encoded_image, payload, expiration_date, value, due_date} \| null, billing_type, plan?, plan_name?, cycle?, invoice_url?}`. Para `superadmin`, organização sem cobrança pendente ou cobrança `BOLETO`/`CREDIT_CARD`, retorna `{pix_qr: null}`. Usuários somente leitura (`usuario`) recebem `403`. |
+| `POST` | `/api/billing/subscribe` | `admin` / `superadmin` | Inicia assinatura recorrente (`{plan, cycle, billing_type, cpf_cnpj?, payer_name?, payer_email?, phone?}`). Para `billing_type == "PIX"`, obtém `pix_qr` em modo *best-effort* via `GET /payments/{id}/pixQrCode` (sem body) mantendo `invoice_url` como fallback; para `BOLETO` e `CREDIT_CARD`, retorna `pix_qr: null` e os links habituais (`invoice_url`, `bank_slip_url`). |
+| `POST` | `/api/billing/asaas/subscribe` | `admin` / `superadmin` | Alias retrocompatível de `POST /api/billing/subscribe` (mesmo contrato e retorno). |
+| `POST` | `/api/billing/asaas/cancel` | `admin` / `superadmin` | Cancela a assinatura recorrente vinculada à organização e limpa os metadados de cobrança pendente. |
+| `POST` | `/api/billing/asaas/webhook` | Webhook (`asaas-access-token`) | Recebe eventos de pagamento/assinatura validando `asaas-access-token` com `hmac.compare_digest` contra `ASAAS_WEBHOOK_TOKEN` (`403` se não configurado, `401` se inválido) e sincroniza `organizations` + `stations.billing_status`. |
+
 ---
 
 ## 3. Contratos de Exportação e Webhooks

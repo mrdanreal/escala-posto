@@ -129,9 +129,23 @@ def verify_asaas_webhook_token(provided_token: Optional[str]) -> tuple[bool, int
 
 
 def _sanitize_payment_error_text(text: str) -> str:
-    cleaned = re.sub(r"https?://[^\s]*asaas\.com[^\s]*", "provedor de pagamento", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"https?://[^\s]*asaas[^\s]*", "provedor de pagamento", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b[\w.-]*asaas\.com(?:/[^\s]*)?", "provedor de pagamento", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\basaas\b", "provedor de pagamento", cleaned, flags=re.IGNORECASE)
     return cleaned.strip()
+
+
+def sanitize_base64_image(raw: Any) -> str:
+    """Valida e limpa uma string Base64 de imagem PNG (sem prefixo data:)."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = re.sub(r"^data:image/png;base64,", "", raw.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", "", cleaned)
+    if len(cleaned) < 4 or len(cleaned) % 4 == 1:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", cleaned):
+        return ""
+    return cleaned
 
 
 def list_billing_plans() -> list[dict[str, Any]]:
@@ -388,8 +402,66 @@ class AsaasClient:
         items = res.get("data") if isinstance(res, dict) else None
         return items if isinstance(items, list) else []
 
+    def get_payment_pix_qrcode(self, payment_id: str) -> dict[str, Any]:
+        pid = (payment_id or "").strip()
+        if not pid:
+            raise ValueError("Identificador da cobrança Pix inválido.")
+        # Asaas v3 retorna HTTP 403 se houver corpo em requisições GET; manter payload=None.
+        res = self._request(
+            "GET",
+            f"/payments/{urllib.parse.quote(pid, safe='')}/pixQrCode",
+            payload=None,
+        )
+        data = res if isinstance(res, dict) else {}
+        encoded_image = sanitize_base64_image(data.get("encodedImage") or data.get("encoded_image") or "")
+        payload_str = str(data.get("payload") or "").strip()
+        expiration_date = str(data.get("expirationDate") or data.get("expiration_date") or "").strip() or None
+        return {
+            "payment_id": pid,
+            "encoded_image": encoded_image,
+            "payload": payload_str,
+            "expiration_date": expiration_date,
+        }
+
     def cancel_subscription(self, subscription_id: str) -> dict[str, Any]:
         return self._request("DELETE", f"/subscriptions/{urllib.parse.quote(subscription_id.strip(), safe='')}")
+
+
+_PIX_PENDING_STATUSES = frozenset({"PENDING", "OVERDUE"})
+_PIX_COMPATIBLE_BILLING_TYPES = frozenset({"PIX", "UNDEFINED", ""})
+
+
+def find_pending_pix_payment(payments: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Seleciona a cobrança pendente mais adequada para geração de QR Code Pix.
+
+    Prioridade:
+    1) status PENDING/OVERDUE com billingType == 'PIX';
+    2) status PENDING/OVERDUE compatível com Pix (UNDEFINED ou billingType ausente);
+    3) cobrança sem status preenchido e compatível com Pix (PIX/UNDEFINED/ausente).
+    """
+    valid = [p for p in (payments or []) if isinstance(p, dict) and str(p.get("id") or "").strip()]
+    if not valid:
+        return None
+
+    for p in valid:
+        status = str(p.get("status") or "").strip().upper()
+        bt = str(p.get("billingType") or p.get("billing_type") or "").strip().upper()
+        if status in _PIX_PENDING_STATUSES and bt == "PIX":
+            return p
+
+    for p in valid:
+        status = str(p.get("status") or "").strip().upper()
+        bt = str(p.get("billingType") or p.get("billing_type") or "").strip().upper()
+        if status in _PIX_PENDING_STATUSES and bt in _PIX_COMPATIBLE_BILLING_TYPES:
+            return p
+
+    for p in valid:
+        status = str(p.get("status") or "").strip().upper()
+        bt = str(p.get("billingType") or p.get("billing_type") or "").strip().upper()
+        if status == "" and bt in _PIX_COMPATIBLE_BILLING_TYPES:
+            return p
+
+    return None
 
 
 def extract_payment_link(subscription: dict[str, Any], payments: list[dict[str, Any]]) -> tuple[str, str]:

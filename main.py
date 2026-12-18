@@ -5,6 +5,7 @@ import hmac
 import io
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -14,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional, Union
+from typing import Any, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -49,10 +50,12 @@ from billing import (
     build_external_reference,
     clean_cpf_cnpj,
     extract_payment_link,
+    find_pending_pix_payment,
     get_asaas_provider_info,
     get_plan_charge_spec,
     list_billing_plans,
     parse_external_reference,
+    sanitize_base64_image,
     verify_asaas_webhook_token,
 )
 from mailer import (
@@ -6427,8 +6430,54 @@ def superadmin_list_legal_acceptances(
 # Cobrança Recorrente (Asaas v3), Cortesia Beta e Cupons de Convite Beta
 # ---------------------------------------------------------------------------
 
+_billing_logger = logging.getLogger("escala.billing")
+
+
 def _get_asaas_client() -> AsaasClient:
     return AsaasClient()
+
+
+def _fetch_pix_qr_best_effort(
+    client: AsaasClient,
+    payments: list[dict[str, Any]],
+    *,
+    fallback_value: Optional[float] = None,
+    fallback_due_date: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    payment = find_pending_pix_payment(payments)
+    if not payment:
+        return None
+    payment_id = str(payment.get("id") or "").strip()
+    if not payment_id:
+        return None
+    try:
+        qr = client.get_payment_pix_qrcode(payment_id)
+    except Exception as exc:
+        _billing_logger.warning("Pix QR Code fetch failed for payment %s (best-effort): %s", payment_id, exc)
+        return None
+    if not isinstance(qr, dict):
+        return None
+    encoded_image = sanitize_base64_image(qr.get("encoded_image") or qr.get("encodedImage") or "")
+    payload_str = str(qr.get("payload") or "").strip()
+    if not encoded_image and not payload_str:
+        return None
+    expiration_date = str(qr.get("expiration_date") or qr.get("expirationDate") or "").strip() or None
+    value: Optional[float] = fallback_value
+    raw_value = payment.get("value")
+    if raw_value is not None:
+        try:
+            value = round(float(raw_value), 2)
+        except (TypeError, ValueError):
+            value = fallback_value
+    due_date = str(payment.get("dueDate") or payment.get("due_date") or fallback_due_date or "").strip() or None
+    return {
+        "payment_id": payment_id,
+        "encoded_image": encoded_image,
+        "payload": payload_str,
+        "expiration_date": expiration_date,
+        "value": value,
+        "due_date": due_date,
+    }
 
 
 @app.get("/api/billing/status")
@@ -6465,6 +6514,8 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
     show_subscribe_cta = (not is_superadmin) and billing_mode in ("trial", "past_due", "complimentary_expired")
     show_migrate_cta = (not is_superadmin) and billing_mode == "complimentary"
     payment_pending = _is_payment_pending(org_summary)
+    current_billing_type = (org_summary.get("billing_payment_method") or "").strip().upper() or None
+    pending_billing_type = current_billing_type if payment_pending else None
     billing_expired_lock = _compute_billing_expired_lock(org_summary, is_exempt=is_exempt_org)
 
     return {
@@ -6476,6 +6527,8 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
         "complimentary_days_remaining": org_summary["complimentary_days_remaining"],
         "beta_feedback_submitted": beta_feedback_submitted,
         "payment_pending": payment_pending,
+        "pending_billing_type": pending_billing_type,
+        "billing_type": current_billing_type,
         "can_manage_billing": can_manage,
         "is_superadmin": is_superadmin,
         "station_limit_exempt": is_superadmin,
@@ -6513,7 +6566,85 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
     }
 
 
+@app.get("/api/billing/pix-qrcode")
+def get_billing_pix_qrcode(user: dict = Depends(get_operational_user)):
+    if user["role"] not in ("admin", "gerente", "superadmin"):
+        raise HTTPException(
+            status_code=403,
+            detail="Acesso restrito ao administrador ou gerente da organização.",
+        )
+    if _is_superadmin(user):
+        return {"pix_qr": None, "billing_type": None}
+
+    org_id = user["organization_id"]
+    with get_conn() as conn:
+        org_row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not org_row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        if _is_platform_org(conn, org_id):
+            return {"pix_qr": None, "billing_type": None}
+        org_row = _sync_expired_complimentary_if_needed(conn, org_row)
+
+    org_summary = _format_org_summary(org_row)
+    payment_pending = _is_payment_pending(org_summary)
+    sub_id = (org_summary.get("billing_subscription_id") or "").strip()
+    billing_type = (org_summary.get("billing_payment_method") or "").strip().upper() or None
+    if not payment_pending or not sub_id:
+        return {"pix_qr": None, "billing_type": None}
+
+    if billing_type in ("BOLETO", "CREDIT_CARD"):
+        return {"pix_qr": None, "billing_type": billing_type}
+
+    plan_id = (org_summary.get("billing_pending_plan") or org_summary.get("plan") or "").strip()
+    cycle = (org_summary.get("billing_cycle") or "monthly").strip().lower()
+    fallback_value: Optional[float] = None
+    plan_name = ""
+    if plan_id in BILLING_PLANS:
+        try:
+            spec = get_plan_charge_spec(plan_id, cycle)
+            fallback_value = spec["value"]
+            plan_name = spec["plan_name"]
+        except ValueError:
+            pass
+
+    client = _get_asaas_client()
+    try:
+        payments = client.list_subscription_payments(sub_id, limit=5)
+    except (AsaasConfigError, AsaasAPIError) as exc:
+        _billing_logger.warning("Pix QR Code payments lookup failed for org %s: %s", org_id, exc)
+        return {
+            "pix_qr": None,
+            "billing_type": billing_type,
+            "plan": plan_id,
+            "plan_name": plan_name,
+            "cycle": cycle,
+            "invoice_url": org_summary.get("billing_invoice_url") or "",
+        }
+
+    pending_payment = find_pending_pix_payment(payments)
+    resolved_billing_type = (
+        str((pending_payment or {}).get("billingType") or (pending_payment or {}).get("billing_type") or billing_type or "")
+        .strip()
+        .upper()
+        or None
+    )
+    pix_qr = _fetch_pix_qr_best_effort(
+        client,
+        payments,
+        fallback_value=fallback_value,
+    )
+    return {
+        "pix_qr": pix_qr,
+        "billing_type": resolved_billing_type,
+        "plan": plan_id,
+        "plan_name": plan_name,
+        "cycle": cycle,
+        "invoice_url": org_summary.get("billing_invoice_url") or "",
+    }
+
+
 @app.post("/api/billing/asaas/subscribe")
+@app.post("/api/billing/subscribe")
 def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends(require_admin)):
     org_id = user["organization_id"]
     try:
@@ -6553,6 +6684,7 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
         payer_name = payload.payer_name.strip() or org_row["name"]
 
     client = _get_asaas_client()
+    pix_qr: Optional[dict[str, Any]] = None
     try:
         customer = client.get_or_create_customer(
             name=payer_name,
@@ -6590,6 +6722,13 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
 
         payments = client.list_subscription_payments(sub_id, limit=5)
         invoice_url, bank_slip_url = extract_payment_link(sub, payments)
+        if payload.billing_type == "PIX":
+            pix_qr = _fetch_pix_qr_best_effort(
+                client,
+                payments,
+                fallback_value=spec["value"],
+                fallback_due_date=next_due,
+            )
     except AsaasConfigError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except AsaasAPIError as exc:
@@ -6640,6 +6779,7 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
         "next_due_date": next_due,
         "invoice_url": invoice_url,
         "bank_slip_url": bank_slip_url,
+        "pix_qr": pix_qr,
         "status": str(sub.get("status") or "PENDING"),
         "organization": _format_org_summary(updated_org),
     }

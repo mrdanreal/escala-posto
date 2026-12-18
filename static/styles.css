@@ -520,3 +520,37 @@ html.compact-ui .rule-card {
   background-color: #FFF1F2;
   color: #9F1239;
 }
+
+/* Card de Pagamento Pix Nativo (QR Code + Copia e Cola) */
+.pix-qr-card {
+  background: linear-gradient(180deg, #F0FDFA 0%, #FFFFFF 100%);
+  border: 1px solid #99F6E4;
+  border-radius: 0.875rem;
+}
+
+.pix-qr-frame {
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 0.75rem;
+  padding: 0.625rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.08);
+}
+
+.pix-qr-image {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.pix-copy-paste-field {
+  resize: none;
+  word-break: break-all;
+  line-height: 1.4;
+}
+
+.pix-copy-btn-copied {
+  background-color: #059669 !important;
+  color: #FFFFFF !important;
+}
