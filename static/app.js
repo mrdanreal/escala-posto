@@ -11224,11 +11224,25 @@ function renderSuperadminOrgs() {
                 ? `<button type="button" onclick="abrirModalSuspenderOrg(${o.id})" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer">Suspender</button>`
                 : ""
           }
+          ${
+            !o.is_platform_org
+              ? `<button type="button" data-action="delete-org" data-org-id="${Number(o.id)}" class="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-red-300 text-red-700 font-semibold cursor-pointer">Excluir organização</button>`
+              : ""
+          }
         </div>
       </div>
     `;
     })
     .join("");
+
+  if (typeof listEl.querySelectorAll === "function") {
+    listEl.querySelectorAll('[data-action="delete-org"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const oid = Number(btn.getAttribute("data-org-id") || btn.dataset?.orgId || 0);
+        if (Number.isInteger(oid) && oid > 0) abrirModalExcluirOrg(oid);
+      });
+    });
+  }
 }
 
 function abrirModalCortesiaOrg(orgId) {
@@ -11632,6 +11646,122 @@ async function reativarOrgSuperadmin(orgId) {
   }
   await carregarSuperadminDados();
   showToast(`Organização "${org ? org.name : orgId}" reativada!`, "success");
+}
+
+function abrirModalExcluirOrg(orgId) {
+  const numericId = Number(orgId);
+  const org = superadminOrgs.find((o) => Number(o.id) === numericId);
+  if (!org || org.is_platform_org) return;
+  const expectedName = String(org.name || "").trim();
+  openGenericModal({
+    title: `Excluir organização — ${expectedName}`,
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        <div class="rounded-xl border border-red-300 bg-red-50 p-3 text-red-950 leading-relaxed space-y-1.5">
+          <p class="font-bold text-red-900">Exclusão permanente e irreversível</p>
+          <p>
+            Esta ação apagará permanentemente a organização <strong>${esc(expectedName)}</strong> (#${Number(org.id)}) e
+            <strong>todos os dados vinculados</strong>: usuários, postos, turnos, frentistas, escalas, histórico de versões,
+            ausências, acessos/pedidos da equipe, chamados de suporte e avaliações do beta.
+          </p>
+          <p>
+            Se houver assinatura ativa vinculada, o sistema tentará cancelá-la automaticamente no provedor de pagamento antes de remover a conta.
+          </p>
+          <p class="text-[11px] text-red-800">
+            A vaga ocupada no limite de cadastro público será liberada imediatamente após a exclusão.
+          </p>
+        </div>
+        <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700 flex flex-wrap gap-x-4 gap-y-1">
+          <span><strong>Postos:</strong> ${Number(org.station_count || 0)}</span>
+          <span><strong>Usuários:</strong> ${Number(org.user_count || 0)}</span>
+          <span><strong>Plano:</strong> ${esc(org.plan || "trial")}</span>
+          <span><strong>Status:</strong> ${esc(org.status || "trial")}</span>
+        </div>
+        <div>
+          <label for="saDeleteOrgConfirmInput" class="block font-semibold text-slate-700 mb-1">
+            Para confirmar, digite o nome exato da organização: <span class="font-mono text-red-700 select-all">${esc(expectedName)}</span>
+          </label>
+          <input id="saDeleteOrgConfirmInput" type="text" autocomplete="off" spellcheck="false"
+            placeholder="Digite o nome exato da organização"
+            class="w-full border border-slate-300 rounded-lg px-3 py-2 outline-none focus:border-red-600" />
+          <p class="text-[11px] text-slate-500 mt-1">
+            O botão de exclusão só é liberado quando o texto digitado corresponder exatamente ao nome acima.
+          </p>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" id="btnSaCancelDeleteOrg" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">Cancelar</button>
+      <button type="button" id="btnSaConfirmDeleteOrg" disabled
+        class="px-4 py-2 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
+        Excluir organização permanentemente
+      </button>
+    `,
+  });
+
+  const cancelBtn = document.getElementById("btnSaCancelDeleteOrg");
+  const inputEl = document.getElementById("saDeleteOrgConfirmInput");
+  const confirmBtn = document.getElementById("btnSaConfirmDeleteOrg");
+
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", () => closeGenericModal());
+  }
+
+  const syncConfirmState = () => {
+    if (!confirmBtn) return;
+    const typed = String(inputEl?.value || "").trim();
+    const matches = Boolean(expectedName) && typed.toLocaleLowerCase() === expectedName.toLocaleLowerCase();
+    confirmBtn.disabled = !matches;
+  };
+
+  if (inputEl) {
+    inputEl.addEventListener("input", syncConfirmState);
+    if (typeof inputEl.focus === "function") inputEl.focus();
+  }
+  syncConfirmState();
+
+  if (confirmBtn) {
+    confirmBtn.addEventListener("click", async () => {
+      const typed = String(inputEl?.value || "").trim();
+      if (!expectedName || typed.toLocaleLowerCase() !== expectedName.toLocaleLowerCase()) {
+        showToast("Digite exatamente o nome da organização para confirmar a exclusão.", "warning");
+        return;
+      }
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Excluindo...";
+      try {
+        const res = await fetch(`/api/superadmin/organizations/${numericId}/delete`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm_name: typed }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(extractApiError(body, "Erro ao excluir organização."), "error");
+          return;
+        }
+        if (supportOrgFilterId && Number(supportOrgFilterId) === numericId) {
+          supportOrgFilterId = null;
+          supportOrgFilterName = "";
+        }
+        closeGenericModal();
+        await carregarSuperadminDados();
+        const cancelNote = String(body.subscription_cancel_note || "").trim();
+        const extra =
+          body.subscription_cancel_status &&
+          body.subscription_cancel_status !== "not_applicable" &&
+          cancelNote
+            ? ` ${cancelNote}`
+            : "";
+        showToast(`Organização "${expectedName}" excluída permanentemente.${extra}`, "success");
+      } finally {
+        if (confirmBtn) {
+          confirmBtn.textContent = "Excluir organização permanentemente";
+          syncConfirmState();
+        }
+      }
+    });
+  }
 }
 
 function renderSuperadminCampaigns() {

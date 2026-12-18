@@ -962,3 +962,125 @@ def init_db():
                         "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
                         (hash_password(env_pw), admin_row["id"]),
                     )
+
+
+def delete_organization_cascade(conn, org_id: int) -> dict[str, int]:
+    """Remove atomicamente uma organização e todos os registros dependentes na ordem de FK.
+
+    Compatível com SQLite (incluindo PRAGMA foreign_keys = ON) e PostgreSQL
+    (_translate_sql_for_postgres). Deve ser chamada dentro de uma transação ativa.
+    """
+    steps: list[tuple[str, str, tuple[Any, ...]]] = [
+        (
+            "schedule_versions",
+            """
+            DELETE FROM schedule_versions
+            WHERE schedule_id IN (
+                SELECT id FROM schedules
+                WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)
+            )
+            """,
+            (org_id,),
+        ),
+        (
+            "crew_notifications",
+            """
+            DELETE FROM crew_notifications
+            WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)
+               OR schedule_id IN (
+                   SELECT id FROM schedules
+                   WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)
+               )
+            """,
+            (org_id, org_id),
+        ),
+        (
+            "crew_requests",
+            "DELETE FROM crew_requests WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)",
+            (org_id,),
+        ),
+        (
+            "crew_access",
+            "DELETE FROM crew_access WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)",
+            (org_id,),
+        ),
+        (
+            "schedules",
+            "DELETE FROM schedules WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)",
+            (org_id,),
+        ),
+        (
+            "employees",
+            "DELETE FROM employees WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)",
+            (org_id,),
+        ),
+        (
+            "shifts",
+            "DELETE FROM shifts WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)",
+            (org_id,),
+        ),
+        (
+            "user_stations",
+            """
+            DELETE FROM user_stations
+            WHERE user_id IN (SELECT id FROM users WHERE organization_id = ?)
+               OR station_id IN (SELECT id FROM stations WHERE organization_id = ?)
+            """,
+            (org_id, org_id),
+        ),
+        (
+            "password_reset_tokens",
+            "DELETE FROM password_reset_tokens WHERE user_id IN (SELECT id FROM users WHERE organization_id = ?)",
+            (org_id,),
+        ),
+        (
+            "legal_acceptances",
+            """
+            DELETE FROM legal_acceptances
+            WHERE organization_id = ?
+               OR user_id IN (SELECT id FROM users WHERE organization_id = ?)
+            """,
+            (org_id, org_id),
+        ),
+        (
+            "support_requests",
+            """
+            DELETE FROM support_requests
+            WHERE organization_id = ?
+               OR station_id IN (SELECT id FROM stations WHERE organization_id = ?)
+               OR user_id IN (SELECT id FROM users WHERE organization_id = ?)
+            """,
+            (org_id, org_id, org_id),
+        ),
+        (
+            "beta_feedback",
+            """
+            DELETE FROM beta_feedback
+            WHERE organization_id = ?
+               OR station_id IN (SELECT id FROM stations WHERE organization_id = ?)
+               OR user_id IN (SELECT id FROM users WHERE organization_id = ?)
+            """,
+            (org_id, org_id, org_id),
+        ),
+        (
+            "users",
+            "DELETE FROM users WHERE organization_id = ?",
+            (org_id,),
+        ),
+        (
+            "stations",
+            "DELETE FROM stations WHERE organization_id = ?",
+            (org_id,),
+        ),
+        (
+            "organizations",
+            "DELETE FROM organizations WHERE id = ?",
+            (org_id,),
+        ),
+    ]
+
+    counts: dict[str, int] = {}
+    for table_name, sql, params in steps:
+        cur = conn.execute(sql, params)
+        counts[table_name] = max(0, int(cur.rowcount or 0))
+    return counts

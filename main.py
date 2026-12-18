@@ -33,6 +33,7 @@ from database import (
     SUPPORT_VALID_STATUSES,
     WAITLIST_VALID_STATUSES,
     check_db_connection,
+    delete_organization_cascade,
     get_app_secret,
     get_conn,
     get_db_backend,
@@ -1454,6 +1455,10 @@ class ReactivateOrgPayload(BaseModel):
 class SuperadminResetBillingPayload(BaseModel):
     reset_complimentary: bool = True
     renew_trial: Optional[bool] = None
+
+
+class SuperadminDeleteOrgPayload(BaseModel):
+    confirm_name: str = Field("", max_length=200)
 
 
 class UserStationsUpdatePayload(BaseModel):
@@ -6419,7 +6424,10 @@ def superadmin_list_organizations(user: dict = Depends(require_superadmin)):
         org_summary["user_count"] = int(r["user_count"] or 0)
         org_summary["legal_accepted_count"] = int(r["legal_accepted_count"] or 0)
         org_summary["admins"] = admins_by_org.get(int(r["id"]), [])
-        org_summary["is_platform_org"] = int(r["id"]) == int(user["organization_id"])
+        org_summary["is_platform_org"] = (
+            int(r["id"]) == int(user["organization_id"])
+            or any(a.get("role") == "superadmin" for a in org_summary["admins"])
+        )
         out.append(org_summary)
     return out
 
@@ -6671,6 +6679,86 @@ def superadmin_reset_organization_billing(
         "trial_renewed": should_renew_trial,
         "complimentary_reset": reset_comp,
         "organization": _format_org_summary(updated),
+    }
+
+
+@app.post("/api/superadmin/organizations/{org_id}/delete")
+def superadmin_delete_organization(
+    org_id: int,
+    payload: SuperadminDeleteOrgPayload,
+    user: dict = Depends(require_superadmin),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        if org_id == user["organization_id"] or _is_platform_org(conn, org_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Não é permitido excluir a conta técnica da plataforma ou uma organização vinculada a superadmin.",
+            )
+        expected_name = (row["name"] or "").strip()
+        provided_name = (payload.confirm_name or "").strip()
+        if not provided_name or provided_name.casefold() != expected_name.casefold():
+            raise HTTPException(
+                status_code=400,
+                detail="Nome de confirmação incorreto. Digite exatamente o nome da organização para confirmar a exclusão.",
+            )
+        org_name = row["name"]
+        old_sub_id = (row["billing_subscription_id"] or "").strip()
+
+    subscription_cancel_status = "not_applicable"
+    subscription_canceled = False
+    subscription_cancel_note = "Nenhuma assinatura externa vinculada."
+    if old_sub_id:
+        try:
+            client = _get_asaas_client()
+            client.cancel_subscription(old_sub_id)
+            subscription_canceled = True
+            subscription_cancel_status = "canceled"
+            subscription_cancel_note = "Assinatura externa cancelada no provedor de pagamento."
+        except AsaasConfigError:
+            subscription_cancel_status = "provider_not_configured"
+            subscription_cancel_note = "Provedor de pagamento não configurado; exclusão prosseguiu localmente."
+        except AsaasAPIError as exc:
+            if exc.status_code == 404:
+                subscription_cancel_status = "already_absent"
+                subscription_cancel_note = (
+                    "Assinatura anterior não encontrada no provedor de pagamento (já removida ou inexistente); "
+                    "exclusão prosseguiu localmente."
+                )
+            else:
+                subscription_cancel_status = "failed"
+                subscription_cancel_note = (
+                    f"Não foi possível cancelar a assinatura externa (HTTP {exc.status_code}); "
+                    "exclusão prosseguiu localmente."
+                )
+                _billing_logger.warning("Best-effort cancel during org delete failed for org %s: %s", org_id, exc)
+        except Exception as exc:
+            subscription_cancel_status = "failed"
+            subscription_cancel_note = "Falha de comunicação ao cancelar assinatura externa; exclusão prosseguiu localmente."
+            _billing_logger.warning("Unexpected error during org delete cancel for org %s: %s", org_id, exc)
+
+    with get_conn() as conn:
+        row_now = conn.execute("SELECT id, name FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not row_now:
+            raise HTTPException(status_code=404, detail="Organização não encontrada.")
+        if org_id == user["organization_id"] or _is_platform_org(conn, org_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Não é permitido excluir a conta técnica da plataforma ou uma organização vinculada a superadmin.",
+            )
+        deleted_counts = delete_organization_cascade(conn, org_id)
+
+    return {
+        "deleted": True,
+        "org_id": org_id,
+        "org_name": org_name,
+        "deleted_counts": deleted_counts,
+        "subscription_cancel_status": subscription_cancel_status,
+        "subscription_canceled": subscription_canceled,
+        "subscription_cancel_note": subscription_cancel_note,
+        "previous_subscription_id": old_sub_id,
     }
 
 
