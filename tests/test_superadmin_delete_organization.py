@@ -307,6 +307,34 @@ def test_exclusao_cascata_completa_sem_orfaos_e_isolamento_de_outras_orgs(tmp_pa
             """,
             (user_del_admin_id, now, now),
         )
+        conn.execute(
+            """
+            INSERT INTO email_verification_tokens (user_id, token_hash, expires_at, created_at)
+            VALUES (?, 'verify_hash_del_1', ?, ?)
+            """,
+            (user_del_admin_id, now, now),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO station_employee_usage (station_id, identity_key, cpf_norm, reg_norm, name_norm, first_seen_at, last_seen_at)
+            VALUES (?, 'name:carlos_del', '', '', 'carlos del', ?, ?)
+            """,
+            (st_del_1, now, now),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO station_employee_usage (station_id, identity_key, cpf_norm, reg_norm, name_norm, first_seen_at, last_seen_at)
+            VALUES (?, 'name:extra_del', '', '', 'extra del', ?, ?)
+            """,
+            (st_del_2, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO billing_webhook_events (event_id, event_type, organization_id, payment_id, subscription_id, received_at)
+            VALUES ('evt_del_1', 'PAYMENT_CONFIRMED', ?, 'pay_del_1', 'sub_del_1', ?)
+            """,
+            (org_del_id, now),
+        )
         # Registro extra de suporte e feedback vinculado apenas via station_id / user_id (sem organization_id) para garantir 0 órfãos
         conn.execute(
             """
@@ -342,6 +370,29 @@ def test_exclusao_cascata_completa_sem_orfaos_e_isolamento_de_outras_orgs(tmp_pa
         ).status_code
         == 201
     )
+    user_keep_id = c_keep["user"]["id"]
+    with database.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO email_verification_tokens (user_id, token_hash, expires_at, created_at)
+            VALUES (?, 'verify_hash_keep_1', ?, ?)
+            """,
+            (user_keep_id, now, now),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO station_employee_usage (station_id, identity_key, cpf_norm, reg_norm, name_norm, first_seen_at, last_seen_at)
+            VALUES (?, 'name:keep_emp', '', '', 'keep emp', ?, ?)
+            """,
+            (st_keep_id, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO billing_webhook_events (event_id, event_type, organization_id, payment_id, subscription_id, received_at)
+            VALUES ('evt_keep_1', 'PAYMENT_CONFIRMED', ?, 'pay_keep_1', 'sub_keep_1', ?)
+            """,
+            (org_keep_id, now),
+        )
 
     # Superadmin exclui org_del usando confirm_name com espaços e caixa diferente (casefold)
     client.post("/api/logout")
@@ -372,10 +423,13 @@ def test_exclusao_cascata_completa_sem_orfaos_e_isolamento_de_outras_orgs(tmp_pa
     assert counts["crew_access"] == 1
     assert counts["crew_notifications"] == 1
     assert counts["crew_requests"] == 1
+    assert counts["station_employee_usage"] == 2
+    assert counts["email_verification_tokens"] >= 1
     assert counts["password_reset_tokens"] == 1
     assert counts["legal_acceptances"] >= 1
     assert counts["support_requests"] == 2
     assert counts["beta_feedback"] == 2
+    assert counts["billing_webhook_events"] == 1
 
     # Verifica integridade no banco com PRAGMA foreign_keys = ON e 0 registros órfãos
     with database.get_conn() as conn:
@@ -405,6 +459,20 @@ def test_exclusao_cascata_completa_sem_orfaos_e_isolamento_de_outras_orgs(tmp_pa
         assert conn.execute("SELECT COUNT(*) FROM crew_requests WHERE station_id IN (?, ?)", (st_del_1, st_del_2)).fetchone()[0] == 0
         assert (
             conn.execute(
+                "SELECT COUNT(*) FROM station_employee_usage WHERE station_id IN (?, ?)",
+                (st_del_1, st_del_2),
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM email_verification_tokens WHERE user_id IN (?, ?)",
+                (user_del_admin_id, user_del_mgr_id),
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute(
                 "SELECT COUNT(*) FROM password_reset_tokens WHERE user_id IN (?, ?)",
                 (user_del_admin_id, user_del_mgr_id),
             ).fetchone()[0]
@@ -417,15 +485,20 @@ def test_exclusao_cascata_completa_sem_orfaos_e_isolamento_de_outras_orgs(tmp_pa
             ).fetchone()[0]
             == 0
         )
-        # Nenhuma linha órfã (com NULL) deixada em support_requests ou beta_feedback
+        # Nenhuma linha órfã (com NULL) deixada em support_requests, beta_feedback ou billing_webhook_events
         assert conn.execute("SELECT COUNT(*) FROM support_requests WHERE organization_id IS NULL").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM beta_feedback WHERE organization_id IS NULL").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM billing_webhook_events WHERE organization_id IS NULL").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM billing_webhook_events WHERE event_id = 'evt_del_1'").fetchone()[0] == 0
 
         # org_keep e seus dados permanecem 100% intactos
         assert conn.execute("SELECT COUNT(*) FROM organizations WHERE id = ?", (org_keep_id,)).fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM stations WHERE organization_id = ?", (org_keep_id,)).fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM support_requests WHERE organization_id = ?", (org_keep_id,)).fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM beta_feedback WHERE organization_id = ?", (org_keep_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM email_verification_tokens WHERE user_id = ?", (user_keep_id,)).fetchone()[0] >= 1
+        assert conn.execute("SELECT COUNT(*) FROM station_employee_usage WHERE station_id = ?", (st_keep_id,)).fetchone()[0] >= 1
+        assert conn.execute("SELECT COUNT(*) FROM billing_webhook_events WHERE organization_id = ?", (org_keep_id,)).fetchone()[0] == 1
 
 
 def test_cancelamento_best_effort_sucesso_404_erro_externo_e_sem_config(tmp_path, monkeypatch):
@@ -593,13 +666,16 @@ def test_delete_organization_cascade_traducao_postgresql():
         "crew_requests",
         "crew_access",
         "schedules",
+        "station_employee_usage",
         "employees",
         "shifts",
         "user_stations",
+        "email_verification_tokens",
         "password_reset_tokens",
         "legal_acceptances",
         "support_requests",
         "beta_feedback",
+        "billing_webhook_events",
         "users",
         "stations",
         "organizations",

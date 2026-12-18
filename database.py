@@ -1101,6 +1101,11 @@ def delete_organization_cascade(conn, org_id: int) -> dict[str, int]:
             (org_id,),
         ),
         (
+            "station_employee_usage",
+            "DELETE FROM station_employee_usage WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)",
+            (org_id,),
+        ),
+        (
             "employees",
             "DELETE FROM employees WHERE station_id IN (SELECT id FROM stations WHERE organization_id = ?)",
             (org_id,),
@@ -1118,6 +1123,11 @@ def delete_organization_cascade(conn, org_id: int) -> dict[str, int]:
                OR station_id IN (SELECT id FROM stations WHERE organization_id = ?)
             """,
             (org_id, org_id),
+        ),
+        (
+            "email_verification_tokens",
+            "DELETE FROM email_verification_tokens WHERE user_id IN (SELECT id FROM users WHERE organization_id = ?)",
+            (org_id,),
         ),
         (
             "password_reset_tokens",
@@ -1152,6 +1162,11 @@ def delete_organization_cascade(conn, org_id: int) -> dict[str, int]:
                OR user_id IN (SELECT id FROM users WHERE organization_id = ?)
             """,
             (org_id, org_id, org_id),
+        ),
+        (
+            "billing_webhook_events",
+            "DELETE FROM billing_webhook_events WHERE organization_id = ?",
+            (org_id,),
         ),
         (
             "users",
