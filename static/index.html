@@ -784,6 +784,36 @@
                   </button>
                 </div>
               </div>
+              <div id="wizContinuityGuide" class="rounded-xl bg-white border border-teal-200 px-3 py-2.5 space-y-2">
+                <p class="text-xs text-slate-800">
+                  <strong>Como preencher:</strong> marque, para cada frentista, os últimos domingos e dias trabalhados antes do início desta nova escala. Isso garante descanso semanal e domingos de folga corretos na virada.
+                </p>
+                <ul class="text-[11px] text-slate-700 space-y-1 list-disc pl-4">
+                  <li id="wizContinuityTip5x2"><strong>5x2:</strong> marque os domingos trabalhados e toque em cada dia dos “Últimos 6 dias” em que a pessoa trabalhou. Dia não marcado conta como folga.</li>
+                  <li id="wizContinuityTip12x36"><strong>12x36:</strong> escolha quando foi o último plantão (ontem, anteontem ou folgou). Para mulheres, marque também se trabalharam no último domingo.</li>
+                  <li>Quem está começando agora ou estava de folga/férias pode ficar sem marcação.</li>
+                </ul>
+                <div id="wizContinuityLegend" class="pt-2 border-t border-slate-100 space-y-1.5" aria-label="Legenda das cores">
+                  <div class="text-[10px] uppercase font-bold text-slate-400">O que cada cor quer dizer</div>
+                  <div id="wizContinuityLegend5x2" class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-700">
+                    <span class="inline-flex items-center gap-1.5"><span class="inline-block shrink-0 w-4 h-4 rounded bg-teal-700 border border-teal-800"></span>Dia trabalhado</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="inline-block shrink-0 w-4 h-4 rounded bg-amber-500 border border-amber-600"></span>Domingo trabalhado</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="inline-block shrink-0 w-4 h-4 rounded bg-slate-50 border border-slate-300"></span>Folga (não trabalhou)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="inline-block shrink-0 w-4 h-4 rounded bg-amber-50 border border-amber-200"></span>Domingo de folga</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="inline-block shrink-0 w-4 h-4 rounded bg-slate-50 border border-slate-300 ring-2 ring-teal-400"></span>Contorno verde: mesma semana do 1º dia da escala (conta no limite de 5 dias da semana)</span>
+                  </div>
+                  <div id="wizContinuityLegend12x36" class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-700">
+                    <span class="inline-flex items-center gap-1.5"><span class="inline-block shrink-0 w-4 h-4 rounded bg-white border-2 border-indigo-300"></span>Cartão com borda roxa: frentista 12x36 (informe só o último plantão)</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-700">
+                    <span class="inline-flex items-center gap-1.5"><span class="inline-block shrink-0 w-4 h-4 rounded bg-amber-100 border border-amber-400"></span>Caixa “Dom” marcada: trabalhou naquele domingo</span>
+                    <span><span class="font-semibold text-teal-800">Texto colorido</span> abaixo do nome: o que será respeitado no início (cinza = sem restrição)</span>
+                  </div>
+                </div>
+                <details class="legal-details"><summary>Por que isso importa (base legal)</summary><div class="legal-details-body">
+                  <p>5x2: no máximo 6 dias seguidos sem folga e 11h de descanso entre jornadas (Art. 66 e 67 da CLT, Súmula 110 do TST); até 5 dias por semana no regime 5x2. Domingos: mulheres folgam em domingos alternados (Art. 386 da CLT); homens no máximo 2 domingos seguidos. 12x36: 36h de descanso depois de cada plantão (Art. 59-A da CLT).</p>
+                </div></details>
+              </div>
               <div id="wizContinuityWarnings" class="space-y-2"></div>
               <div id="wizContinuityBody" class="space-y-2"></div>
             </div>
