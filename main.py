@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -122,6 +123,10 @@ _public_rate_hits: dict[str, list[float]] = {}
 MAX_LOGIN_ATTEMPTS = 5
 MAX_IP_ATTEMPTS = 15
 LOGIN_WINDOW_SEC = 300
+# Limite por conta, independente do IP: barra brute force distribuído (botnet/proxies residenciais).
+MAX_ACCOUNT_LOGIN_FAILURES = 10
+ACCOUNT_LOCK_WINDOW_SEC = 900
+MIN_PASSWORD_LENGTH = 8
 PUBLIC_ACTION_WINDOW_SEC = 600
 MAX_SIGNUPS_PER_IP = 10
 MAX_WAITLIST_PER_IP = 10
@@ -142,25 +147,100 @@ _TRUSTED_PROXY_NETWORKS = (
 )
 
 
-def _is_trusted_proxy_ip(host: str) -> bool:
+# Faixas publicadas em https://www.cloudflare.com/ips/ — só confiamos em CF-Connecting-IP quando a
+# conexão chegou de fato por uma delas; com o proxy desligado, o header seria forjável pelo cliente.
+_CLOUDFLARE_PROXY_NETWORKS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in (
+        "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+        "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+        "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+        "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+        "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+        "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+    )
+)
+
+
+def _parse_ip(host: Optional[str]):
     try:
-        addr = ipaddress.ip_address(host)
+        return ipaddress.ip_address((host or "").strip())
     except ValueError:
-        return False
-    return any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
+        return None
+
+
+def _is_trusted_proxy_ip(host: str) -> bool:
+    addr = _parse_ip(host)
+    return addr is not None and any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
+
+
+def _is_cloudflare_ip(host: str) -> bool:
+    addr = _parse_ip(host)
+    return addr is not None and any(addr in net for net in _CLOUDFLARE_PROXY_NETWORKS)
+
+
+def _cloudflare_client_ip(request: Request) -> Optional[str]:
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    return cf_ip if _parse_ip(cf_ip) is not None else None
 
 
 def _get_client_ip(request: Request) -> str:
     direct_ip = request.client.host if request.client else "unknown"
+    if _is_cloudflare_ip(direct_ip):
+        return _cloudflare_client_ip(request) or direct_ip
     xff = request.headers.get("x-forwarded-for")
     if xff and _is_trusted_proxy_ip(direct_ip):
         hops = [part.strip() for part in xff.split(",") if part.strip()]
-        for hop in reversed(hops):
-            if not _is_trusted_proxy_ip(hop):
-                return hop
+        for pos in range(len(hops) - 1, -1, -1):
+            hop = hops[pos]
+            if _is_trusted_proxy_ip(hop):
+                continue
+            if _is_cloudflare_ip(hop):
+                cf_ip = _cloudflare_client_ip(request)
+                if cf_ip:
+                    return cf_ip
+                for left in reversed(hops[:pos]):
+                    if not _is_cloudflare_ip(left) and not _is_trusted_proxy_ip(left):
+                        return left
+            return hop
         if hops:
             return hops[0]
     return direct_ip
+
+
+_CSP_COMMON_DIRECTIVES = (
+    "default-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+)
+CSP_STRICT = "; ".join(("script-src 'self' https://cdn.tailwindcss.com",) + _CSP_COMMON_DIRECTIVES)
+# O painel (/app) ainda usa handlers inline estáticos (onclick="fn(123)") no HTML: liberamos só atributos
+# inline; <script> inline/externo de terceiros e exfiltração (connect/img/form fora do domínio) seguem bloqueados.
+CSP_APP_PANEL = "; ".join(
+    (
+        "script-src 'self' https://cdn.tailwindcss.com 'unsafe-inline'",
+        "script-src-elem 'self' https://cdn.tailwindcss.com",
+        "script-src-attr 'unsafe-inline'",
+    )
+    + _CSP_COMMON_DIRECTIVES
+)
+_CSP_APP_PANEL_PATHS = frozenset({"/app", "/app/", "/static/index.html"})
+_CSP_EXEMPT_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
+
+
+def _content_security_policy_for(path: str) -> Optional[str]:
+    if path in _CSP_EXEMPT_PATHS:
+        return None
+    if path in _CSP_APP_PANEL_PATHS:
+        return CSP_APP_PANEL
+    return CSP_STRICT
 
 
 @app.middleware("http")
@@ -169,6 +249,11 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    csp = _content_security_policy_for(request.url.path)
+    if csp:
+        response.headers["Content-Security-Policy"] = csp
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
     if request.url.path.startswith("/api/") or request.url.path == "/health":
         response.headers["Cache-Control"] = "no-store"
     elif request.url.path.startswith("/static/media/"):
@@ -178,22 +263,41 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
-def _check_rate_limit(key: str, limit: int):
+def _retry_after_seconds(recent: list[float], window: int, now: float) -> int:
+    return max(1, int(window - (now - min(recent))) + 1) if recent else window
+
+
+def _check_rate_limit(key: str, limit: int, window: int = LOGIN_WINDOW_SEC, detail: Optional[str] = None):
     now = time.time()
-    recent = [t for t in _login_failures.get(key, []) if now - t < LOGIN_WINDOW_SEC]
+    recent = [t for t in _login_failures.get(key, []) if now - t < window]
     _login_failures[key] = recent
     if len(recent) >= limit:
+        retry_after = _retry_after_seconds(recent, window, now)
         raise HTTPException(
             status_code=429,
-            detail="Muitas tentativas de login. Aguarde alguns minutos antes de tentar novamente.",
+            detail=detail or "Muitas tentativas de login. Aguarde alguns minutos antes de tentar novamente.",
+            headers={"Retry-After": str(retry_after)},
         )
 
 
-def _record_failure(key: str):
+def _record_failure(key: str, window: int = LOGIN_WINDOW_SEC):
     now = time.time()
-    recent = [t for t in _login_failures.get(key, []) if now - t < LOGIN_WINDOW_SEC]
+    recent = [t for t in _login_failures.get(key, []) if now - t < window]
     recent.append(now)
     _login_failures[key] = recent
+
+
+def _check_account_login_lock(account_key: str) -> None:
+    minutes = max(1, ACCOUNT_LOCK_WINDOW_SEC // 60)
+    _check_rate_limit(
+        account_key,
+        MAX_ACCOUNT_LOGIN_FAILURES,
+        window=ACCOUNT_LOCK_WINDOW_SEC,
+        detail=(
+            "Esta conta foi bloqueada temporariamente por excesso de tentativas de login com senha incorreta. "
+            f"Por segurança, aguarde até {minutes} minutos ou use \"Esqueci minha senha\"."
+        ),
+    )
 
 
 def _check_public_rate_limit(bucket: str, ip: str, limit: int, message: str):
@@ -869,6 +973,9 @@ def _build_user_context(conn, user_row) -> dict:
     return u_dict
 
 
+MUST_CHANGE_PASSWORD_ALLOWED_PATHS = frozenset({"/api/me", "/api/change-password", "/api/logout"})
+
+
 def get_current_user(request: Request) -> dict:
     token = request.cookies.get(COOKIE_NAME)
     if not token:
@@ -883,7 +990,73 @@ def get_current_user(request: Request) -> dict:
         ).fetchone()
         if not user:
             raise HTTPException(status_code=401, detail="Usuário não encontrado.")
-        return _build_user_context(conn, user)
+        ctx = _build_user_context(conn, user)
+    if ctx.get("must_change_password") and request.url.path not in MUST_CHANGE_PASSWORD_ALLOWED_PATHS:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Troca de senha obrigatória: defina uma nova senha pessoal antes de continuar "
+                "(menu do usuário → Alterar senha)."
+            ),
+            headers={"X-Password-Change-Required": "1"},
+        )
+    return ctx
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    try:
+        return max(1, int((os.environ.get(name) or "").strip() or default))
+    except ValueError:
+        return default
+
+
+SOLVER_RATE_WINDOW_SEC = 600
+SOLVER_MAX_CALLS_PER_ORG = _env_positive_int("SOLVER_RATE_LIMIT_PER_ORG", 30)
+SOLVER_MAX_CALLS_PER_IP = _env_positive_int("SOLVER_RATE_LIMIT_PER_IP", 40)
+SOLVER_MAX_CONCURRENT_PER_ORG = _env_positive_int("SOLVER_MAX_CONCURRENT_PER_ORG", 2)
+_solver_rate_hits: dict[str, list[float]] = {}
+_solver_in_flight: dict[str, int] = {}
+_solver_lock = threading.Lock()
+
+
+def _solver_rate_limited_user(request: Request, user: dict = Depends(get_current_user)):
+    """Gera/repara/retifica rodam CP-SAT por vários segundos: limita por organização (ou usuário) e por IP."""
+    org_id = user.get("organization_id")
+    scope_key = f"org:{org_id}" if org_id is not None else f"user:{user['id']}"
+    ip_key = f"ip:{_get_client_ip(request)}"
+    now = time.time()
+    with _solver_lock:
+        for key, limit in ((scope_key, SOLVER_MAX_CALLS_PER_ORG), (ip_key, SOLVER_MAX_CALLS_PER_IP)):
+            recent = [t for t in _solver_rate_hits.get(key, []) if now - t < SOLVER_RATE_WINDOW_SEC]
+            _solver_rate_hits[key] = recent
+            if len(recent) >= limit:
+                retry_after = _retry_after_seconds(recent, SOLVER_RATE_WINDOW_SEC, now)
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        "Muitas gerações, reparos ou retificações de escala em pouco tempo. "
+                        f"Aguarde cerca de {max(1, (retry_after + 59) // 60)} minuto(s) e tente novamente."
+                    ),
+                    headers={"Retry-After": str(retry_after)},
+                )
+        if _solver_in_flight.get(scope_key, 0) >= SOLVER_MAX_CONCURRENT_PER_ORG:
+            raise HTTPException(
+                status_code=429,
+                detail="Já existe uma geração ou reparo de escala em andamento para esta conta. Aguarde terminar e tente de novo.",
+                headers={"Retry-After": "15"},
+            )
+        _solver_rate_hits[scope_key].append(now)
+        _solver_rate_hits[ip_key].append(now)
+        _solver_in_flight[scope_key] = _solver_in_flight.get(scope_key, 0) + 1
+    try:
+        yield user
+    finally:
+        with _solver_lock:
+            remaining = _solver_in_flight.get(scope_key, 1) - 1
+            if remaining > 0:
+                _solver_in_flight[scope_key] = remaining
+            else:
+                _solver_in_flight.pop(scope_key, None)
 
 
 def _assert_org_not_suspended(user: dict) -> None:
@@ -1237,11 +1410,11 @@ class LoginPayload(BaseModel):
 
 class ChangePasswordPayload(BaseModel):
     current_password: str
-    new_password: str = Field(..., min_length=6)
+    new_password: str = Field(..., min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
 class AdminResetPasswordPayload(BaseModel):
-    new_password: str = Field(..., min_length=6)
+    new_password: str = Field(..., min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
 class StationPayload(BaseModel):
@@ -1259,7 +1432,7 @@ class StationHolidaysPayload(BaseModel):
 class UserCreatePayload(BaseModel):
     username: str = Field(..., min_length=3, max_length=60)
     email: str = Field("", max_length=160)
-    password: str = Field(..., min_length=6, max_length=128)
+    password: str = Field(..., min_length=MIN_PASSWORD_LENGTH, max_length=128)
     role: str = Field(..., pattern="^(admin|gerente|usuario)$")
     station_id: Optional[int] = None
     station_ids: Optional[list[int]] = None
@@ -1271,7 +1444,7 @@ class SignupPayload(BaseModel):
     station_code: str = Field("", max_length=20)
     username: str = Field(..., min_length=3, max_length=60)
     email: str = Field(..., min_length=5, max_length=160)
-    password: str = Field(..., min_length=6, max_length=128)
+    password: str = Field(..., min_length=MIN_PASSWORD_LENGTH, max_length=128)
     promo_code: str = Field("", max_length=40)
     invite_code: str = Field("", max_length=40)
     accepted_terms: bool = False
@@ -1341,7 +1514,7 @@ class ForgotPasswordPayload(BaseModel):
 
 class ResetPasswordPayload(BaseModel):
     token: str = Field(..., min_length=16, max_length=256)
-    new_password: str = Field(..., min_length=6, max_length=128)
+    new_password: str = Field(..., min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
 class SuperadminSettingsPayload(BaseModel):
@@ -1926,9 +2099,12 @@ def login(payload: LoginPayload, request: Request, response: Response):
                 "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password, last_login_at FROM users WHERE LOWER(email) = ? AND email != ''",
                 (uname.lower(),),
             ).fetchone()
+        account_key = f"acct:{user['id']}" if user else f"acct:name:{uname.lower()}"
+        _check_account_login_lock(account_key)
         if not user or not verify_password(payload.password, user["password_hash"]):
             _record_failure(ip_key)
             _record_failure(user_key)
+            _record_failure(account_key, window=ACCOUNT_LOCK_WINDOW_SEC)
             raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
 
         ctx = _build_user_context(conn, user)
@@ -3276,7 +3452,7 @@ def delete_station_absence(
 
 
 @app.post("/api/stations/{station_id}/generate")
-def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Depends(get_current_user)):
+def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Depends(_solver_rate_limited_user)):
     check_station_access(user, station_id, write=True)
     with get_conn() as conn:
         _assert_org_not_billing_expired(conn, user)
@@ -3934,7 +4110,7 @@ def schedule_coverage_candidates(schedule_id: int, payload: CoverageCandidatesPa
 
 
 @app.post("/api/schedules/{schedule_id}/repair/plan")
-def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, user: dict = Depends(get_current_user)):
+def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, user: dict = Depends(_solver_rate_limited_user)):
     if payload.mode != "auto" and payload.mode not in REPAIR_MODES:
         raise HTTPException(status_code=400, detail="Modo de reparo inválido.")
     with get_conn() as conn:
@@ -4032,7 +4208,7 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
 
 
 @app.post("/api/schedules/{schedule_id}/retify")
-def retify_schedule(schedule_id: int, payload: RetifyPayload, user: dict = Depends(get_current_user)):
+def retify_schedule(schedule_id: int, payload: RetifyPayload, user: dict = Depends(_solver_rate_limited_user)):
     """Aplica alterações numa escala em andamento.
 
     Publicada: arquiva a versão vigente (hash intacto), grava v+1 com vigência a partir do corte e motivo,

@@ -128,7 +128,7 @@ function renderSchedule() {
     return;
   }
   const pendingBanner = d.pending_acknowledgements
-    ? `<button type="button" onclick="switchTab('notices')" class="w-full text-left bg-amber-50 border border-amber-300 rounded-2xl p-3 text-sm text-amber-950 cursor-pointer"><strong>${d.pending_acknowledgements} aviso(s)</strong> aguardando sua confirmação de ciência &rarr;</button>`
+    ? `<button type="button" data-crew-click="switch-tab" data-tab="notices" class="w-full text-left bg-amber-50 border border-amber-300 rounded-2xl p-3 text-sm text-amber-950 cursor-pointer"><strong>${d.pending_acknowledgements} aviso(s)</strong> aguardando sua confirmação de ciência &rarr;</button>`
     : "";
   el.innerHTML =
     pendingBanner +
@@ -198,7 +198,7 @@ async function loadNotices() {
         ${
           n.acknowledged_at
             ? `<span class="text-[11px] font-semibold text-emerald-700">Ciente em ${esc(formatDateTimeBR(n.acknowledged_at))}</span>`
-            : `<button type="button" onclick="ackNotice(${n.id})" class="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold bg-teal-700 text-white cursor-pointer">Estou ciente</button>`
+            : `<button type="button" data-crew-click="ack-notice" data-id="${Number(n.id)}" class="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold bg-teal-700 text-white cursor-pointer">Estou ciente</button>`
         }
       </div>
     </div>`
@@ -251,13 +251,13 @@ function renderRequests() {
         <p class="text-xs text-slate-500">Toda folga, troca ou férias é pedida por aqui e fica registrada. O gerente responde no sistema e você recebe o aviso.</p>
       </div>
       <label class="block text-xs font-semibold text-slate-700">Tipo
-        <select id="reqType" onchange="onReqTypeChange()" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-base bg-white">
+        <select id="reqType" data-crew-change="req-type" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-base bg-white">
           ${Object.entries(types).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("")}
         </select>
       </label>
       <div class="grid grid-cols-2 gap-2">
         <label class="block text-xs font-semibold text-slate-700">De
-          <input id="reqStart" type="date" min="${esc(d.today)}" onchange="onReqStartChange()" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-base" />
+          <input id="reqStart" type="date" min="${esc(d.today)}" data-crew-change="req-start" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-base" />
         </label>
         <label class="block text-xs font-semibold text-slate-700">Até
           <input id="reqEnd" type="date" min="${esc(d.today)}" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-base" />
@@ -270,7 +270,7 @@ function renderRequests() {
         <textarea id="reqNote" rows="2" maxlength="500" class="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 text-base" placeholder="Ex.: consulta médica, combinei troca com o João..."></textarea>
       </label>
       <p id="reqHint" class="text-xs text-slate-500"></p>
-      <button type="button" id="btnSendRequest" onclick="sendRequest()" class="w-full min-h-[48px] py-3 rounded-xl text-base font-bold bg-teal-700 text-white cursor-pointer">Enviar solicitação</button>
+      <button type="button" id="btnSendRequest" data-crew-click="send-request" class="w-full min-h-[48px] py-3 rounded-xl text-base font-bold bg-teal-700 text-white cursor-pointer">Enviar solicitação</button>
     </div>
     <div class="space-y-2">
       <div class="text-xs font-semibold text-slate-500 uppercase px-1">Minhas solicitações</div>
@@ -288,7 +288,7 @@ function renderRequests() {
                 </div>
                 <div class="text-sm text-slate-700">${esc(period)}${r.desired_shift ? ` • ${esc(r.desired_shift)}` : ""}</div>
                 ${r.response_note ? `<div class="text-xs text-slate-600">Gerente: ${esc(r.response_note)}</div>` : ""}
-                ${r.status === "pending" ? `<button type="button" onclick="cancelRequest(${r.id})" class="min-h-[44px] px-3 -ml-3 text-sm font-semibold text-red-700 underline cursor-pointer">Cancelar pedido</button>` : ""}
+                ${r.status === "pending" ? `<button type="button" data-crew-click="cancel-request" data-id="${Number(r.id)}" class="min-h-[44px] px-3 -ml-3 text-sm font-semibold text-red-700 underline cursor-pointer">Cancelar pedido</button>` : ""}
               </div>`;
               })
               .join("")
@@ -379,5 +379,27 @@ async function initCrew() {
   renderSchedule();
   switchTab(crewData.pending_acknowledgements ? "notices" : "schedule");
 }
+
+const CREW_CLICK_ACTIONS = {
+  "switch-tab": (el) => switchTab(el.dataset.tab),
+  "ack-notice": (el) => ackNotice(Number(el.dataset.id)),
+  "send-request": () => sendRequest(),
+  "cancel-request": (el) => cancelRequest(Number(el.dataset.id)),
+};
+const CREW_CHANGE_ACTIONS = {
+  "req-type": () => onReqTypeChange(),
+  "req-start": () => onReqStartChange(),
+};
+
+document.addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-crew-click]");
+  const fn = el && CREW_CLICK_ACTIONS[el.dataset.crewClick];
+  if (fn) fn(el, ev);
+});
+document.addEventListener("change", (ev) => {
+  const el = ev.target.closest("[data-crew-change]");
+  const fn = el && CREW_CHANGE_ACTIONS[el.dataset.crewChange];
+  if (fn) fn(el, ev);
+});
 
 initCrew();

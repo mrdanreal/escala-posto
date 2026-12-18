@@ -16,11 +16,11 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `400` | Regra de negócio/CLT violada (férias < 5 dias ou 2 dias pré-feriado, CPF mod11 inválido, CPF/matrícula duplicado, escala inviável, publicação com `error_count > 0`, limite `max_stations` da organização atingido, token de reset expirado/inválido, motivo de retificação < 5 chars). |
 | `401` | Cookie ausente/expirado, credenciais inválidas, `X-Crew-Token` inválido/revogado ou `Bearer` API Token inválido. |
 | `402` | Gate comercial: (1) trava de vencimento/inadimplência — trial expirado (`status == 'trial'` com `trial_expired == True`), cortesia vencida (`complimentary_expired == True` / `billing_mode == 'complimentary_expired'`) ou assinatura pendente/cancelada (`status == 'past_due'` sem cortesia ativa) — bloqueando criação de postos (`POST /api/stations`), alteração de cadastro/equipe (`PUT /api/stations/{id}/config`), ausências (`POST`/`DELETE /api/stations/{id}/absences`), decisão de solicitações (`POST /api/crew-requests/{id}/decision`), geração/renovação de links `/equipe` (`POST /api/stations/{id}/crew/{emp}/link`), exclusão de escalas (`DELETE /api/schedules/{id}`), geração, edição manual, publicação, reabertura, reparo/retificação e exportações JSON/CSV/REP-P (nunca bloqueia `superadmin`, leitura/histórico `GET`, `/api/billing/*`, `/api/support/*`, `/api/beta-feedback/*` ou visualização `/equipe`); (2) integrações pagas (webhook, API Pull, rotação de segredos/tokens, `auto_send`) que exigem `stations.billing_status == 'active'`; (3) limites comerciais do plano (`max_stations`, `max_employees_per_station`, `max_shifts_per_station` e `max_distinct_employees_30d` por posto — `superadmin` isento). |
-| `403` | RBAC, recurso de outra `organization_id`, organização com `status == 'suspended'`, cadastro público desabilitado ou escrita por `usuario`. |
+| `403` | RBAC, recurso de outra `organization_id`, organização com `status == 'suspended'`, cadastro público desabilitado, escrita por `usuario` ou **troca de senha obrigatória pendente** (`must_change_password == true`, header `X-Password-Change-Required: 1`; só `GET /api/me`, `POST /api/change-password` e `POST /api/logout` ficam liberadas, inclusive para `superadmin`). |
 | `404` | Organização, posto, escala, frentista, campanha, solicitação, notificação ou competência `YYYY-MM` não encontrada. |
 | `409` | Conflito de estado/imutabilidade: `PUT` em escala `published`, alteração de dia `< cutoff_date` no reparo/retificação, `terms_version` desatualizada no signup/aceite legal, ou solicitação `pending` duplicada no `/equipe`. |
 | `428` | `Precondition Required`: aceite do Marco Legal / Termos de Uso vigente (`app_settings.active_terms_version`) pendente para o usuário. |
-| `429` | Rate limit em memória atingido (login: 5/5 min por `(IP, user)` ou 15/5 min por `IP`; signup, waitlist, suporte, feedback beta e forgot-password: por `IP` / `(user, IP)`). |
+| `429` | Rate limit em memória atingido, sempre com header `Retry-After` nos limites de login e do solver. **Login:** 5/5 min por `(IP, user)`, 15/5 min por `IP` e **10 falhas/15 min por conta** (username ou e-mail da mesma conta, independente do IP — bloqueia até senha correta durante o cooldown). **Solver** (`POST /api/stations/{id}/generate`, `POST /api/schedules/{id}/repair/plan`, `POST /api/schedules/{id}/retify`): 30 chamadas/10 min por organização (`SOLVER_RATE_LIMIT_PER_ORG`), 40/10 min por IP (`SOLVER_RATE_LIMIT_PER_IP`) e no máximo 2 execuções simultâneas por organização (`SOLVER_MAX_CONCURRENT_PER_ORG`). Signup, waitlist, suporte, feedback beta e forgot-password: por `IP` / `(user, IP)`. O IP do cliente vem de `CF-Connecting-IP` só quando a conexão chega por faixas oficiais da Cloudflare; atrás do proxy do Railway usa o hop público mais à direita de `X-Forwarded-For`. |
 
 ---
 
@@ -36,7 +36,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `POST` | `/api/login` | Público (rate limit) | Autentica `{username, password}` e define cookie `escala_session` (7 dias). |
 | `POST` | `/api/logout` | Público | Remove cookie `escala_session`. |
 | `GET` | `/api/me` | Autenticado | Contexto completo do usuário (`role`, `organization`, `station_ids`, `legal_acceptance_required`, `active_terms_version`, `must_change_password`, `billing_expired_lock`, `trial_days_remaining`, `complimentary_days_remaining`, `beta_feedback_submitted`). Campos equivalentes também expostos em `POST /api/login` e `GET /api/billing/status`. |
-| `POST` | `/api/change-password` | Autenticado | Troca a própria senha (`{current_password, new_password >= 6}`) e zera `must_change_password`. |
+| `POST` | `/api/change-password` | Autenticado | Troca a própria senha (`{current_password, new_password >= 8}`) e zera `must_change_password`. |
 | `GET` | `/api/public/signup-config` | Público | Retorna `public_signup_enabled`, `public_signup_open`, `signup_limit_reached`, `signup_spots_limited`, `beta_invite_allowed`, `default_trial_days`, `default_max_stations_trial`, `active_terms_version`, `support_email`, `allowed_billing_types` (derivado de `BILLING_ALLOWED_METHODS`, padrão `["PIX"]`) e `legal_terms`. |
 | `POST` | `/api/public/waitlist` | Público (rate limit) | Registra ou atualiza de forma idempotente (por `LOWER(email)` enquanto `status='pending'`) interesse na fila de espera (`{name, station_name, email, whatsapp?, source?}`) em `waitlist_leads` e dispara e-mail *best-effort* para `support_email` e para o interessado. |
 | `GET` | `/api/public/promo/{code}` | Público | Valida cupom promocional (ativo, não expirado, não esgotado) e retorna dias totais de trial e benefícios. |
@@ -45,7 +45,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `GET` | `/api/legal/status` | Autenticado | Status de aceite do usuário logado (`active_terms_version`, `accepted_terms_version`, `legal_acceptance_required`). |
 | `POST` | `/api/legal/accept` | Autenticado | Registra aceite auditável em `legal_acceptances` (`{accepted: true, terms_version?}`); retorna `409` se versão enviada divergir da vigente. |
 | `POST` | `/api/auth/forgot-password` | Público (rate limit) | Recebe `{identifier}` (e-mail ou username), invalida tokens anteriores, gera token SHA-256 (60 min) e envia e-mail de reset (resposta genérica anti-enumeração). |
-| `POST` | `/api/auth/reset-password` | Público | Valida `{token, new_password >= 6}`, atualiza senha (zerando `must_change_password`) e marca `used_at`. |
+| `POST` | `/api/auth/reset-password` | Público | Valida `{token, new_password >= 8}`, atualiza senha (zerando `must_change_password`) e marca `used_at`. |
 
 ### 2.2 Postos, Configuração, Feriados, Carryover e Ausências (11 rotas)
 | Método | Rota | Acesso | Descrição |
@@ -108,7 +108,7 @@ O servidor FastAPI expõe **69 rotas HTTP** (2 páginas HTML + 67 endpoints `/ap
 | `GET` | `/api/users` | `admin` / `superadmin` | Lista usuários da própria organização com `email`, `station_ids` e `station_names`. |
 | `POST` | `/api/users` | `admin` / `superadmin` | Cria usuário (`admin`, `gerente` ou `usuario`) na organização e vincula `user_stations`. |
 | `PUT` | `/api/users/{user_id}/stations` | `admin` / `superadmin` | Substitui os postos vinculados (`station_ids`) de `gerente` ou `usuario` da organização. |
-| `POST` | `/api/users/{user_id}/reset-password` | `admin` / `superadmin` | Redefine senha (`{new_password >= 6}`) de usuário da organização e zera `must_change_password`. |
+| `POST` | `/api/users/{user_id}/reset-password` | `admin` / `superadmin` | Redefine senha (`{new_password >= 8}`) de usuário da organização e zera `must_change_password`. |
 | `DELETE` | `/api/users/{user_id}` | `admin` / `superadmin` | Exclui usuário da organização (`400` para o próprio usuário). |
 
 ### 2.7 Painel Global do Superadmin (11 rotas)

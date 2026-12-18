@@ -1840,6 +1840,11 @@ async function init() {
   document.getElementById("defaultPwBanner").classList.toggle("hidden", !currentUser.must_change_password);
   renderSidebarOrgCard();
 
+  if (currentUser.must_change_password) {
+    abrirModalTrocarSenha({ forced: true });
+    return;
+  }
+
   if (!isSuperadminUser() && currentUser.organization?.status === "suspended") {
     exibirTelaContaSuspensa(currentUser);
     return;
@@ -1933,31 +1938,34 @@ async function fazerLogout() {
   }
 }
 
-function abrirModalTrocarSenha() {
+function abrirModalTrocarSenha({ forced = false } = {}) {
   openGenericModal({
-    title: "Alterar Minha Senha",
+    title: forced ? "Defina uma nova senha para continuar" : "Alterar Minha Senha",
     bodyHtml: `
       <div class="space-y-3">
+        ${forced ? `<p class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">Sua conta ainda usa uma senha provisória. Por segurança, o sistema só libera o acesso depois que você definir uma senha pessoal.</p>` : ""}
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1">Senha atual</label>
           <input id="modCurPw" type="password" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">Nova senha (mínimo 6 caracteres)</label>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Nova senha (mínimo 8 caracteres)</label>
           <input id="modNewPw" type="password" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
         </div>
       </div>
     `,
     footerHtml: `
-      <button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>
+      ${forced
+        ? `<button type="button" onclick="fazerLogout()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Sair</button>`
+        : `<button type="button" onclick="closeGenericModal()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 cursor-pointer">Cancelar</button>`}
       <button type="button" id="btnSavePw" class="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">Salvar Senha</button>
     `,
   });
   document.getElementById("btnSavePw").onclick = async () => {
     const cur = document.getElementById("modCurPw").value;
     const nw = document.getElementById("modNewPw").value;
-    if (!cur || nw.length < 6) {
-      showToast("Informe a senha atual e uma nova senha com ao menos 6 caracteres.", "warning");
+    if (!cur || nw.length < 8) {
+      showToast("Informe a senha atual e uma nova senha com ao menos 8 caracteres.", "warning");
       return;
     }
     const res = await fetch("/api/change-password", {
@@ -1970,6 +1978,7 @@ function abrirModalTrocarSenha() {
       document.getElementById("defaultPwBanner").classList.add("hidden");
       if (currentUser) currentUser.must_change_password = false;
       showToast("Senha alterada com sucesso!", "success");
+      if (forced) await init();
     } else {
       const body = await res.json().catch(() => ({}));
       showToast(extractApiError(body, "Não foi possível alterar a senha."), "error");
@@ -3514,7 +3523,7 @@ function renderExternalContinuityPanel() {
       const st = ensureExternalHistoryEntry(emp);
       const reg = emp.work_regime || "5x2";
       const is12 = reg === "12x36";
-      const eidJs = esc(emp.id).replace(/'/g, "\\'");
+      const eidAttr = esc(emp.id);
       const effectText = describeEmployeeContinuityEffect(emp, ctx);
       const hasEffect = effectText !== "Sem restrição na virada";
 
@@ -3525,7 +3534,7 @@ function renderExternalContinuityPanel() {
             ? `<label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer select-none ${
                 st.sun1 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
               }">
-                <input type="checkbox" class="accent-amber-600" ${st.sun1 ? "checked" : ""} onchange="toggleExternalSun('${eidJs}', 1)" />
+                <input type="checkbox" class="accent-amber-600" ${st.sun1 ? "checked" : ""} data-change-action="external-sun" data-emp-id="${eidAttr}" data-which="1" />
                 <span>Dom ${ctx.sun1Short}</span>
               </label>`
             : `<span class="text-[11px] text-slate-400 italic">Não se aplica (12x36 masc.)</span>`;
@@ -3536,7 +3545,7 @@ function renderExternalContinuityPanel() {
             ? emp.fixed_shift
               ? `<span class="text-[11px] text-indigo-700 font-medium">Turno fixo: ${esc(emp.fixed_shift)}</span>`
               : showShift12Pick
-                ? `<select class="border border-indigo-200 rounded-lg px-2 py-1 bg-white text-[11px]" onchange="setExternalLast12x36('${eidJs}', null, this.value)">
+                ? `<select class="border border-indigo-200 rounded-lg px-2 py-1 bg-white text-[11px]" data-change-action="external-last12-shift" data-emp-id="${eidAttr}">
                     ${shifts12.map((s) => `<option value="${esc(s.name)}" ${(st.lastShift12Name || shifts12[0].name) === s.name ? "selected" : ""}>${esc(s.name)} (${esc(s.start_hhmm)}–${esc(s.end_hhmm)})</option>`).join("")}
                   </select>`
                 : ""
@@ -3559,7 +3568,7 @@ function renderExternalContinuityPanel() {
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-[10px] uppercase font-bold text-slate-400">Último plantão:</span>
-                <select class="border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-[11px] font-medium" onchange="setExternalLast12x36('${eidJs}', this.value, null)">
+                <select class="border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-[11px] font-medium" data-change-action="external-last12-day" data-emp-id="${eidAttr}">
                   <option value="0" ${day12 === 0 ? "selected" : ""}>Folgou nos últimos 2 dias</option>
                   <option value="1" ${day12 === 1 ? "selected" : ""}>Trabalhou ontem (${d1Short})</option>
                   <option value="2" ${day12 === 2 ? "selected" : ""}>Trabalhou anteontem (${d2Short})</option>
@@ -3577,14 +3586,14 @@ function renderExternalContinuityPanel() {
           ? `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer select-none ${
               st.sun2 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
             }" title="Penúltimo domingo antes do início da escala">
-              <input type="checkbox" class="accent-amber-600" ${st.sun2 ? "checked" : ""} onchange="toggleExternalSun('${eidJs}', 2)" />
+              <input type="checkbox" class="accent-amber-600" ${st.sun2 ? "checked" : ""} data-change-action="external-sun" data-emp-id="${eidAttr}" data-which="2" />
               <span>Dom ${ctx.sun2Short}</span>
             </label>`
           : "";
       const sun1Toggle = `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer select-none ${
         st.sun1 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
       }" title="Último domingo antes do início da escala${ctx.sun1InPrev6Idx >= 0 ? " (sincronizado com os últimos 6 dias)" : ""}">
-        <input type="checkbox" class="accent-amber-600" ${st.sun1 ? "checked" : ""} onchange="toggleExternalSun('${eidJs}', 1)" />
+        <input type="checkbox" class="accent-amber-600" ${st.sun1 ? "checked" : ""} data-change-action="external-sun" data-emp-id="${eidAttr}" data-which="1" />
         <span>Dom ${ctx.sun1Short}</span>
       </label>`;
 
@@ -3599,7 +3608,7 @@ function renderExternalContinuityPanel() {
               ? "bg-amber-50/60 text-amber-900 border-amber-200 hover:bg-amber-100"
               : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100";
           const weekRing = dObj.isSameIsoWeek ? " ring-1 ring-teal-300" : "";
-          return `<button type="button" onclick="toggleExternalPrevDay('${eidJs}', ${dObj.idx})"
+          return `<button type="button" data-click-action="external-prev-day" data-emp-id="${eidAttr}" data-day-idx="${Number(dObj.idx)}"
             class="px-2 py-1 rounded-lg border text-[11px] leading-tight transition cursor-pointer${weekRing} ${cls}"
             title="${dObj.wdLabel} ${dObj.shortDate}${dObj.isSameIsoWeek ? " (mesma semana da 1ª semana da escala)" : ""}${dObj.isSunday ? " • sincronizado com domingo anterior" : ""}">
             ${dObj.wdLabel} ${dObj.shortDate}
@@ -3612,7 +3621,7 @@ function renderExternalContinuityPanel() {
         !emp.fixed_shift && workedRecent3 && shifts5.length > 0
           ? `<div class="flex items-center gap-1.5">
               <span class="text-[10px] uppercase font-bold text-slate-400">Último turno:</span>
-              <select class="border border-slate-300 rounded-lg px-2 py-1 bg-white text-[11px]" onchange="setExternalLastShift5x2('${eidJs}', this.value)">
+              <select class="border border-slate-300 rounded-lg px-2 py-1 bg-white text-[11px]" data-change-action="external-last-shift" data-emp-id="${eidAttr}">
                 <option value="">Não informar</option>
                 ${shifts5.map((s) => `<option value="${esc(s.name)}" ${st.lastShiftName === s.name ? "selected" : ""}>${esc(s.name)} (${esc(s.start_hhmm)}–${esc(s.end_hhmm)})</option>`).join("")}
               </select>
@@ -4984,7 +4993,7 @@ function renderConsistencyDetails(data) {
               <div class="inline-flex items-center gap-2 bg-white border border-red-200 rounded-lg px-2.5 py-1.5 text-xs">
                 <span class="font-bold text-red-900">${esc(m.name)}</span>
                 <span class="text-red-700">(${m.days_worked} dia(s))</span>
-                ${canEditCurrent() ? `<button type="button" onclick="limparTurnosFrentistaRemovido('${esc(m.id)}')" class="text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded cursor-pointer">Limpar para FOLGA</button>` : ""}
+                ${canEditCurrent() ? `<button type="button" data-click-action="clear-removed-employee" data-emp-id="${esc(m.id)}" class="text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded cursor-pointer">Limpar para FOLGA</button>` : ""}
               </div>
             `
             )
@@ -5227,7 +5236,7 @@ function renderScheduleMatrix() {
       const cellTitle = issueTitle || (isClosedDay ? "Posto fechado nesta data — sem operação" : canDirectEdit ? "Clique para alterar o turno ou folga" : dayLocked && canEditCurrent() ? "Dia já realizado — travado" : "");
 
       if (canDirectEdit) {
-        html += `<td class="p-1.5"><button type="button" onclick="openCellEditPopover(event, ${dIdx}, '${esc(emp.id)}')" title="${esc(cellTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:ring-2 hover:ring-teal-500/70 transition ${badge} ${ring}">${esc(val)}</button></td>`;
+        html += `<td class="p-1.5"><button type="button" data-click-action="cell-edit" data-day-idx="${Number(dIdx)}" data-emp-id="${esc(emp.id)}" title="${esc(cellTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:ring-2 hover:ring-teal-500/70 transition ${badge} ${ring}">${esc(val)}</button></td>`;
       } else {
         html += `<td class="p-1.5"><span title="${esc(cellTitle)}" class="inline-block px-2 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap ${badge} ${ring}">${esc(val)}</span></td>`;
       }
@@ -5243,7 +5252,7 @@ function renderScheduleMatrix() {
         html += `<td title="Posto fechado nesta data — cobertura mínima dispensada" class="p-1.5 text-center no-print"><span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">FECHADO</span></td>`;
       } else if (minIss && canEditCurrent() && activeScheduleId && !isDayLockedForRetification(day.date)) {
         const labelCnt = cov ? `${dispCnt}/${cov.min}` : `${dispCnt}`;
-        html += `<td class="p-1 text-center no-print"><button type="button" onclick="abrirAssistenteCobertura(${dIdx}, '${esc(s)}')" title="${esc(minIss.message)} — clique: quem pode cobrir?" class="px-2 py-0.5 rounded-md cursor-pointer hover:ring-2 hover:ring-red-500 bg-red-100 text-red-800 font-extrabold whitespace-nowrap">${labelCnt} <span class="text-[10px] underline">cobrir</span></button></td>`;
+        html += `<td class="p-1 text-center no-print"><button type="button" data-click-action="coverage-assistant" data-day-idx="${Number(dIdx)}" data-shift="${esc(s)}" title="${esc(minIss.message)} — clique: quem pode cobrir?" class="px-2 py-0.5 rounded-md cursor-pointer hover:ring-2 hover:ring-red-500 bg-red-100 text-red-800 font-extrabold whitespace-nowrap">${labelCnt} <span class="text-[10px] underline">cobrir</span></button></td>`;
       } else if (minIss) {
         html += `<td title="${esc(minIss.message)}" class="p-2 text-center no-print bg-red-100 text-red-800 font-extrabold">${dispCnt}</td>`;
       } else if (hasGoal) {
@@ -6248,7 +6257,7 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
       const absCount = (e.absences || []).length;
       const absCell = includeAbsencesCol
         ? `<td class="py-1.5 pr-2">
-            <button type="button" onclick="abrirFeriasParaFrentista('${esc(e.id)}')" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
+            <button type="button" data-click-action="employee-absences" data-emp-id="${esc(e.id)}" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
               Férias / Atest. (${absCount})
             </button>
           </td>`
@@ -7097,7 +7106,7 @@ function renderVacationSummaryAndList() {
               </div>
               <div class="text-slate-600">${formatBR(it.start)} a ${formatBR(it.end)} ${it.note ? `• <span class="text-slate-500">${esc(it.note)}</span>` : ""}</div>
             </div>
-            <button type="button" onclick="removerAusenciaPersistida('${esc(it.empId)}','${esc(it.start)}','${esc(it.end)}','${esc(it.type)}')"
+            <button type="button" data-click-action="remove-absence" data-emp-id="${esc(it.empId)}" data-start="${esc(it.start)}" data-end="${esc(it.end)}" data-type="${esc(it.type)}"
               class="text-xs font-semibold text-red-600 hover:text-red-800 px-2.5 py-1 rounded-lg hover:bg-red-50 cursor-pointer shrink-0">
               Remover
             </button>
@@ -7169,7 +7178,7 @@ function renderMedicalHistoryList() {
             </div>
             <div class="text-slate-600">${formatBR(it.start)} a ${formatBR(it.end)} ${it.note ? `• <span class="text-slate-500">${esc(it.note)}</span>` : ""}</div>
           </div>
-          <button type="button" onclick="removerAusenciaPersistida('${esc(it.empId)}','${esc(it.start)}','${esc(it.end)}','atestado','${esc(it.empName)}')"
+          <button type="button" data-click-action="remove-absence" data-emp-id="${esc(it.empId)}" data-start="${esc(it.start)}" data-end="${esc(it.end)}" data-type="atestado" data-emp-name="${esc(it.empName)}"
             class="text-xs font-semibold text-red-600 hover:text-red-800 px-2.5 py-1 rounded-lg hover:bg-red-100/70 cursor-pointer shrink-0">
             Remover
           </button>
@@ -7880,7 +7889,7 @@ function abrirModalResetSenha(id) {
     title: `Resetar Senha — ${username}`,
     bodyHtml: `
       <div class="space-y-2">
-        <label class="block text-xs font-semibold text-slate-700">Nova senha (mínimo 6 caracteres)</label>
+        <label class="block text-xs font-semibold text-slate-700">Nova senha (mínimo 8 caracteres)</label>
         <input id="modResetPw" type="password" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
       </div>
     `,
@@ -7891,8 +7900,8 @@ function abrirModalResetSenha(id) {
   });
   document.getElementById("btnDoResetPw").onclick = async () => {
     const nw = document.getElementById("modResetPw").value;
-    if (nw.length < 6) {
-      showToast("A senha deve ter no mínimo 6 caracteres.", "warning");
+    if (nw.length < 8) {
+      showToast("A senha deve ter no mínimo 8 caracteres.", "warning");
       return;
     }
     const res = await fetch(`/api/users/${id}/reset-password`, {
@@ -8461,7 +8470,7 @@ async function abrirAssistenteCobertura(dayIdx, shiftName) {
           ${c.new_errors.length ? `<div class="text-[11px] text-red-800 mt-0.5">${c.new_errors.slice(0, 2).map(esc).join("<br>")}</div>` : ""}
           ${c.new_warnings.length ? `<div class="text-[11px] text-amber-800 mt-0.5">${c.new_warnings.slice(0, 2).map(esc).join("<br>")}</div>` : ""}
         </div>
-        <button type="button" onclick="escalarCandidatoCobertura(${dayIdx}, '${esc(c.employee_id)}', '${esc(shiftName)}')" class="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold ${c.ok ? "bg-emerald-700 hover:bg-emerald-800 text-white" : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-50"} cursor-pointer">Escalar</button>
+        <button type="button" data-click-action="coverage-assign" data-day-idx="${Number(dayIdx)}" data-emp-id="${esc(c.employee_id)}" data-shift="${esc(shiftName)}" class="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold ${c.ok ? "bg-emerald-700 hover:bg-emerald-800 text-white" : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-50"} cursor-pointer">Escalar</button>
       </div>`
     )
     .join("");
@@ -8547,8 +8556,8 @@ async function abrirModalAppEquipe() {
           <div id="crewLink-${esc(e.employee_id)}"></div>
         </div>
         <div class="flex gap-1.5 shrink-0">
-          <button type="button" onclick="gerarLinkAppEquipe('${esc(e.employee_id)}', '${esc(e.name)}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">${e.has_link ? "Novo link" : "Gerar link"}</button>
-          ${e.has_link ? `<button type="button" onclick="revogarLinkAppEquipe('${esc(e.employee_id)}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-red-300 text-red-700 hover:bg-red-50 cursor-pointer">Revogar</button>` : ""}
+          <button type="button" data-click-action="crew-link-generate" data-emp-id="${esc(e.employee_id)}" data-emp-name="${esc(e.name)}" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white cursor-pointer">${e.has_link ? "Novo link" : "Gerar link"}</button>
+          ${e.has_link ? `<button type="button" data-click-action="crew-link-revoke" data-emp-id="${esc(e.employee_id)}" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-red-300 text-red-700 hover:bg-red-50 cursor-pointer">Revogar</button>` : ""}
         </div>
       </div>`
     )
@@ -8581,7 +8590,7 @@ async function gerarLinkAppEquipe(empId, empName) {
     box.innerHTML = `
       <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
         <input readonly value="${esc(url)}" class="w-64 max-w-full border border-slate-300 rounded px-2 py-1 text-[11px] font-mono bg-slate-50" onclick="this.select()" />
-        <button type="button" class="px-2 py-1 rounded bg-slate-900 text-white text-[11px] font-semibold cursor-pointer" onclick="navigator.clipboard?.writeText('${esc(url)}'); showToast('Link copiado!', 'success')">Copiar</button>
+        <button type="button" class="px-2 py-1 rounded bg-slate-900 text-white text-[11px] font-semibold cursor-pointer" data-click-action="copy-text" data-copy-text="${esc(url)}" data-copy-label="Link copiado!">Copiar</button>
         <a target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}" class="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold">WhatsApp</a>
       </div>
       <p class="text-[10px] text-slate-500 mt-0.5">O link só é exibido agora. Se perder, gere um novo.</p>`;
@@ -8953,7 +8962,7 @@ function _buildPixQrCardHtml(pixQr, options = {}) {
                 <textarea id="${esc(fieldId)}" readonly rows="3" onclick="this.select()" aria-label="Código Pix Copia e Cola"
                   class="pix-copy-paste-field w-full rounded-lg border border-teal-300 bg-white px-2.5 py-2 font-mono text-[11px] text-slate-800 select-all outline-none focus:border-teal-600">${esc(payload)}</textarea>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" onclick="copiarCodigoPix(this, '${esc(fieldId)}')"
+                  <button type="button" data-click-action="copy-pix" data-field-id="${esc(fieldId)}"
                     class="pix-copy-btn w-full sm:w-auto inline-flex items-center justify-center px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition cursor-pointer">
                     Copiar código Pix
                   </button>
@@ -9467,7 +9476,7 @@ function _buildBillingPlansHtml(bs, options = {}) {
                   ${(p.features || []).map((f) => `<li class="flex items-start gap-1.5"><span class="text-teal-700 font-bold">&#10003;</span><span>${esc(f)}</span></li>`).join("")}
                 </ul>
               </div>
-              <button type="button" ${tooSmall ? "disabled" : ""} onclick="abrirCheckoutAsaas('${esc(p.id)}', '${cycle}')"
+              <button type="button" ${tooSmall ? "disabled" : ""} data-click-action="checkout-plan" data-plan-id="${esc(p.id)}" data-cycle="${esc(cycle)}"
                 class="w-full py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
                   tooSmall
                     ? "bg-slate-200 text-slate-500 cursor-not-allowed"
@@ -9930,7 +9939,7 @@ function abrirCheckoutAsaas(planId, cycle) {
                         class="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
                         Abrir Fatura / Pagar &rarr;
                       </a>
-                      <button type="button" onclick="_copyTextWithToast('${esc(data.invoice_url)}', 'Link da fatura copiado!')"
+                      <button type="button" data-click-action="copy-text" data-copy-text="${esc(data.invoice_url)}" data-copy-label="Link da fatura copiado!"
                         class="px-3 py-2 rounded-lg bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold cursor-pointer">
                         Copiar Link
                       </button>
@@ -11351,7 +11360,7 @@ function renderSuperadminBetaCoupons() {
           <div class="text-[10px] font-mono text-slate-500 break-all">${esc(fullUrl)}</div>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
-          <button type="button" onclick="_copyTextWithToast('${esc(fullUrl)}', 'Link de convite copiado!')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-semibold cursor-pointer">Copiar Link</button>
+          <button type="button" data-click-action="copy-text" data-copy-text="${esc(fullUrl)}" data-copy-label="Link de convite copiado!" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-semibold cursor-pointer">Copiar Link</button>
           <button type="button" onclick="alternarCupomBetaAtivo(${c.id}, ${!c.active})" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold cursor-pointer">${c.active ? "Desativar" : "Ativar"}</button>
           <button type="button" onclick="excluirCupomBetaSuperadmin(${c.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>
         </div>
@@ -11403,8 +11412,8 @@ async function gerarCupomBetaSuperadmin() {
       <div class="font-bold">Cupom Beta gerado com sucesso!</div>
       <div class="flex flex-wrap items-center gap-2">
         <code class="font-mono text-sm font-extrabold bg-white px-2 py-1 rounded border border-emerald-200">${esc(body.code)}</code>
-        <button type="button" onclick="_copyTextWithToast('${esc(body.code)}', 'Código copiado!')" class="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold cursor-pointer">Copiar código</button>
-        <button type="button" onclick="_copyTextWithToast('${esc(fullUrl)}', 'Link de convite copiado!')" class="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer">Copiar link de convite</button>
+        <button type="button" data-click-action="copy-text" data-copy-text="${esc(body.code)}" data-copy-label="Código copiado!" class="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold cursor-pointer">Copiar código</button>
+        <button type="button" data-click-action="copy-text" data-copy-text="${esc(fullUrl)}" data-copy-label="Link de convite copiado!" class="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer">Copiar link de convite</button>
       </div>
       <div class="text-[11px] font-mono break-all text-emerald-900">${esc(fullUrl)}</div>
       <div class="text-[11px] text-emerald-900">Resgate até <strong>${esc(formatBR(body.valid_until))}</strong> • Cortesia de <strong>${body.complimentary_days} dias</strong> após cadastro • Até <strong>${body.max_uses}</strong> uso(s).</div>
@@ -11847,6 +11856,45 @@ function renderSuperadminLegalAcceptances() {
       </tbody>
     </table>
   `;
+}
+
+/* Ações delegadas: valores vindos do banco (nomes, IDs, turnos, URLs) vão em data-* escapados como
+   atributo HTML e nunca são interpolados dentro de JavaScript inline (onclick="fn('...')"), onde o
+   navegador decodificaria &#39; de volta para aspas e executaria o conteúdo. */
+const DELEGATED_CLICK_ACTIONS = {
+  "external-prev-day": (el) => toggleExternalPrevDay(el.dataset.empId, Number(el.dataset.dayIdx)),
+  "clear-removed-employee": (el) => limparTurnosFrentistaRemovido(el.dataset.empId),
+  "cell-edit": (el, ev) => openCellEditPopover(ev, Number(el.dataset.dayIdx), el.dataset.empId),
+  "coverage-assistant": (el) => abrirAssistenteCobertura(Number(el.dataset.dayIdx), el.dataset.shift),
+  "employee-absences": (el) => abrirFeriasParaFrentista(el.dataset.empId),
+  "remove-absence": (el) =>
+    removerAusenciaPersistida(el.dataset.empId, el.dataset.start, el.dataset.end, el.dataset.type, el.dataset.empName),
+  "coverage-assign": (el) => escalarCandidatoCobertura(Number(el.dataset.dayIdx), el.dataset.empId, el.dataset.shift),
+  "crew-link-generate": (el) => gerarLinkAppEquipe(el.dataset.empId, el.dataset.empName),
+  "crew-link-revoke": (el) => revogarLinkAppEquipe(el.dataset.empId),
+  "copy-text": (el) => _copyTextWithToast(el.dataset.copyText, el.dataset.copyLabel || "Copiado!"),
+  "copy-pix": (el) => copiarCodigoPix(el, el.dataset.fieldId),
+  "checkout-plan": (el) => abrirCheckoutAsaas(el.dataset.planId, el.dataset.cycle),
+};
+
+const DELEGATED_CHANGE_ACTIONS = {
+  "external-sun": (el) => toggleExternalSun(el.dataset.empId, Number(el.dataset.which)),
+  "external-last12-shift": (el) => setExternalLast12x36(el.dataset.empId, null, el.value),
+  "external-last12-day": (el) => setExternalLast12x36(el.dataset.empId, el.value, null),
+  "external-last-shift": (el) => setExternalLastShift5x2(el.dataset.empId, el.value),
+};
+
+function _dispatchDelegatedAction(ev, attr, registry) {
+  const el = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(`[${attr}]`) : null;
+  if (!el || el.disabled) return;
+  const fn = registry[el.getAttribute(attr)];
+  if (typeof fn === "function") fn(el, ev);
+}
+
+// No <body> (e não no document) para que ev.stopPropagation() do popover impeça o "clique fora" abaixo.
+if (typeof document !== "undefined" && document.body && typeof document.body.addEventListener === "function") {
+  document.body.addEventListener("click", (ev) => _dispatchDelegatedAction(ev, "data-click-action", DELEGATED_CLICK_ACTIONS));
+  document.body.addEventListener("change", (ev) => _dispatchDelegatedAction(ev, "data-change-action", DELEGATED_CHANGE_ACTIONS));
 }
 
 // Fechar modais e popover com ESC ou clique fora

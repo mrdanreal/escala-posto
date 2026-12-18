@@ -276,8 +276,56 @@ class _PostgresConnectionWrapper:
             self._conn.close()
 
 
+APP_SECRET_PLACEHOLDER = "troque-por-um-segredo-aleatorio-de-64-caracteres-hex"
+MIN_APP_SECRET_LENGTH = 32
+MIN_ADMIN_INITIAL_PASSWORD_LENGTH = 10
+_WEAK_ADMIN_INITIAL_PASSWORDS = frozenset({"admin123", "troque-por-uma-senha-forte"})
+
+
+class InsecureProductionConfigError(RuntimeError):
+    pass
+
+
+def is_production_database() -> bool:
+    return bool((os.environ.get("DATABASE_URL") or DATABASE_URL or "").strip())
+
+
+def validate_production_app_secret(raw_secret: Optional[str]) -> None:
+    value = (raw_secret or "").strip()
+    if not value:
+        raise InsecureProductionConfigError(
+            "APP_SECRET ausente: com DATABASE_URL definido (produção) o segredo de sessão é obrigatório. "
+            "Gere com: python -c \"import secrets; print(secrets.token_hex(32))\""
+        )
+    if value == APP_SECRET_PLACEHOLDER:
+        raise InsecureProductionConfigError(
+            "APP_SECRET ainda é o placeholder do .env.example. Defina um segredo aleatório próprio."
+        )
+    if len(value) < MIN_APP_SECRET_LENGTH:
+        raise InsecureProductionConfigError(
+            f"APP_SECRET muito curto ({len(value)} caracteres): o mínimo em produção é {MIN_APP_SECRET_LENGTH}."
+        )
+
+
+def validate_production_admin_initial_password(raw_password: Optional[str]) -> None:
+    value = (raw_password or "").strip()
+    if not value:
+        raise InsecureProductionConfigError(
+            "ADMIN_INITIAL_PASSWORD ausente e não há superadmin no banco: defina uma senha forte "
+            f"(mínimo {MIN_ADMIN_INITIAL_PASSWORD_LENGTH} caracteres) antes do primeiro boot em produção."
+        )
+    if value.lower() in _WEAK_ADMIN_INITIAL_PASSWORDS or len(value) < MIN_ADMIN_INITIAL_PASSWORD_LENGTH:
+        raise InsecureProductionConfigError(
+            "ADMIN_INITIAL_PASSWORD fraca: use ao menos "
+            f"{MIN_ADMIN_INITIAL_PASSWORD_LENGTH} caracteres e nunca 'admin123' ou o placeholder do .env.example."
+        )
+
+
 def get_app_secret() -> bytes:
     env = os.environ.get("APP_SECRET")
+    if is_production_database():
+        validate_production_app_secret(env)
+        return env.encode("utf-8")
     if env:
         return env.encode("utf-8")
     if os.path.exists(SECRET_FILE):
@@ -438,6 +486,8 @@ def _migrate_sqlite_users_role_check_if_needed() -> None:
 
 
 def init_db():
+    if is_production_database():
+        validate_production_app_secret(os.environ.get("APP_SECRET"))
     _migrate_sqlite_users_role_check_if_needed()
 
     with get_conn() as conn:
@@ -934,6 +984,8 @@ def init_db():
         env_pw = (os.environ.get("ADMIN_INITIAL_PASSWORD") or "").strip()
         u_row = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
         if u_row["c"] == 0:
+            if is_production_database():
+                validate_production_admin_initial_password(env_pw)
             initial_pw = env_pw or "admin123"
             must_change = 1 if initial_pw == "admin123" else 0
             conn.execute(
