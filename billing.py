@@ -31,6 +31,9 @@ BILLING_PLANS: dict[str, dict[str, Any]] = {
         "name": "Posto Único",
         "tagline": "Para dono de 1 posto independente",
         "max_stations": 1,
+        "max_employees_per_station": 30,
+        "max_shifts_per_station": 10,
+        "max_distinct_employees_30d": 45,
         "monthly_price": 149.00,
         "yearly_monthly_equivalent": 119.00,
         "yearly_price": 1428.00,
@@ -48,6 +51,9 @@ BILLING_PLANS: dict[str, dict[str, Any]] = {
         "name": "Rede (até 5 postos)",
         "tagline": "Mais popular para pequenas e médias redes",
         "max_stations": 5,
+        "max_employees_per_station": 50,
+        "max_shifts_per_station": 12,
+        "max_distinct_employees_30d": 75,
         "monthly_price": 499.00,
         "yearly_monthly_equivalent": 399.00,
         "yearly_price": 4788.00,
@@ -60,6 +66,33 @@ BILLING_PLANS: dict[str, dict[str, Any]] = {
             "Webhooks HMAC-SHA256, API Pull e envio automático",
             "Suporte prioritário para rede e contabilidade",
         ],
+    },
+}
+
+PLAN_LIMITS: dict[str, dict[str, int]] = {
+    "trial": {
+        "max_stations": 1,
+        "max_employees_per_station": 30,
+        "max_shifts_per_station": 10,
+        "max_distinct_employees_30d": 45,
+    },
+    "posto_unico": {
+        "max_stations": 1,
+        "max_employees_per_station": 30,
+        "max_shifts_per_station": 10,
+        "max_distinct_employees_30d": 45,
+    },
+    "rede": {
+        "max_stations": 5,
+        "max_employees_per_station": 50,
+        "max_shifts_per_station": 12,
+        "max_distinct_employees_30d": 75,
+    },
+    "corporativo": {
+        "max_stations": 20,
+        "max_employees_per_station": 100,
+        "max_shifts_per_station": 20,
+        "max_distinct_employees_30d": 150,
     },
 }
 
@@ -83,6 +116,34 @@ class AsaasAPIError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.errors = errors or []
+
+
+def is_invalid_customer_error(exc: AsaasAPIError) -> bool:
+    """Identifica erros 400/404 do provedor que indicam cliente inexistente/removido ou de outro ambiente."""
+    if exc.status_code == 404:
+        return True
+    if exc.status_code != 400:
+        return False
+    hints = (
+        "customer",
+        "cliente",
+        "not_found",
+        "not found",
+        "não encontrado",
+        "nao encontrado",
+        "inexist",
+        "remov",
+    )
+    if exc.errors:
+        for err in exc.errors:
+            if not isinstance(err, dict):
+                continue
+            combined = f"{err.get('code') or ''} {err.get('description') or ''}".lower()
+            if any(h in combined for h in hints):
+                return True
+        return False
+    low_msg = str(exc).lower()
+    return any(h in low_msg for h in (*hints, "inválid", "invalid", "http 400"))
 
 
 def get_asaas_env() -> str:
@@ -178,6 +239,12 @@ def sanitize_base64_image(raw: Any) -> str:
 
 def list_billing_plans() -> list[dict[str, Any]]:
     return [dict(BILLING_PLANS["posto_unico"]), dict(BILLING_PLANS["rede"])]
+
+
+def get_plan_limits(plan: Optional[str]) -> dict[str, int]:
+    """Retorna os limites operacionais do plano (postos, frentistas/posto, turnos/posto e pessoas distintas em 30d)."""
+    key = (plan or "trial").strip().lower()
+    return dict(PLAN_LIMITS.get(key) or PLAN_LIMITS["posto_unico"])
 
 
 def get_plan_charge_spec(plan_id: str, cycle: str = "monthly") -> dict[str, Any]:
