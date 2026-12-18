@@ -16,6 +16,13 @@ ASAAS_BASE_URLS: dict[str, str] = {
 }
 
 ALLOWED_BILLING_TYPES = frozenset({"PIX", "BOLETO", "CREDIT_CARD", "UNDEFINED"})
+CANONICAL_BILLING_TYPES: tuple[str, ...] = ("PIX", "BOLETO", "CREDIT_CARD")
+_CONFIGURABLE_BILLING_TYPES = frozenset(CANONICAL_BILLING_TYPES)
+BILLING_TYPE_LABELS: dict[str, str] = {
+    "PIX": "Pix",
+    "BOLETO": "Boleto Bancário",
+    "CREDIT_CARD": "Cartão de Crédito",
+}
 ALLOWED_BILLING_CYCLES = frozenset({"monthly", "yearly"})
 
 BILLING_PLANS: dict[str, dict[str, Any]] = {
@@ -102,6 +109,26 @@ def is_asaas_nfse_enabled() -> bool:
     return (os.environ.get("ASAAS_EMIT_NFSE") or "false").strip().lower() in ("1", "true", "yes", "on")
 
 
+def get_allowed_billing_types() -> tuple[str, ...]:
+    """Retorna os métodos de pagamento habilitados em ordem canônica (PIX, BOLETO, CREDIT_CARD).
+
+    Lê a variável de ambiente BILLING_ALLOWED_METHODS (padrão: "PIX"), normaliza
+    maiúsculas/espaços, remove duplicatas mantendo a ordem canônica e faz fallback
+    seguro para ("PIX",) quando vazia ou sem nenhum método válido.
+    """
+    raw = (os.environ.get("BILLING_ALLOWED_METHODS") or "").strip()
+    if not raw:
+        return ("PIX",)
+    seen: set[str] = set()
+    for token in raw.split(","):
+        normalized = token.strip().upper()
+        if normalized in _CONFIGURABLE_BILLING_TYPES:
+            seen.add(normalized)
+    if not seen:
+        return ("PIX",)
+    return tuple(bt for bt in CANONICAL_BILLING_TYPES if bt in seen)
+
+
 def get_asaas_provider_info() -> dict[str, Any]:
     env = get_asaas_env()
     return {
@@ -111,6 +138,7 @@ def get_asaas_provider_info() -> dict[str, Any]:
         "configured": bool(get_asaas_api_key()),
         "webhook_configured": bool(get_asaas_webhook_token()),
         "emit_nfse": is_asaas_nfse_enabled(),
+        "allowed_billing_types": list(get_allowed_billing_types()),
     }
 
 

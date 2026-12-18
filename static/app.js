@@ -8982,6 +8982,65 @@ function _formatBRL(v) {
   return `R$ ${n.toFixed(2).replace(".", ",")}`;
 }
 
+const BILLING_METHOD_ORDER = ["PIX", "BOLETO", "CREDIT_CARD"];
+const BILLING_METHOD_META = {
+  PIX: {
+    optionLabel: "Pix Recorrente (compensação imediata)",
+    shortLabel: "Pix",
+    detailLabel: "Pix com QR Code na tela",
+    singleTitle: "Pix Recorrente",
+    singleDesc: "Pagamento via Pix com QR Code direto no app e liberação imediata.",
+    singleBadge: "Liberação imediata",
+  },
+  BOLETO: {
+    optionLabel: "Boleto Bancário",
+    shortLabel: "Boleto",
+    detailLabel: "Boleto",
+    singleTitle: "Boleto Bancário",
+    singleDesc: "Pagamento via boleto bancário com compensação automática.",
+    singleBadge: "",
+  },
+  CREDIT_CARD: {
+    optionLabel: "Cartão de Crédito",
+    shortLabel: "Cartão",
+    detailLabel: "Cartão",
+    singleTitle: "Cartão de Crédito",
+    singleDesc: "Pagamento recorrente via cartão de crédito.",
+    singleBadge: "",
+  },
+};
+
+function _getAllowedBillingTypes(bs) {
+  const raw = Array.isArray(bs?.allowed_billing_types) ? bs.allowed_billing_types : [];
+  const valid = new Set(
+    raw
+      .map((item) => String(item || "").trim().toUpperCase())
+      .filter((item) => BILLING_METHOD_ORDER.includes(item))
+  );
+  if (!valid.size) return ["PIX"];
+  return BILLING_METHOD_ORDER.filter((bt) => valid.has(bt));
+}
+
+function _formatAllowedMethodsList(allowedTypes, options = {}) {
+  const list = Array.isArray(allowedTypes) && allowedTypes.length ? allowedTypes : ["PIX"];
+  const labels = list.map((bt) => {
+    const meta = BILLING_METHOD_META[bt];
+    if (!meta) return bt;
+    return options.pixDetail && bt === "PIX" ? meta.detailLabel : meta.shortLabel;
+  });
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) return `${labels[0]} ou ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")} ou ${labels[labels.length - 1]}`;
+}
+
+function _formatBillingSubtitle(allowedTypes) {
+  const list = Array.isArray(allowedTypes) && allowedTypes.length ? allowedTypes : ["PIX"];
+  if (list.length === 1 && list[0] === "PIX") {
+    return "Acompanhe o status do seu plano, cortesia beta ou assinatura recorrente — pagamento via Pix com QR Code direto no app e liberação imediata.";
+  }
+  return `Acompanhe o status do seu plano, cortesia beta ou assinatura recorrente (${_formatAllowedMethodsList(list, { pixDetail: true })}).`;
+}
+
 function _formatPaymentMethodLabel(method) {
   const key = String(method || "").trim().toUpperCase();
   const labels = {
@@ -9051,6 +9110,7 @@ function _computeBillingRenderSignature(bs) {
     provider.invoice_url || "",
     provider.payment_method || "",
     bs.pending_billing_type || "",
+    _getAllowedBillingTypes(bs).join(","),
     provider.cycle || "",
     provider.last_event || "",
     !!comp.active,
@@ -9326,6 +9386,15 @@ function _buildBillingPlansHtml(bs, options = {}) {
   const isMigrate = !!options.isMigration;
   const targetContainer = options.containerId || "adminBillingBody";
   const stCount = Number(bs.station_count || 1);
+  const allowedTypes = _getAllowedBillingTypes(bs);
+  const isPixOnly = allowedTypes.length === 1 && allowedTypes[0] === "PIX";
+  const planHeading = isMigrate
+    ? isPixOnly
+      ? "Escolha o plano para migrar — Pagamento via Pix com liberação imediata"
+      : "Escolha o plano para migrar"
+    : isPixOnly
+      ? "Escolha seu plano — Pagamento via Pix com QR Code direto no app e liberação imediata"
+      : `Escolha seu plano — ${_formatAllowedMethodsList(allowedTypes)}`;
 
   return `
     <div class="space-y-3 pt-2">
@@ -9337,7 +9406,7 @@ function _buildBillingPlansHtml(bs, options = {}) {
           : ""
       }
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="text-xs font-bold text-slate-800">${isMigrate ? "Escolha o plano para migrar" : "Escolha seu plano — Pix, Boleto ou Cartão"}</div>
+        <div class="text-xs font-bold text-slate-800">${esc(planHeading)}</div>
         <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-semibold">
           <button type="button" onclick="setBillingCycle('monthly', '${targetContainer}', ${isMigrate})"
             class="px-2.5 py-1 rounded-md cursor-pointer ${cycle === "monthly" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}">
@@ -9614,6 +9683,10 @@ function _buildBillingStatusHtml(bs, options = {}) {
 function renderBillingPanel(containerId = "adminBillingBody", options = {}) {
   const el = document.getElementById(containerId);
   if (!el || !billingStatusCache) return;
+  const subEl = document.getElementById("adminBillingSubtitle");
+  if (subEl) {
+    subEl.textContent = _formatBillingSubtitle(_getAllowedBillingTypes(billingStatusCache));
+  }
   el.innerHTML = _buildBillingStatusHtml(billingStatusCache, { ...options, containerId });
 }
 
@@ -9659,6 +9732,36 @@ function abrirCheckoutAsaas(planId, cycle) {
   const value = isYearly ? planObj.yearly_price : planObj.monthly_price;
   const orgName = bs?.organization?.name || "";
   const defaultEmail = currentUser?.email || "";
+  const allowedTypes = _getAllowedBillingTypes(bs);
+  const defaultMethod = allowedTypes[0] || "PIX";
+  const isSingleMethod = allowedTypes.length === 1;
+  const singleMeta = BILLING_METHOD_META[defaultMethod] || BILLING_METHOD_META.PIX;
+
+  const paymentMethodFieldHtml = isSingleMethod
+    ? `
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Forma de pagamento</label>
+          <input type="hidden" id="asaasPayMethod" value="${esc(defaultMethod)}" />
+          <div data-billing-single-method="${esc(defaultMethod)}" class="rounded-lg border border-teal-200 bg-teal-50/50 px-3 py-2 text-xs text-teal-950 flex items-center justify-between gap-2">
+            <div>
+              <div class="font-bold">${esc(singleMeta.singleTitle)}</div>
+              <div class="text-[11px] text-teal-800">${esc(singleMeta.singleDesc)}</div>
+            </div>
+            ${singleMeta.singleBadge ? `<span class="px-2 py-0.5 rounded-full bg-teal-700 text-white text-[10px] font-bold shrink-0">${esc(singleMeta.singleBadge)}</span>` : ""}
+          </div>
+        </div>`
+    : `
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Forma de pagamento *</label>
+          <select id="asaasPayMethod" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600 font-semibold">
+            ${allowedTypes
+              .map((bt) => {
+                const meta = BILLING_METHOD_META[bt];
+                return `<option value="${esc(bt)}">${esc(meta ? meta.optionLabel : bt)}</option>`;
+              })
+              .join("")}
+          </select>
+        </div>`;
 
   openGenericModal({
     title: `Assinar ${planObj.name} — ${isYearly ? "Anual (-20%)" : "Mensal"}`,
@@ -9668,14 +9771,7 @@ function abrirCheckoutAsaas(planId, cycle) {
           <div class="font-bold">${esc(planObj.name)} • ${isYearly ? "Ciclo Anual" : "Ciclo Mensal"}</div>
           <div class="mt-0.5">Valor da cobrança recorrente: <strong>${esc(_formatBRL(value))}</strong>${isYearly ? ` (equivale a ${_formatBRL(planObj.yearly_monthly_equivalent)}/mês)` : "/mês"}</div>
         </div>
-        <div>
-          <label class="block font-semibold text-slate-700 mb-1">Forma de pagamento *</label>
-          <select id="asaasPayMethod" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white outline-none focus:border-teal-600 font-semibold">
-            <option value="PIX">Pix Recorrente (compensação imediata)</option>
-            <option value="BOLETO">Boleto Bancário</option>
-            <option value="CREDIT_CARD">Cartão de Crédito</option>
-          </select>
-        </div>
+        ${paymentMethodFieldHtml}
         <div>
           <label class="block font-semibold text-slate-700 mb-1">Nome / Razão Social *</label>
           <input id="asaasPayerName" value="${esc(orgName)}" class="w-full border border-slate-300 rounded-lg px-2.5 py-2 outline-none focus:border-teal-600" />
@@ -9702,28 +9798,35 @@ function abrirCheckoutAsaas(planId, cycle) {
 
   const payMethodEl = document.getElementById("asaasPayMethod");
   if (payMethodEl) {
-    payMethodEl.onchange = () => {
-      _clearBillingPixQrState();
-      const resBox = document.getElementById("asaasCheckoutResult");
-      if (resBox) {
-        resBox.innerHTML = "";
-        resBox.classList.add("hidden");
-      }
-      const btn = document.getElementById("btnConfirmAsaasSub");
-      if (btn) btn.classList.remove("hidden");
-      const box = document.querySelector("#genericModal > div");
-      if (box) {
-        box.classList.remove("max-w-xl");
-        box.classList.add("max-w-md");
-      }
-      renderBillingPanel("adminBillingBody");
-    };
+    const currentMethod = String(payMethodEl.value || "").trim().toUpperCase();
+    if (!allowedTypes.includes(currentMethod)) {
+      payMethodEl.value = defaultMethod;
+    }
+    if (!isSingleMethod) {
+      payMethodEl.onchange = () => {
+        _clearBillingPixQrState();
+        const resBox = document.getElementById("asaasCheckoutResult");
+        if (resBox) {
+          resBox.innerHTML = "";
+          resBox.classList.add("hidden");
+        }
+        const btn = document.getElementById("btnConfirmAsaasSub");
+        if (btn) btn.classList.remove("hidden");
+        const box = document.querySelector("#genericModal > div");
+        if (box) {
+          box.classList.remove("max-w-xl");
+          box.classList.add("max-w-md");
+        }
+        renderBillingPanel("adminBillingBody");
+      };
+    }
   }
 
   document.getElementById("btnConfirmAsaasSub").onclick = async () => {
     const btn = document.getElementById("btnConfirmAsaasSub");
     const resBox = document.getElementById("asaasCheckoutResult");
-    const selectedBillingType = String(document.getElementById("asaasPayMethod").value || "PIX").trim().toUpperCase();
+    const rawBillingType = String(document.getElementById("asaasPayMethod")?.value || defaultMethod).trim().toUpperCase();
+    const selectedBillingType = allowedTypes.includes(rawBillingType) ? rawBillingType : defaultMethod;
     if (selectedBillingType !== "PIX") {
       _clearBillingPixQrState();
     }
@@ -11567,7 +11670,7 @@ function renderSuperadminSettings() {
     infra.innerHTML = `
       <div><strong>Banco de dados ativo:</strong> <code>${esc(s.db_backend || "sqlite")}</code></div>
       <div><strong>Provedor de e-mail transacional:</strong> <code>${esc(ep.provider || "log_fallback")}</code> (${ep.configured ? "configurado" : "fallback log/dev"}) • Remetente: <code>${esc(ep.mail_from || "")}</code></div>
-      <div><strong>Provedor de pagamento:</strong> <code>${esc(asaas.env || "sandbox")}</code> (${asaas.configured ? "Chave de API OK" : "chave de API pendente"} • Webhook: ${asaas.webhook_configured ? "configurado" : "não configurado"} • NFS-e: ${asaas.emit_nfse ? "ativa" : "desativada"})</div>
+      <div><strong>Provedor de pagamento:</strong> <code>${esc(asaas.env || "sandbox")}</code> (${asaas.configured ? "Chave de API OK" : "chave de API pendente"} • Webhook: ${asaas.webhook_configured ? "configurado" : "não configurado"} • NFS-e: ${asaas.emit_nfse ? "ativa" : "desativada"} • Métodos: <code>${esc((asaas.allowed_billing_types || ["PIX"]).join(", "))}</code>)</div>
     `;
   }
 }

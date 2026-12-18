@@ -94,6 +94,40 @@
     });
   }
 
+  function applyAllowedBillingMethods(cfg) {
+    if (!cfg || !Array.isArray(cfg.allowed_billing_types)) return;
+    const canonical = ["PIX", "BOLETO", "CREDIT_CARD"];
+    const valid = new Set(
+      cfg.allowed_billing_types
+        .map((item) => String(item || "").trim().toUpperCase())
+        .filter((item) => canonical.includes(item))
+    );
+    const allowed = valid.size ? canonical.filter((bt) => valid.has(bt)) : ["PIX"];
+    const isPixOnly = allowed.length === 1 && allowed[0] === "PIX";
+
+    const shortLabels = { PIX: "Pix (com QR Code no app)", BOLETO: "Boleto", CREDIT_CARD: "Cartão" };
+    const faqLabels = { PIX: "Pix (liberação imediata)", BOLETO: "Boleto", CREDIT_CARD: "Cartão" };
+    const joinPt = (items) => {
+      if (items.length === 1) return items[0];
+      if (items.length === 2) return `${items[0]} ou ${items[1]}`;
+      return `${items.slice(0, -1).join(", ")} ou ${items[items.length - 1]}`;
+    };
+
+    const planNote = isPixOnly
+      ? "Pagamento via Pix com QR Code direto no app e liberação imediata."
+      : `Pagamento recorrente via ${joinPt(allowed.map((bt) => shortLabels[bt] || bt))}.`;
+    const faqNote = isPixOnly
+      ? "a assinatura é ativada via Pix com QR Code direto no app e liberação imediata"
+      : `a assinatura pode ser ativada via ${joinPt(allowed.map((bt) => faqLabels[bt] || bt))}`;
+
+    document.querySelectorAll("[data-billing-methods-note]").forEach((el) => {
+      el.textContent = planNote;
+    });
+    document.querySelectorAll("[data-billing-faq-note]").forEach((el) => {
+      el.textContent = faqNote;
+    });
+  }
+
   function applyWaitlistLandingCtas(cfg) {
     if (!cfg || !cfg.signup_limit_reached || cfg.public_signup_enabled === false) return;
     const links = document.querySelectorAll('a[href="/app#signup"]');
@@ -113,6 +147,7 @@
       if (!res.ok) return;
       const cfg = await res.json();
       applyDynamicTrialDays(cfg);
+      applyAllowedBillingMethods(cfg);
       applyWaitlistLandingCtas(cfg);
       const email = (cfg && cfg.support_email || "").trim();
       if (!email) return;
