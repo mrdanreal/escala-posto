@@ -314,6 +314,20 @@ def clean_cpf_cnpj(raw: Optional[str]) -> str:
     return re.sub(r"\D+", "", raw or "")
 
 
+def customer_belongs_to_other_org(customer: dict[str, Any], expected_external_reference: str) -> bool:
+    """Retorna True se o cliente remoto possuir externalReference vinculada a outra organização."""
+    expected_org_id = parse_external_reference(expected_external_reference).get("org_id")
+    if expected_org_id is None:
+        return False
+    cust_ref = str((customer or {}).get("externalReference") or "").strip()
+    if not cust_ref:
+        return False
+    cust_org_id = parse_external_reference(cust_ref).get("org_id")
+    if cust_org_id is not None and cust_org_id != expected_org_id:
+        return True
+    return False
+
+
 class AsaasClient:
     """Cliente HTTP enxuto para a API v3 do Asaas (sandbox e produção)."""
 
@@ -405,20 +419,34 @@ class AsaasClient:
         cpf_cnpj: str = "",
         external_reference: str = "",
     ) -> Optional[dict[str, Any]]:
-        queries: list[dict[str, str]] = []
-        if external_reference.strip():
-            queries.append({"externalReference": external_reference.strip()})
+        queries: list[tuple[dict[str, str], int]] = []
+        ext_ref_clean = external_reference.strip()
+        if ext_ref_clean:
+            queries.append(({"externalReference": ext_ref_clean}, 1))
         digits = clean_cpf_cnpj(cpf_cnpj)
         if digits:
-            queries.append({"cpfCnpj": digits})
+            queries.append(({"cpfCnpj": digits}, 10))
         if email.strip():
-            queries.append({"email": email.strip().lower()})
+            queries.append(({"email": email.strip().lower()}, 10))
 
-        for q in queries:
-            res = self._request("GET", "/customers", params={**q, "limit": 1})
+        for q, lim in queries:
+            res = self._request("GET", "/customers", params={**q, "limit": lim})
             items = res.get("data") if isinstance(res, dict) else None
-            if isinstance(items, list) and items:
-                return items[0]
+            if not isinstance(items, list) or not items:
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if ext_ref_clean and customer_belongs_to_other_org(item, ext_ref_clean):
+                    logger.warning(
+                        "Ignoring Asaas customer %s matched by %s because externalReference=%s belongs to another org (expected %s).",
+                        item.get("id"),
+                        list(q.keys()),
+                        item.get("externalReference"),
+                        ext_ref_clean,
+                    )
+                    continue
+                return item
         return None
 
     def create_customer(
