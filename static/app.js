@@ -3484,10 +3484,21 @@ function renderExternalContinuityPanel() {
     subEl.textContent =
       carryoverMode === "auto"
         ? `Pré-preenchido com a escala anterior encerrada em ${formatBR(lastCarryoverData?.source_end_date)}. Ajuste apenas se houve alguma exceção de última hora.`
-        : `Marque abaixo quem trabalhou nos últimos domingos e dias antes de ${formatBR(startIso)}. Quem começou agora ou folgou pode ficar desmarcado.`;
+        : `Informe abaixo o que cada frentista fez nos dias antes de ${formatBR(startIso)}.`;
   }
 
   syncEmployeeContinuityFromState();
+
+  const has12 = !employees.length || employees.some((e) => (e.work_regime || "5x2") === "12x36");
+  const has5 = !employees.length || employees.some((e) => (e.work_regime || "5x2") !== "12x36");
+  for (const [id, show] of [
+    ["wizContinuityTip5x2", has5],
+    ["wizContinuityLegend5x2", has5],
+    ["wizContinuityTip12x36", has12],
+    ["wizContinuityLegend12x36", has12],
+  ]) {
+    document.getElementById(id)?.classList.toggle("hidden", !show);
+  }
 
   const feasWarnings = validateCarryoverFeasibility();
   if (warnEl) {
@@ -3543,7 +3554,7 @@ function renderExternalContinuityPanel() {
             : "";
 
         return `
-          <div class="bg-white border border-indigo-200/80 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="bg-white border-2 border-indigo-300 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div class="min-w-[170px]">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="font-bold text-xs text-slate-900">${esc(emp.name)}</span>
@@ -3598,7 +3609,7 @@ function renderExternalContinuityPanel() {
             : dObj.isSunday
               ? "bg-amber-50/60 text-amber-900 border-amber-200 hover:bg-amber-100"
               : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100";
-          const weekRing = dObj.isSameIsoWeek ? " ring-1 ring-teal-300" : "";
+          const weekRing = dObj.isSameIsoWeek ? " ring-2 ring-teal-400" : "";
           return `<button type="button" onclick="toggleExternalPrevDay('${eidJs}', ${dObj.idx})"
             class="px-2 py-1 rounded-lg border text-[11px] leading-tight transition cursor-pointer${weekRing} ${cls}"
             title="${dObj.wdLabel} ${dObj.shortDate}${dObj.isSameIsoWeek ? " (mesma semana da 1ª semana da escala)" : ""}${dObj.isSunday ? " • sincronizado com domingo anterior" : ""}">

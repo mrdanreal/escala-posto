@@ -562,3 +562,65 @@ def test_fluxo_condicional_virada_externa_etapa1_etapa2_e_etapa5():
     assert "Revisar ou ajustar na Etapa 2" in out["step1AutoHtml"]
     assert "Continua da escala encerrada em 05/01/2027" in out["revAutoHtml"]
 
+
+
+def test_continuidade_tem_lembrete_legenda_de_cores_e_base_legal_recolhida():
+    html = (REPO_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    js = APP_JS_PATH.read_text(encoding="utf-8")
+    section = html[html.index('id="wizContinuitySection"') : html.index('id="wizContinuityBody"')]
+
+    assert 'id="wizContinuityGuide"' in section
+    assert (
+        "marque, para cada frentista, os últimos domingos e dias trabalhados antes do início desta nova escala. "
+        "Isso garante descanso semanal e domingos de folga corretos na virada." in section
+    )
+    assert 'id="wizContinuityTip5x2"' in section and "Últimos 6 dias" in section
+    assert 'id="wizContinuityTip12x36"' in section and "último plantão" in section
+
+    # Legenda: cada cor usada nos chips/cartões do quadro tem rótulo em linguagem simples
+    for color, label in (
+        ("bg-teal-700", "Dia trabalhado"),
+        ("bg-amber-500", "Domingo trabalhado"),
+        ("bg-slate-50", "Folga (não trabalhou)"),
+        ("bg-amber-50", "Domingo de folga"),
+        ("ring-teal-400", "mesma semana do 1º dia da escala"),
+        ("border-indigo-300", "frentista 12x36"),
+        ("bg-amber-100", "trabalhou naquele domingo"),
+    ):
+        assert color in section and label in section, label
+    for cls in ("bg-teal-700 text-white", "bg-amber-500 text-white", "ring-2 ring-teal-400", "border-2 border-indigo-300"):
+        assert cls in js, cls
+
+    # Base legal só dentro de <details>
+    visible = section
+    while "<details" in visible:
+        a = visible.index("<details")
+        b = visible.index("</details>", a) + len("</details>")
+        visible = visible[:a] + visible[b:]
+    for jargon in ("CLT", "Súmula", "Art."):
+        assert jargon not in visible, jargon
+    assert "Art. 59-A" in section
+
+
+def test_continuidade_legenda_mostra_so_regimes_presentes():
+    out = _run(
+        BASE_STATION
+        + r"""
+        return run(`(() => {
+        document.getElementById("startDate").value = "2027-01-06";
+        document.getElementById("numDays").value = "35";
+        shifts = [normalizeShiftObj({ name: "Manhã", start_hhmm: "06:00", end_hhmm: "14:00", break_minutes: 60, min_staff: 1, regime: "5x2" })];
+        employees = [{ id: "E1", name: "Carlos", gender: "M", work_regime: "5x2", fixed_shift: null, absences: [] }];
+        lastCarryoverData = { found: false, carryover: {} };
+        setCarryoverMode("external");
+        const hidden = (id) => document.getElementById(id).classList.contains("hidden");
+        const only5 = [hidden("wizContinuityLegend5x2"), hidden("wizContinuityLegend12x36"), hidden("wizContinuityTip12x36")];
+        employees.push({ id: "E2", name: "Julia", gender: "F", work_regime: "12x36", fixed_shift: null, absences: [] });
+        renderExternalContinuityPanel();
+        const mixed = [hidden("wizContinuityLegend5x2"), hidden("wizContinuityLegend12x36"), hidden("wizContinuityTip12x36")];
+        return { only5, mixed };
+        })()`);
+        """
+    )
+    assert out["only5"] == [False, True, True]
+    assert out["mixed"] == [False, False, False]
