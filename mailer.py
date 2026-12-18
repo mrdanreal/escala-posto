@@ -153,21 +153,66 @@ def send_welcome_email(
     org_name: str,
     trial_days: int,
     promo_code: str = "",
+    verify_url: str = "",
 ) -> dict[str, Any]:
-    promo_line = f"<p>Cupom aplicado: <strong>{promo_code}</strong>.</p>" if promo_code else ""
+    safe_username = html_lib.escape(username)
+    safe_org = html_lib.escape(org_name)
+    safe_promo = html_lib.escape(promo_code) if promo_code else ""
+    safe_verify_url = html_lib.escape(verify_url.strip()) if verify_url and verify_url.strip() else ""
+
+    promo_line = f"<p>Cupom aplicado: <strong>{safe_promo}</strong>.</p>" if safe_promo else ""
     promo_txt = f"\nCupom aplicado: {promo_code}." if promo_code else ""
+    verify_html = (
+        f'<p><strong>Confirme seu e-mail para liberar a geração e publicação de escalas:</strong><br/>'
+        f'<a href="{safe_verify_url}">Clique aqui para confirmar seu e-mail</a></p>'
+        if safe_verify_url
+        else ""
+    )
+    verify_txt = (
+        f"\nConfirme seu e-mail para liberar a geração e publicação de escalas:\n{verify_url.strip()}\n"
+        if safe_verify_url
+        else ""
+    )
     subject = f"Bem-vindo ao Escala Legal 5x2 — {org_name}"
     html = (
-        f"<p>Olá, <strong>{username}</strong>!</p>"
-        f"<p>Sua conta da organização <strong>{org_name}</strong> foi criada com sucesso no <strong>Escala Legal 5x2</strong>.</p>"
-        f"<p>Você possui <strong>{trial_days} dias de teste gratuito</strong> para montar turnos, cadastrar sua equipe e gerar escalas CLT 5x2 auditadas.</p>"
+        f"<p>Olá, <strong>{safe_username}</strong>!</p>"
+        f"<p>Sua conta da organização <strong>{safe_org}</strong> foi criada com sucesso no <strong>Escala Legal 5x2</strong>.</p>"
+        f"<p>Você possui <strong>{int(trial_days)} dias de teste gratuito</strong> para montar turnos, cadastrar sua equipe e gerar escalas CLT 5x2 auditadas.</p>"
+        f"{verify_html}"
         f"{promo_line}"
         "<p>Lembrete legal: o Escala Legal é uma ferramenta de apoio algorítmico; revise sempre a escala final e as convenções coletivas (CCT/ACT) locais com seu departamento pessoal/contador.</p>"
     )
     text = (
         f"Olá, {username}!\n\n"
         f"Sua conta da organização {org_name} foi criada com sucesso no Escala Legal 5x2.\n"
-        f"Você possui {trial_days} dias de teste gratuito.{promo_txt}\n"
+        f"Você possui {int(trial_days)} dias de teste gratuito.{promo_txt}\n"
+        f"{verify_txt}"
+    )
+    return send_email(to_email, subject, html, text)
+
+
+def send_email_verification_email(
+    to_email: str,
+    username: str,
+    org_name: str,
+    verify_url: str,
+    expires_hours: int = 24,
+) -> dict[str, Any]:
+    safe_username = html_lib.escape(username)
+    safe_org = html_lib.escape(org_name)
+    safe_url = html_lib.escape(verify_url.strip())
+    subject = "Escala Legal 5x2 — Confirme seu e-mail"
+    html = (
+        f"<p>Olá, <strong>{safe_username}</strong>!</p>"
+        f"<p>Para liberar a geração e publicação de escalas da organização <strong>{safe_org}</strong>, confirme seu endereço de e-mail clicando no link abaixo (válido por {int(expires_hours)} horas):</p>"
+        f'<p><a href="{safe_url}">Confirmar meu e-mail</a></p>'
+        "<p>Se você não criou esta conta, ignore este e-mail com segurança.</p>"
+    )
+    text = (
+        f"Olá, {username}!\n\n"
+        f"Confirme seu e-mail para liberar a geração e publicação de escalas de {org_name} (válido por {int(expires_hours)} horas):\n"
+        f"{verify_url.strip()}\n\n"
+        "Se você não criou esta conta, ignore este e-mail.\n"
     )
     return send_email(to_email, subject, html, text)
 
@@ -179,18 +224,21 @@ def send_password_reset_email(
     token: str,
     expires_minutes: int = 60,
 ) -> dict[str, Any]:
+    safe_username = html_lib.escape(username)
+    safe_reset_url = html_lib.escape(reset_url)
+    safe_token = html_lib.escape(token)
     subject = "Escala Legal 5x2 — Recuperação de senha"
     html = (
-        f"<p>Olá, <strong>{username}</strong>.</p>"
+        f"<p>Olá, <strong>{safe_username}</strong>.</p>"
         "<p>Recebemos uma solicitação para redefinir a senha da sua conta no <strong>Escala Legal 5x2</strong>.</p>"
-        f'<p><a href="{reset_url}">Clique aqui para definir uma nova senha</a></p>'
-        f"<p>Se preferir, copie o código de recuperação abaixo na tela de redefinição (válido por {expires_minutes} minutos):</p>"
-        f"<p><code>{token}</code></p>"
+        f'<p><a href="{safe_reset_url}">Clique aqui para definir uma nova senha</a></p>'
+        f"<p>Se preferir, copie o código de recuperação abaixo na tela de redefinição (válido por {int(expires_minutes)} minutos):</p>"
+        f"<p><code>{safe_token}</code></p>"
         "<p>Se você não solicitou esta alteração, ignore este e-mail com segurança.</p>"
     )
     text = (
         f"Olá, {username}.\n\n"
-        f"Use o link abaixo para redefinir sua senha (válido por {expires_minutes} minutos):\n"
+        f"Use o link abaixo para redefinir sua senha (válido por {int(expires_minutes)} minutos):\n"
         f"{reset_url}\n\n"
         f"Token de recuperação: {token}\n\n"
         "Se você não solicitou esta alteração, ignore este e-mail.\n"
@@ -209,10 +257,14 @@ def send_schedule_published_email(
     if not to_emails:
         return {"sent": False, "provider": "none", "message_id": None, "error": "Sem destinatários."}
     action = "retificada e republicada" if event == "schedule.retified" else "publicada e congelada"
+    safe_station = html_lib.escape(station_name)
+    safe_start = html_lib.escape(start_date)
+    safe_end = html_lib.escape(end_date)
+    safe_hash = html_lib.escape(legal_hash)
     subject = f"Escala Legal 5x2 — Escala {action} ({station_name}: {start_date} a {end_date})"
     html = (
-        f"<p>A escala do posto <strong>{station_name}</strong> ({start_date} a {end_date}) foi {action}.</p>"
-        f"<p>Assinatura SHA-256 do Laudo Técnico-Trabalhista: <code>{legal_hash}</code></p>"
+        f"<p>A escala do posto <strong>{safe_station}</strong> ({safe_start} a {safe_end}) foi {action}.</p>"
+        f"<p>Assinatura SHA-256 do Laudo Técnico-Trabalhista: <code>{safe_hash}</code></p>"
         "<p>Acesse o Escala Legal 5x2 para baixar o CSV de Folha/Contabilidade e o CSV de Ponto (REP-P).</p>"
     )
     text = (
