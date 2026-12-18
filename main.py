@@ -2,6 +2,7 @@ import base64
 import csv
 import hashlib
 import hmac
+import html as html_lib
 import io
 import ipaddress
 import json
@@ -11,6 +12,7 @@ import re
 import secrets
 import socket
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,8 +20,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
@@ -32,6 +34,7 @@ from database import (
     SUPPORT_VALID_PRIORITIES,
     SUPPORT_VALID_STATUSES,
     WAITLIST_VALID_STATUSES,
+    canonicalize_email,
     check_db_connection,
     delete_organization_cascade,
     get_app_secret,
@@ -67,6 +70,7 @@ from mailer import (
     get_email_provider_info,
     send_beta_feedback_invitation_email,
     send_beta_feedback_notification_email,
+    send_email_verification_email,
     send_password_reset_email,
     send_schedule_published_email,
     send_support_request_notification_email,
@@ -129,7 +133,13 @@ MAX_WAITLIST_PER_IP = 10
 MAX_SUPPORT_PER_IP = 10
 MAX_FEEDBACK_PER_IP = 10
 MAX_PASSWORD_RESETS_PER_IP = 10
+MAX_VERIFY_RESENDS_PER_IP = 10
 PASSWORD_RESET_TTL_MINUTES = 60
+EMAIL_VERIFICATION_TTL_HOURS = 24
+TRIAL_MAX_NUM_DAYS = 35
+TRIAL_MAX_START_OFFSET_AFTER_END_DAYS = 7
+TRIAL_MAX_FUTURE_SAVED_SCHEDULES = 1
+_TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _TRUSTED_PROXY_NETWORKS = (
     ipaddress.ip_network("127.0.0.0/8"),
@@ -370,11 +380,13 @@ def _normalize_deadline_iso(raw: str, *, field_label: str = "Data de validade") 
 
 
 def _has_confirmed_asaas_subscription(org_dict: dict) -> bool:
-    return (
-        (org_dict.get("billing_provider") or "") == "asaas"
-        and (org_dict.get("status") or "") == "active"
-        and (org_dict.get("billing_last_event") or "").upper() in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED")
-    )
+    if (org_dict.get("billing_provider") or "") != "asaas":
+        return False
+    if (org_dict.get("status") or "") != "active":
+        return False
+    if org_dict.get("first_paid_at"):
+        return True
+    return (org_dict.get("billing_last_event") or "").upper() in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED")
 
 
 def _evaluate_org_complimentary(org_row, now_dt: Optional[datetime] = None) -> dict:
@@ -545,6 +557,8 @@ def _format_org_summary(org_row) -> Optional[dict]:
         "billing_pending_plan": d.get("billing_pending_plan") or "",
         "billing_last_event": d.get("billing_last_event") or "",
         "billing_last_event_at": d.get("billing_last_event_at"),
+        "first_paid_at": d.get("first_paid_at"),
+        "has_confirmed_payment": bool(d.get("first_paid_at")),
         "complimentary_active": comp["effective"],
         "complimentary_until": comp["until"],
         "complimentary_days_remaining": comp["days_remaining"],
@@ -710,8 +724,14 @@ def _assert_org_not_billing_expired(conn, user: dict) -> None:
     raise HTTPException(status_code=402, detail=detail)
 
 
+def _strip_accents(raw: Optional[str]) -> str:
+    text = unicodedata.normalize("NFKD", str(raw or ""))
+    return "".join(ch for ch in text if not unicodedata.combining(ch))
+
+
 def _normalize_employee_name_key(raw_name: Optional[str]) -> str:
-    return re.sub(r"\s+", " ", str(raw_name or "").strip().lower())
+    cleaned = _strip_accents(raw_name).strip().lower()
+    return re.sub(r"\s+", " ", cleaned)
 
 
 def _normalize_cpf_digits_safe(raw_cpf: Optional[str]) -> str:
@@ -719,20 +739,129 @@ def _normalize_cpf_digits_safe(raw_cpf: Optional[str]) -> str:
     return digits if len(digits) == 11 else ""
 
 
-def _count_distinct_employee_identities(records: list[tuple[str, str]]) -> int:
+def _normalize_registration_key(raw_reg: Optional[str]) -> str:
+    cleaned = _strip_accents(raw_reg).strip().lower()
+    return re.sub(r"[^a-z0-9]+", "", cleaned)
+
+
+def _extract_employee_identity_tuple(emp_obj: Any) -> tuple[str, str, str]:
+    if isinstance(emp_obj, dict):
+        raw_cpf = emp_obj.get("cpf") or ""
+        raw_reg = emp_obj.get("registration_code") or ""
+        raw_name = emp_obj.get("name") or ""
+    else:
+        raw_cpf = getattr(emp_obj, "cpf", "") or ""
+        raw_reg = getattr(emp_obj, "registration_code", "") or ""
+        raw_name = getattr(emp_obj, "name", "") or ""
+    return (
+        _normalize_cpf_digits_safe(raw_cpf),
+        _normalize_registration_key(raw_reg),
+        _normalize_employee_name_key(raw_name),
+    )
+
+
+def _build_employee_identity_key(cpf_norm: str, reg_norm: str, name_norm: str) -> str:
+    if cpf_norm:
+        return f"cpf:{cpf_norm}"
+    if reg_norm:
+        return f"reg:{reg_norm}"
+    if name_norm:
+        return f"name:{name_norm}"
+    return ""
+
+
+def _count_distinct_employee_identities(records: list[tuple]) -> int:
     cpf_set: set[str] = set()
-    names_with_cpf: set[str] = set()
+    regs_with_cpf: set[str] = set()
+    reg_only_set: set[str] = set()
+    names_with_strong_id: set[str] = set()
     name_only_set: set[str] = set()
-    for raw_cpf, raw_name in records:
+    for rec in records:
+        if len(rec) >= 3:
+            raw_cpf, raw_reg, raw_name = rec[0], rec[1], rec[2]
+        else:
+            raw_cpf, raw_reg, raw_name = rec[0], "", rec[1]
         cpf_digits = _normalize_cpf_digits_safe(raw_cpf)
+        reg_key = _normalize_registration_key(raw_reg)
         name_key = _normalize_employee_name_key(raw_name)
         if cpf_digits:
             cpf_set.add(cpf_digits)
+            if reg_key:
+                regs_with_cpf.add(reg_key)
             if name_key:
-                names_with_cpf.add(name_key)
+                names_with_strong_id.add(name_key)
+        elif reg_key:
+            reg_only_set.add(reg_key)
+            if name_key:
+                names_with_strong_id.add(name_key)
         elif name_key:
             name_only_set.add(name_key)
-    return len(cpf_set) + len(name_only_set - names_with_cpf)
+    return (
+        len(cpf_set)
+        + len(reg_only_set - regs_with_cpf)
+        + len(name_only_set - names_with_strong_id)
+    )
+
+
+def _record_station_employee_usage(
+    conn,
+    station_id: int,
+    employees: list[Any],
+    *,
+    seen_at: Optional[str] = None,
+) -> None:
+    """Registra uso persistente de identidades de frentistas por posto (sobrevive a DELETE e save_to_history=false)."""
+    ts = seen_at or datetime.now(timezone.utc).isoformat()
+    seen_keys: set[str] = set()
+    for emp_obj in employees or []:
+        cpf_norm, reg_norm, name_norm = _extract_employee_identity_tuple(emp_obj)
+        ident_key = _build_employee_identity_key(cpf_norm, reg_norm, name_norm)
+        if not ident_key or ident_key in seen_keys:
+            continue
+        seen_keys.add(ident_key)
+        cur = conn.execute(
+            """
+            UPDATE station_employee_usage
+            SET cpf_norm = CASE WHEN ? != '' THEN ? ELSE cpf_norm END,
+                reg_norm = CASE WHEN ? != '' THEN ? ELSE reg_norm END,
+                name_norm = CASE WHEN ? != '' THEN ? ELSE name_norm END,
+                last_seen_at = CASE WHEN last_seen_at < ? THEN ? ELSE last_seen_at END
+            WHERE station_id = ? AND identity_key = ?
+            """,
+            (cpf_norm, cpf_norm, reg_norm, reg_norm, name_norm, name_norm, ts, ts, station_id, ident_key),
+        )
+        if cur.rowcount == 0:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO station_employee_usage (
+                    station_id, identity_key, cpf_norm, reg_norm, name_norm, first_seen_at, last_seen_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (station_id, ident_key, cpf_norm, reg_norm, name_norm, ts, ts),
+            )
+
+
+def _snapshot_schedule_employee_usage(conn, schedule_row) -> None:
+    """Preserva em station_employee_usage os frentistas de uma escala antes de sua exclusão."""
+    if not schedule_row:
+        return
+    created_dt = _parse_utc_deadline(schedule_row["created_at"])
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=30)
+    if created_dt is None or created_dt < cutoff_dt:
+        return
+    try:
+        data = json.loads(schedule_row["result_json"] or "{}")
+    except Exception:
+        return
+    summary = data.get("employee_summary") or []
+    if summary:
+        _record_station_employee_usage(
+            conn,
+            int(schedule_row["station_id"]),
+            summary,
+            seen_at=schedule_row["created_at"],
+        )
 
 
 def _get_org_plan_limits(conn, user: dict) -> Optional[dict[str, int]]:
@@ -747,6 +876,204 @@ def _get_org_plan_limits(conn, user: dict) -> Optional[dict[str, int]]:
     limits = get_plan_limits(org_row["plan"])
     limits["max_stations"] = int(org_row["max_stations"] or limits["max_stations"])
     return limits
+
+
+def _get_active_trial_org_summary(conn, user: dict) -> Optional[dict]:
+    if _is_superadmin(user):
+        return None
+    org_id = user.get("organization_id")
+    if org_id is None or _is_platform_org(conn, org_id):
+        return None
+    org_row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    if not org_row:
+        return None
+    org_row = _sync_expired_complimentary_if_needed(conn, org_row)
+    org_summary = _format_org_summary(org_row)
+    if not org_summary or org_summary.get("billing_mode") != "trial":
+        return None
+    return org_summary
+
+
+def _should_require_email_verification() -> bool:
+    raw = (os.environ.get("REQUIRE_EMAIL_VERIFICATION") or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    return bool(get_email_provider_info().get("configured"))
+
+
+def _assert_email_verified(user: dict) -> None:
+    if _is_superadmin(user):
+        return
+    if not user.get("email_verified", True):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Confirme seu e-mail pelo link enviado no cadastro antes de gerar ou publicar escalas. "
+                "Você pode solicitar um novo link de confirmação em /api/auth/resend-verification."
+            ),
+        )
+
+
+def _create_email_verification_token(conn, user_id: int) -> str:
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    expires_iso = (now_dt + timedelta(hours=EMAIL_VERIFICATION_TTL_HOURS)).isoformat()
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = _hash_reset_token(raw_token)
+    conn.execute(
+        "UPDATE email_verification_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+        (now_iso, user_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO email_verification_tokens (user_id, token_hash, expires_at, used_at, created_at)
+        VALUES (?, ?, ?, NULL, ?)
+        """,
+        (user_id, token_hash, expires_iso, now_iso),
+    )
+    return raw_token
+
+
+def _get_turnstile_site_key() -> str:
+    return (os.environ.get("TURNSTILE_SITE_KEY") or "").strip()
+
+
+def _get_turnstile_secret_key() -> str:
+    return (os.environ.get("TURNSTILE_SECRET_KEY") or "").strip()
+
+
+def _call_turnstile_siteverify(secret: str, token: str, remote_ip: str = "") -> dict[str, Any]:
+    form_data: dict[str, str] = {"secret": secret, "response": token}
+    if remote_ip and remote_ip != "unknown":
+        form_data["remoteip"] = remote_ip
+    encoded = urllib.parse.urlencode(form_data).encode("utf-8")
+    req = urllib.request.Request(
+        _TURNSTILE_VERIFY_URL,
+        data=encoded,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "EscalaLegal-Turnstile/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        raw = resp.read().decode("utf-8", errors="replace").strip()
+        return json.loads(raw) if raw else {}
+
+
+def _verify_turnstile_token(token: Optional[str], remote_ip: str = "") -> None:
+    secret = _get_turnstile_secret_key()
+    if not secret:
+        return
+    clean_token = (token or "").strip()
+    if not clean_token:
+        raise HTTPException(
+            status_code=400,
+            detail="Verificação anti-robô obrigatória. Conclua o desafio de segurança e tente novamente.",
+        )
+    try:
+        res = _call_turnstile_siteverify(secret, clean_token, remote_ip)
+    except Exception as exc:
+        logging.getLogger("escala.security").warning("Turnstile siteverify failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Não foi possível validar a verificação anti-robô no momento. Tente novamente em instantes.",
+        )
+    if not isinstance(res, dict) or not bool(res.get("success")):
+        raise HTTPException(
+            status_code=400,
+            detail="Falha na verificação anti-robô. Atualize o desafio de segurança e tente novamente.",
+        )
+
+
+def _assert_trial_generate_limits(conn, user: dict, station_id: int, req: Any) -> None:
+    trial_org = _get_active_trial_org_summary(conn, user)
+    if not trial_org:
+        return
+    if int(req.num_days) > TRIAL_MAX_NUM_DAYS:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"Limite do plano atingido: durante o período de teste gratuito, você pode gerar escalas de até "
+                f"{TRIAL_MAX_NUM_DAYS} dias (você solicitou {req.num_days} dias). "
+                "Assine um plano em Plano & Assinatura para liberar escalas de até 90 dias."
+            ),
+        )
+    trial_end_dt = _parse_utc_deadline(trial_org.get("trial_ends_at"))
+    if trial_end_dt is not None:
+        base_end_date = max(trial_end_dt.date(), trial_end_dt.astimezone(LOCAL_TZ).date())
+    else:
+        base_end_date = _today_local() + timedelta(days=14)
+    max_start_date = base_end_date + timedelta(days=TRIAL_MAX_START_OFFSET_AFTER_END_DAYS)
+    if req.start_date > max_start_date:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"Limite do plano atingido: durante o período de teste gratuito, a data de início da escala pode ir "
+                f"até {max_start_date.strftime('%d/%m/%Y')} ({TRIAL_MAX_START_OFFSET_AFTER_END_DAYS} dias após o fim do teste). "
+                "Assine um plano em Plano & Assinatura para planejar meses futuros."
+            ),
+        )
+    today_local = _today_local()
+    if bool(getattr(req, "save_to_history", True)) and req.start_date >= today_local:
+        future_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM schedules WHERE station_id = ? AND start_date >= ?",
+                (station_id, today_local.isoformat()),
+            ).fetchone()["c"]
+        )
+        if future_count >= TRIAL_MAX_FUTURE_SAVED_SCHEDULES:
+            raise HTTPException(
+                status_code=402,
+                detail=(
+                    f"Limite do plano atingido: durante o período de teste gratuito, é permitido manter no máximo "
+                    f"{TRIAL_MAX_FUTURE_SAVED_SCHEDULES} escala futura salva por posto. "
+                    "Exclua a escala futura existente para substituí-la ou assine um plano em Plano & Assinatura "
+                    "para salvar escalas futuras ilimitadas."
+                ),
+            )
+
+
+def _assert_not_trial_export(conn, user: dict) -> None:
+    trial_org = _get_active_trial_org_summary(conn, user)
+    if trial_org is not None:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                "Limite do plano atingido: a exportação de arquivos Folha (CSV), Ponto REP-P e JSON está "
+                "disponível nos planos pagos. Durante o teste gratuito, você pode avaliar normalmente a prévia, "
+                "o mural, a auditoria CLT e o App da Equipe. Assine em Plano & Assinatura para liberar as exportações."
+            ),
+        )
+
+
+def _assert_station_within_org_max_stations(conn, user: dict, station_id: int) -> None:
+    if _is_superadmin(user):
+        return
+    org_id = user.get("organization_id")
+    if org_id is None or _is_platform_org(conn, org_id):
+        return
+    org_row = conn.execute("SELECT max_stations FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    if not org_row:
+        return
+    max_stations = max(1, int(org_row["max_stations"] or 1))
+    st_rows = conn.execute(
+        "SELECT id FROM stations WHERE organization_id = ? ORDER BY id ASC",
+        (org_id,),
+    ).fetchall()
+    st_ids = [int(r["id"]) for r in st_rows]
+    if len(st_ids) > max_stations and int(station_id) not in st_ids[:max_stations]:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                f"Limite do plano atingido: sua organização possui {len(st_ids)} posto(s) cadastrado(s), acima do "
+                f"limite atual do plano ({max_stations} posto(s)). Remova os postos excedentes ou faça upgrade em "
+                "Plano & Assinatura para operar este posto."
+            ),
+        )
 
 
 def _assert_station_plan_limits(conn, user: dict, *, shift_count: int, employee_count: int) -> None:
@@ -785,7 +1112,18 @@ def _assert_station_distinct_employees_30d(
     max_distinct = limits["max_distinct_employees_30d"]
     cutoff_dt = datetime.now(timezone.utc) - timedelta(days=30)
 
-    records: list[tuple[str, str]] = []
+    records: list[tuple[str, str, str]] = []
+
+    usage_rows = conn.execute(
+        "SELECT cpf_norm, reg_norm, name_norm, last_seen_at FROM station_employee_usage WHERE station_id = ?",
+        (station_id,),
+    ).fetchall()
+    for ur in usage_rows:
+        seen_dt = _parse_utc_deadline(ur["last_seen_at"])
+        if seen_dt is None or seen_dt < cutoff_dt:
+            continue
+        records.append((str(ur["cpf_norm"] or ""), str(ur["reg_norm"] or ""), str(ur["name_norm"] or "")))
+
     sched_rows = conn.execute(
         "SELECT created_at, result_json FROM schedules WHERE station_id = ? ORDER BY id DESC LIMIT 120",
         (station_id,),
@@ -801,10 +1139,10 @@ def _assert_station_distinct_employees_30d(
         for emp_item in data.get("employee_summary") or []:
             if not isinstance(emp_item, dict):
                 continue
-            records.append((str(emp_item.get("cpf") or ""), str(emp_item.get("name") or "")))
+            records.append(_extract_employee_identity_tuple(emp_item))
 
     for req_emp in requested_employees or []:
-        records.append((str(getattr(req_emp, "cpf", "") or ""), str(getattr(req_emp, "name", "") or "")))
+        records.append(_extract_employee_identity_tuple(req_emp))
 
     distinct_count = _count_distinct_employee_identities(records)
     if distinct_count > max_distinct:
@@ -820,6 +1158,7 @@ def _assert_station_distinct_employees_30d(
 
 def _build_user_context(conn, user_row) -> dict:
     raw = dict(user_row)
+    email_verified = bool(raw.get("email_verified", 1))
     u_dict = {
         "id": raw["id"],
         "username": raw["username"],
@@ -828,6 +1167,7 @@ def _build_user_context(conn, user_row) -> dict:
         "organization_id": raw.get("organization_id"),
         "station_id": raw.get("station_id"),
         "must_change_password": bool(raw.get("must_change_password")),
+        "email_verified": email_verified,
         "last_login_at": raw.get("last_login_at"),
     }
     org_id = u_dict.get("organization_id")
@@ -858,6 +1198,7 @@ def _build_user_context(conn, user_row) -> dict:
     u_dict["is_superadmin"] = is_superadmin
     u_dict["is_org_admin"] = u_dict["role"] in ("admin", "superadmin")
     u_dict["station_limit_exempt"] = is_superadmin
+    u_dict["email_verification_required"] = (not is_superadmin) and (not email_verified)
     u_dict["billing_expired_lock"] = _compute_billing_expired_lock(org_summary, is_exempt=is_exempt)
     u_dict["trial_days_remaining"] = org_summary["trial_days_remaining"] if org_summary else None
     u_dict["complimentary_days_remaining"] = org_summary["complimentary_days_remaining"] if org_summary else None
@@ -879,7 +1220,7 @@ def get_current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Sessão expirada.")
     with get_conn() as conn:
         user = conn.execute(
-            "SELECT id, username, email, role, organization_id, station_id, must_change_password, last_login_at FROM users WHERE id = ?",
+            "SELECT id, username, email, role, organization_id, station_id, must_change_password, email_verified, last_login_at FROM users WHERE id = ?",
             (data["uid"],),
         ).fetchone()
         if not user:
@@ -1277,6 +1618,11 @@ class SignupPayload(BaseModel):
     invite_code: str = Field("", max_length=40)
     accepted_terms: bool = False
     terms_version: Optional[str] = None
+    turnstile_token: str = Field("", max_length=4096)
+
+
+class VerifyEmailPayload(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
 
 
 class AsaasSubscribePayload(BaseModel):
@@ -1360,6 +1706,7 @@ class WaitlistLeadPayload(BaseModel):
     email: str = Field(..., min_length=5, max_length=160)
     whatsapp: str = Field("", max_length=40)
     source: str = Field("signup_limit", max_length=60)
+    turnstile_token: str = Field("", max_length=4096)
 
 
 class WaitlistLeadUpdatePayload(BaseModel):
@@ -1587,6 +1934,13 @@ def _build_app_url(request: Request) -> str:
     if base_url.endswith("/app"):
         return base_url
     return f"{base_url}/app"
+
+
+def _build_verify_email_url(request: Request, raw_token: str) -> str:
+    base_url = (os.environ.get("APP_BASE_URL") or str(request.base_url)).rstrip("/")
+    if base_url.endswith("/app"):
+        base_url = base_url[:-4]
+    return f"{base_url}/api/verify-email?token={urllib.parse.quote(raw_token, safe='')}"
 
 
 @app.get("/")
@@ -1923,12 +2277,12 @@ def login(payload: LoginPayload, request: Request, response: Response):
 
     with get_conn() as conn:
         user = conn.execute(
-            "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password, last_login_at FROM users WHERE username = ?",
+            "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password, email_verified, last_login_at FROM users WHERE username = ?",
             (uname,),
         ).fetchone()
         if not user and "@" in uname:
             user = conn.execute(
-                "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password, last_login_at FROM users WHERE LOWER(email) = ? AND email != ''",
+                "SELECT id, username, email, password_hash, role, organization_id, station_id, must_change_password, email_verified, last_login_at FROM users WHERE LOWER(email) = ? AND email != ''",
                 (uname.lower(),),
             ).fetchone()
         if not user or not verify_password(payload.password, user["password_hash"]):
@@ -1978,6 +2332,7 @@ def get_public_signup_config():
         settings = _get_parsed_app_settings(conn)
     public_enabled = bool(settings["public_signup_enabled"])
     limit_reached = bool(settings["signup_limit_reached"])
+    turnstile_site_key = _get_turnstile_site_key()
     return {
         "public_signup_enabled": public_enabled,
         "public_signup_open": bool(public_enabled and not limit_reached),
@@ -1990,6 +2345,9 @@ def get_public_signup_config():
         "support_email": settings["support_email"],
         "allowed_billing_types": list(get_allowed_billing_types()),
         "legal_terms": get_legal_terms_document(settings["active_terms_version"]),
+        "turnstile_site_key": turnstile_site_key,
+        "turnstile_enabled": bool(turnstile_site_key and _get_turnstile_secret_key()),
+        "email_verification_required": _should_require_email_verification(),
     }
 
 
@@ -2002,6 +2360,7 @@ def public_join_waitlist(payload: WaitlistLeadPayload, request: Request):
         MAX_WAITLIST_PER_IP,
         "Muitas solicitações para a fila de espera a partir deste IP. Aguarde alguns minutos.",
     )
+    _verify_turnstile_token(payload.turnstile_token, ip)
     name = re.sub(r"\s+", " ", payload.name.strip())
     station_name = re.sub(r"\s+", " ", payload.station_name.strip())
     if len(name) < 2:
@@ -2138,6 +2497,7 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
         MAX_SIGNUPS_PER_IP,
         "Muitas tentativas de cadastro a partir deste IP. Aguarde alguns minutos.",
     )
+    _verify_turnstile_token(payload.turnstile_token, ip)
     if not payload.accepted_terms:
         raise HTTPException(
             status_code=400,
@@ -2149,6 +2509,7 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
     station_code = payload.station_code.strip()
     username = payload.username.strip()
     email = _normalize_email(payload.email, required=True)
+    canon_email = canonicalize_email(email)
     promo_raw = (payload.invite_code or payload.promo_code or "").strip().upper()
     if len(username) < 3 or " " in username:
         raise HTTPException(status_code=400, detail="Informe um nome de usuário válido (mínimo 3 caracteres, sem espaços).")
@@ -2156,6 +2517,10 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat()
     user_agent = (request.headers.get("user-agent") or "")[:300]
+    require_email_verify = _should_require_email_verification()
+    initial_email_verified = 0 if require_email_verify else 1
+    initial_verified_at = None if require_email_verify else now_iso
+    verify_raw_token = ""
 
     with get_conn() as conn:
         settings = _get_parsed_app_settings(conn)
@@ -2223,8 +2588,13 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
             )
 
         dup_user = conn.execute(
-            "SELECT id FROM users WHERE LOWER(username) = ? OR (email != '' AND LOWER(email) = ?)",
-            (username.lower(), email),
+            """
+            SELECT id FROM users
+            WHERE LOWER(username) = ?
+               OR (email != '' AND LOWER(email) = ?)
+               OR (canonical_email != '' AND canonical_email = ?)
+            """,
+            (username.lower(), email, canon_email),
         ).fetchone()
         if dup_user:
             raise HTTPException(status_code=400, detail="Nome de usuário ou e-mail já está em uso.")
@@ -2306,12 +2676,26 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
 
         cur_u = conn.execute(
             """
-            INSERT INTO users (username, email, password_hash, role, organization_id, station_id, must_change_password, created_at)
-            VALUES (?, ?, ?, 'admin', ?, NULL, 0, ?)
+            INSERT INTO users (
+                username, email, canonical_email, password_hash, role, organization_id, station_id,
+                must_change_password, email_verified, email_verified_at, created_at
+            )
+            VALUES (?, ?, ?, ?, 'admin', ?, NULL, 0, ?, ?, ?)
             """,
-            (username, email, hash_password(payload.password), org_id, now_iso),
+            (
+                username,
+                email,
+                canon_email,
+                hash_password(payload.password),
+                org_id,
+                initial_email_verified,
+                initial_verified_at,
+                now_iso,
+            ),
         )
         user_id = cur_u.lastrowid
+        if require_email_verify:
+            verify_raw_token = _create_email_verification_token(conn, user_id)
 
         conn.execute(
             """
@@ -2338,18 +2722,20 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
             )
 
         user_row = conn.execute(
-            "SELECT id, username, email, role, organization_id, station_id, must_change_password FROM users WHERE id = ?",
+            "SELECT id, username, email, role, organization_id, station_id, must_change_password, email_verified FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         ctx = _build_user_context(conn, user_row)
 
     _set_session_cookie(request, response, user_id)
+    verify_url = _build_verify_email_url(request, verify_raw_token) if verify_raw_token else ""
     email_result = send_welcome_email(
         to_email=email,
         username=username,
         org_name=org_name,
         trial_days=beta_coupon_applied["complimentary_days"] if beta_coupon_applied else total_trial_days,
         promo_code=beta_coupon_applied["code"] if beta_coupon_applied else (promo_applied["code"] if promo_applied else ""),
+        verify_url=verify_url,
     )
     return {
         "ok": True,
@@ -2362,7 +2748,152 @@ def public_signup(payload: SignupPayload, request: Request, response: Response):
         "beta_coupon_applied": beta_coupon_applied,
         "promo_applied": promo_applied,
         "terms_version": active_terms,
+        "email_verified": bool(ctx.get("email_verified")),
+        "email_verification_required": bool(ctx.get("email_verification_required")),
         "email_dispatch": email_result,
+    }
+
+
+def _consume_email_verification_token(raw_token: str) -> dict[str, Any]:
+    clean = (raw_token or "").strip()
+    if len(clean) < 16:
+        raise HTTPException(status_code=400, detail="Token de confirmação de e-mail inválido.")
+    token_hash = _hash_reset_token(clean)
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT t.id, t.user_id, t.expires_at, t.used_at, u.username, u.email, u.email_verified
+            FROM email_verification_tokens t
+            JOIN users u ON u.id = t.user_id
+            WHERE t.token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Link de confirmação inválido ou não encontrado.")
+        if row["used_at"]:
+            if bool(row["email_verified"]):
+                return {
+                    "ok": True,
+                    "already_verified": True,
+                    "email_verified": True,
+                    "username": row["username"],
+                    "message": "Seu e-mail já foi confirmado anteriormente.",
+                }
+            raise HTTPException(status_code=400, detail="Este link de confirmação já foi utilizado. Solicite um novo link.")
+        exp_dt = _parse_utc_deadline(row["expires_at"])
+        if exp_dt is None or exp_dt < now_dt:
+            raise HTTPException(status_code=400, detail="Link de confirmação expirado. Solicite um novo link no painel.")
+        conn.execute(
+            "UPDATE email_verification_tokens SET used_at = ? WHERE id = ?",
+            (now_iso, row["id"]),
+        )
+        conn.execute(
+            "UPDATE users SET email_verified = 1, email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
+            (now_iso, row["user_id"]),
+        )
+    return {
+        "ok": True,
+        "already_verified": False,
+        "email_verified": True,
+        "username": row["username"],
+        "message": "E-mail confirmado com sucesso! Você já pode gerar e publicar escalas.",
+    }
+
+
+@app.post("/api/verify-email")
+def verify_email_post(payload: VerifyEmailPayload):
+    return _consume_email_verification_token(payload.token)
+
+
+@app.get("/api/verify-email")
+def verify_email_get(token: str = Query(..., min_length=1), request: Request = None):
+    accept = (request.headers.get("accept") or "").lower() if request else ""
+    wants_json = "application/json" in accept and "text/html" not in accept
+    try:
+        res = _consume_email_verification_token(token)
+        if wants_json:
+            return res
+        app_url = _build_app_url(request) if request else "/app"
+        msg_html = html_lib.escape(res["message"])
+        url_html = html_lib.escape(app_url, quote=True)
+        return HTMLResponse(
+            content=(
+                "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                "<title>E-mail confirmado — Escala Legal</title></head>"
+                "<body style=\"font-family:Arial,sans-serif;background:#0f172a;color:#f8fafc;display:flex;"
+                "align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;\">"
+                "<div style=\"max-width:460px;background:#1e293b;border-radius:14px;padding:28px;text-align:center;\">"
+                "<h1 style=\"font-size:20px;margin:0 0 12px;\">Escala Legal</h1>"
+                f"<p style=\"color:#cbd5e1;line-height:1.5;margin:0 0 22px;\">{msg_html}</p>"
+                f"<a href=\"{url_html}\" style=\"display:inline-block;background:#f59e0b;color:#111827;"
+                "font-weight:700;padding:10px 20px;border-radius:8px;text-decoration:none;\">Acessar o painel</a>"
+                "</div></body></html>"
+            ),
+            status_code=200,
+        )
+    except HTTPException as exc:
+        if wants_json:
+            raise
+        app_url = _build_app_url(request) if request else "/app"
+        err_html = html_lib.escape(str(exc.detail))
+        url_html = html_lib.escape(app_url, quote=True)
+        return HTMLResponse(
+            content=(
+                "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                "<title>Erro na confirmação — Escala Legal</title></head>"
+                "<body style=\"font-family:Arial,sans-serif;background:#0f172a;color:#f8fafc;display:flex;"
+                "align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;\">"
+                "<div style=\"max-width:460px;background:#1e293b;border-radius:14px;padding:28px;text-align:center;\">"
+                "<h1 style=\"font-size:20px;margin:0 0 12px;\">Confirmação de E-mail</h1>"
+                f"<p style=\"color:#fca5a5;line-height:1.5;margin:0 0 22px;\">{err_html}</p>"
+                f"<a href=\"{url_html}\" style=\"display:inline-block;background:#334155;color:#f8fafc;"
+                "font-weight:600;padding:10px 20px;border-radius:8px;text-decoration:none;\">Voltar ao Escala Legal</a>"
+                "</div></body></html>"
+            ),
+            status_code=exc.status_code,
+        )
+
+
+@app.post("/api/auth/resend-verification")
+def resend_email_verification(request: Request, user: dict = Depends(get_current_user)):
+    if user.get("email_verified", True):
+        return {
+            "ok": True,
+            "already_verified": True,
+            "email_verified": True,
+            "message": "Seu e-mail já está confirmado.",
+        }
+    email = (user.get("email") or "").strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="Sua conta não possui um e-mail cadastrado.")
+    ip = _get_client_ip(request)
+    _check_public_rate_limit(
+        "verify_resend",
+        f"{ip}:{user['id']}",
+        MAX_VERIFY_RESENDS_PER_IP,
+        "Muitas solicitações de reenvio de confirmação. Aguarde alguns minutos.",
+    )
+    with get_conn() as conn:
+        raw_token = _create_email_verification_token(conn, user["id"])
+    verify_url = _build_verify_email_url(request, raw_token)
+    org_name = (user.get("organization") or {}).get("name") or "sua organização"
+    dispatch = send_email_verification_email(
+        to_email=email,
+        username=user["username"],
+        org_name=org_name,
+        verify_url=verify_url,
+    )
+    return {
+        "ok": True,
+        "already_verified": False,
+        "email_verified": False,
+        "message": "Enviamos um novo link de confirmação para o seu e-mail.",
+        "email_dispatch": dispatch,
     }
 
 
@@ -2788,6 +3319,9 @@ def create_station(payload: StationCreatePayload, user: dict = Depends(require_a
         org = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
         org = _sync_expired_complimentary_if_needed(conn, org)
         max_stations = int(org["max_stations"]) if org else 1
+        pending_plan = (org["billing_pending_plan"] or "").strip() if org else ""
+        if pending_plan and pending_plan in BILLING_PLANS:
+            max_stations = min(max_stations, int(BILLING_PLANS[pending_plan]["max_stations"]))
         current_count = conn.execute(
             "SELECT COUNT(*) AS c FROM stations WHERE organization_id = ?",
             (org_id,),
@@ -3009,6 +3543,7 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
             shift_count=len(payload.shifts),
             employee_count=len(payload.employees),
         )
+        _assert_station_distinct_employees_30d(conn, user, station_id, payload.employees)
     normalized_emps = []
     seen_cpfs: dict[str, str] = {}
     seen_regs: dict[str, str] = {}
@@ -3283,8 +3818,10 @@ def delete_station_absence(
 @app.post("/api/stations/{station_id}/generate")
 def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Depends(get_current_user)):
     check_station_access(user, station_id, write=True)
+    _assert_email_verified(user)
     with get_conn() as conn:
         _assert_org_not_billing_expired(conn, user)
+        _assert_station_within_org_max_stations(conn, user, station_id)
         _assert_station_plan_limits(
             conn,
             user,
@@ -3292,6 +3829,7 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
             employee_count=len(req.employees),
         )
         _assert_station_distinct_employees_30d(conn, user, station_id, req.employees)
+        _assert_trial_generate_limits(conn, user, station_id, req)
     if not req.shifts or not req.employees:
         raise HTTPException(status_code=400, detail="Cadastre ao menos 1 turno e 1 funcionário.")
     save_station_config(station_id, StationConfigPayload(shifts=req.shifts, employees=req.employees), user)
@@ -3376,8 +3914,9 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
     )
 
     saved_row = None
-    if req.save_to_history:
-        with get_conn() as conn:
+    with get_conn() as conn:
+        _record_station_employee_usage(conn, station_id, req.employees)
+        if req.save_to_history:
             cur = conn.execute(
                 "INSERT INTO schedules (station_id, start_date, num_days, holidays_json, result_json, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)",
                 (
@@ -3460,6 +3999,7 @@ def update_saved_schedule(
                 detail="Escala publicada e congelada com assinatura SHA-256. Reabra para rascunho antes de editar.",
             )
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+        _assert_station_distinct_employees_30d(conn, user, row["station_id"], domain_emps)
         override_days = [d.model_dump() for d in payload.days]
         audited = audit_schedule_consistency(
             json.loads(row["result_json"]), domain_shifts, domain_emps, override_days=override_days
@@ -3472,6 +4012,7 @@ def update_saved_schedule(
             "UPDATE schedules SET result_json = ? WHERE id = ?",
             (json.dumps(to_persist), schedule_id),
         )
+        _record_station_employee_usage(conn, row["station_id"], domain_emps)
         refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
     return _attach_schedule_metadata(audited, refreshed, row["station_id"])
 
@@ -3479,11 +4020,12 @@ def update_saved_schedule(
 @app.delete("/api/schedules/{schedule_id}")
 def delete_saved_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
-        row = conn.execute("SELECT id, station_id FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        row = conn.execute("SELECT id, station_id, created_at, result_json FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=True)
         _assert_org_not_billing_expired(conn, user)
+        _snapshot_schedule_employee_usage(conn, row)
         conn.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
     return {"ok": True}
 
@@ -3762,6 +4304,7 @@ def _load_station_integration_row(conn, station_id: int):
 
 @app.post("/api/schedules/{schedule_id}/publish")
 def publish_schedule(schedule_id: int, user: dict = Depends(get_current_user)):
+    _assert_email_verified(user)
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
         if not row:
@@ -3945,6 +4488,8 @@ def plan_schedule_repair_endpoint(schedule_id: int, payload: RepairPlanPayload, 
     with get_conn() as conn:
         row = _load_schedule_for_write(conn, schedule_id, user)
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+        _assert_station_distinct_employees_30d(conn, user, row["station_id"], domain_emps)
+        _record_station_employee_usage(conn, row["station_id"], domain_emps)
     published = (row["status"] or "draft") == "published"
     schedule_data = json.loads(row["result_json"])
     repair_emps = apply_carryover_snapshot_to_employees(domain_emps, schedule_data)
@@ -4044,6 +4589,7 @@ def retify_schedule(schedule_id: int, payload: RetifyPayload, user: dict = Depen
     republica se não houver erro e avisa só quem teve a escala alterada. Se houver erro, v+1 fica em
     rascunho e a equipe continua vendo a última versão publicada.
     """
+    _assert_email_verified(user)
     reason = payload.reason.strip()
     with get_conn() as conn:
         row = _load_schedule_for_write(conn, schedule_id, user)
@@ -4051,6 +4597,7 @@ def retify_schedule(schedule_id: int, payload: RetifyPayload, user: dict = Depen
         if published and len(reason) < 5:
             raise HTTPException(status_code=400, detail="Informe o motivo da retificação (mínimo 5 caracteres). Ele fica no histórico e no aviso à equipe.")
         domain_shifts, domain_emps = _load_station_domain_models(conn, row["station_id"])
+        _assert_station_distinct_employees_30d(conn, user, row["station_id"], domain_emps)
         st_row = _load_station_integration_row(conn, row["station_id"])
         schedule_data = json.loads(row["result_json"])
         base_days = _days_from_result_json(row["result_json"])
@@ -4102,6 +4649,7 @@ def retify_schedule(schedule_id: int, payload: RetifyPayload, user: dict = Depen
                 (json.dumps(to_persist), cutoff.isoformat(), reason, schedule_id),
             )
         refreshed = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
+        _record_station_employee_usage(conn, row["station_id"], domain_emps)
         if republished:
             team_notified = _notify_schedule_changes(conn, refreshed, affected, reason, cutoff.isoformat())
 
@@ -4610,6 +5158,7 @@ def export_schedule_integration_json(
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=False)
         _assert_org_not_billing_expired(conn, user)
+        _assert_not_trial_export(conn, user)
         st_row = conn.execute(
             "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
             (row["station_id"],),
@@ -4630,6 +5179,7 @@ def export_schedule_payroll_csv(
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=False)
         _assert_org_not_billing_expired(conn, user)
+        _assert_not_trial_export(conn, user)
         st_row = conn.execute(
             "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
             (row["station_id"],),
@@ -4728,6 +5278,7 @@ def export_schedule_rep_csv(
             raise HTTPException(status_code=404, detail="Escala não encontrada.")
         check_station_access(user, row["station_id"], write=False)
         _assert_org_not_billing_expired(conn, user)
+        _assert_not_trial_export(conn, user)
         st_row = conn.execute(
             "SELECT id, name, code, billing_status FROM stations WHERE id = ?",
             (row["station_id"],),
@@ -5078,25 +5629,38 @@ def list_users(user: dict = Depends(require_admin)):
 def create_user(payload: UserCreatePayload, user: dict = Depends(require_admin)):
     org_id = user["organization_id"]
     email_norm = _normalize_email(payload.email, required=False)
+    canon_email = canonicalize_email(email_norm) if email_norm else ""
     uname = payload.username.strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
         if email_norm:
-            dup_em = conn.execute("SELECT id FROM users WHERE LOWER(email) = ? AND email != ''", (email_norm,)).fetchone()
+            dup_em = conn.execute(
+                "SELECT id FROM users WHERE (LOWER(email) = ? AND email != '') OR (canonical_email = ? AND canonical_email != '')",
+                (email_norm, canon_email),
+            ).fetchone()
             if dup_em:
                 raise HTTPException(status_code=400, detail="Este e-mail já está em uso por outro usuário.")
         resolved_ids = _resolve_requested_station_ids(conn, payload.role, payload.station_id, payload.station_ids, org_id)
         primary_sid = resolved_ids[0] if resolved_ids else None
         try:
             cur = conn.execute(
-                "INSERT INTO users (username, email, password_hash, role, organization_id, station_id, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                """
+                INSERT INTO users (
+                    username, email, canonical_email, password_hash, role, organization_id, station_id,
+                    must_change_password, email_verified, email_verified_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+                """,
                 (
                     uname,
                     email_norm,
+                    canon_email,
                     hash_password(payload.password),
                     payload.role,
                     org_id,
                     primary_sid,
-                    datetime.now(timezone.utc).isoformat(),
+                    now_iso,
+                    now_iso,
                 ),
             )
             new_uid = cur.lastrowid
@@ -6633,6 +7197,7 @@ def superadmin_reset_organization_billing(
                     billing_pending_plan = '',
                     billing_last_event = '',
                     billing_last_event_at = NULL,
+                    first_paid_at = NULL,
                     complimentary_active = 0,
                     complimentary_until = NULL,
                     complimentary_reason = '',
@@ -6660,7 +7225,8 @@ def superadmin_reset_organization_billing(
                     billing_invoice_url = '',
                     billing_pending_plan = '',
                     billing_last_event = '',
-                    billing_last_event_at = NULL
+                    billing_last_event_at = NULL,
+                    first_paid_at = NULL
                 WHERE id = ?
                 """,
                 (default_trial_max, next_trial_ends_at, org_id),
@@ -7059,7 +7625,8 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
                 status_code=400,
                 detail=(
                     f"Sua organização possui {station_count} posto(s) cadastrado(s), acima do limite do plano "
-                    f"{spec['plan_name']} ({spec['max_stations']} posto(s)). Escolha o plano Rede."
+                    f"{spec['plan_name']} ({spec['max_stations']} posto(s)). Escolha um plano compatível ou remova "
+                    "os postos excedentes antes de contratar."
                 ),
             )
         existing_customer_id = (org_row["billing_customer_id"] or "").strip()
@@ -7080,6 +7647,33 @@ def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends
         customer_id = str(customer.get("id") or "").strip()
         if not customer_id:
             raise AsaasAPIError("O provedor de pagamento não retornou o identificador do cliente.", status_code=502)
+
+        with get_conn() as conn:
+            other_org = conn.execute(
+                "SELECT id FROM organizations WHERE billing_customer_id = ? AND id != ?",
+                (customer_id, org_id),
+            ).fetchone()
+        if other_org:
+            if hasattr(client, "create_customer"):
+                recreated = client.create_customer(
+                    name=payer_name,
+                    email=payer_email,
+                    cpf_cnpj=cpf_cnpj_digits,
+                    phone=payload.phone,
+                    external_reference=build_external_reference(org_id),
+                )
+                customer_id = str(recreated.get("id") or "").strip()
+                if not customer_id:
+                    raise AsaasAPIError("O provedor de pagamento não retornou o identificador do cliente.", status_code=502)
+                with get_conn() as conn:
+                    still_other = conn.execute(
+                        "SELECT id FROM organizations WHERE billing_customer_id = ? AND id != ?",
+                        (customer_id, org_id),
+                    ).fetchone()
+                if still_other:
+                    raise AsaasAPIError("Conflito ao vincular cliente de cobrança à organização.", status_code=409)
+            else:
+                raise AsaasAPIError("Conflito ao vincular cliente de cobrança à organização.", status_code=409)
 
         if existing_subscription_id:
             try:
@@ -7242,6 +7836,7 @@ def billing_asaas_cancel(user: dict = Depends(require_admin)):
         comp = _evaluate_org_complimentary(org_row)
         default_trial_max = int(_get_parsed_app_settings(conn)["default_max_stations_trial"])
         had_paid_subscription = _has_confirmed_asaas_subscription(dict(org_row)) or (org_row["status"] == "past_due")
+        has_trial_deadline = _parse_utc_deadline(org_row["trial_ends_at"]) is not None
         if comp["effective"]:
             conn.execute(
                 """
@@ -7252,7 +7847,7 @@ def billing_asaas_cancel(user: dict = Depends(require_admin)):
                 """,
                 (now_iso, org_id),
             )
-        elif not had_paid_subscription:
+        elif not had_paid_subscription and has_trial_deadline:
             next_org_status = "suspended" if org_row["status"] == "suspended" else "trial"
             conn.execute(
                 """
@@ -7315,16 +7910,55 @@ async def billing_asaas_webhook(request: Request):
     if not event:
         raise HTTPException(status_code=400, detail="Campo 'event' ausente no webhook de pagamento.")
 
+    event_id_raw = str(payload.get("id") or "").strip()
     payment = payload.get("payment") if isinstance(payload.get("payment"), dict) else {}
     subscription = payload.get("subscription") if isinstance(payload.get("subscription"), dict) else {}
+    payment_id = str(payment.get("id") or "").strip()
     sub_id = str(payment.get("subscription") or subscription.get("id") or "").strip()
     cust_id = str(payment.get("customer") or subscription.get("customer") or "").strip()
     ext_ref = str(payment.get("externalReference") or subscription.get("externalReference") or "").strip()
+    date_updated = str(
+        payload.get("dateCreated")
+        or payment.get("dateUpdated")
+        or payment.get("confirmedDate")
+        or payment.get("paymentDate")
+        or payment.get("dateCreated")
+        or subscription.get("dateUpdated")
+        or subscription.get("dateCreated")
+        or ""
+    ).strip()
     invoice_url = str(payment.get("invoiceUrl") or payment.get("bankSlipUrl") or subscription.get("invoiceUrl") or "").strip()
     parsed_ref = parse_external_reference(ext_ref)
 
+    event_key = ""
+    if event_id_raw:
+        event_key = f"id:{event_id_raw}"
+    elif payment_id or date_updated:
+        event_key = f"det:{event}|{payment_id}|{sub_id}|{date_updated}"
+
     now_iso = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
+        if event_key:
+            cur_evt = conn.execute(
+                """
+                INSERT OR IGNORE INTO billing_webhook_events (
+                    event_id, event_type, payment_id, subscription_id, organization_id, received_at
+                )
+                VALUES (?, ?, ?, ?, NULL, ?)
+                """,
+                (event_key, event, payment_id, sub_id, now_iso),
+            )
+            if cur_evt.rowcount == 0:
+                return {
+                    "ok": True,
+                    "matched": True,
+                    "duplicate": True,
+                    "ignored": True,
+                    "reason": "duplicate_event",
+                    "event": event,
+                    "event_id": event_key,
+                }
+
         org_row = None
         if sub_id:
             org_row = conn.execute(
@@ -7346,6 +7980,32 @@ async def billing_asaas_webhook(request: Request):
             return {"ok": True, "matched": False, "event": event}
 
         org_id = int(org_row["id"])
+        if parsed_ref["org_id"] is not None and int(parsed_ref["org_id"]) != org_id:
+            return {
+                "ok": True,
+                "matched": False,
+                "ignored": True,
+                "reason": "org_mismatch",
+                "event": event,
+            }
+
+        if event_key:
+            conn.execute(
+                "UPDATE billing_webhook_events SET organization_id = ? WHERE event_id = ?",
+                (org_id, event_key),
+            )
+
+        current_sub_id = (org_row["billing_subscription_id"] or "").strip()
+        if sub_id and current_sub_id and sub_id != current_sub_id:
+            return {
+                "ok": True,
+                "matched": True,
+                "ignored": True,
+                "reason": "stale_subscription",
+                "organization_id": org_id,
+                "event": event,
+            }
+
         target_station_status = ASAAS_EVENT_TO_BILLING_STATUS.get(event)
         if not target_station_status:
             conn.execute(
@@ -7368,21 +8028,18 @@ async def billing_asaas_webhook(request: Request):
             # Confirmação de pagamento consolida a organização como assinante paga regular no Asaas
             # e encerra qualquer cortesia beta (ativa ou expirada) para que a régua futura funcione normalmente.
             was_complimentary = bool(comp["effective"] or comp["expired"] or comp["raw_active"])
-            resolved_plan = (
-                parsed_ref["plan"]
-                or (org_row["billing_pending_plan"] or "").strip()
-                or (org_row["plan"] if org_row["plan"] in BILLING_PLANS else "posto_unico")
+            raw_plan_candidates = (
+                parsed_ref["plan"],
+                (org_row["billing_pending_plan"] or "").strip(),
+                org_row["plan"],
+            )
+            resolved_plan = next(
+                (p for p in raw_plan_candidates if p and p in BILLING_PLANS),
+                "posto_unico",
             )
             resolved_cycle = parsed_ref["cycle"] or (org_row["billing_cycle"] or "monthly")
-            plan_spec = BILLING_PLANS.get(resolved_plan)
-            station_count = int(
-                conn.execute("SELECT COUNT(*) AS c FROM stations WHERE organization_id = ?", (org_id,)).fetchone()["c"]
-            )
-            new_max_stations = (
-                max(station_count, int(plan_spec["max_stations"]))
-                if plan_spec
-                else int(org_row["max_stations"] or 1)
-            )
+            plan_spec = BILLING_PLANS[resolved_plan]
+            new_max_stations = int(plan_spec["max_stations"])
             next_org_status = "suspended" if org_row["status"] == "suspended" else "active"
             next_cust_id = cust_id or (org_row["billing_customer_id"] or "")
             next_sub_id = sub_id or (org_row["billing_subscription_id"] or "")
@@ -7401,6 +8058,7 @@ async def billing_asaas_webhook(request: Request):
                     billing_pending_plan = '',
                     billing_last_event = ?,
                     billing_last_event_at = ?,
+                    first_paid_at = COALESCE(first_paid_at, ?),
                     complimentary_active = 0,
                     complimentary_until = NULL
                 WHERE id = ?
@@ -7414,6 +8072,7 @@ async def billing_asaas_webhook(request: Request):
                     resolved_cycle,
                     next_invoice,
                     event,
+                    now_iso,
                     now_iso,
                     org_id,
                 ),
@@ -7429,6 +8088,7 @@ async def billing_asaas_webhook(request: Request):
                 "event": event,
                 "billing_status": "active",
                 "plan": resolved_plan,
+                "max_stations": new_max_stations,
                 "complimentary_ended": was_complimentary,
             }
 
