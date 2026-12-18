@@ -44,6 +44,7 @@ from legal import DEFAULT_TERMS_VERSION, get_legal_terms_document
 from billing import (
     ASAAS_EVENT_TO_BILLING_STATUS,
     BILLING_PLANS,
+    BILLING_TYPE_LABELS,
     AsaasAPIError,
     AsaasClient,
     AsaasConfigError,
@@ -51,6 +52,7 @@ from billing import (
     clean_cpf_cnpj,
     extract_payment_link,
     find_pending_pix_payment,
+    get_allowed_billing_types,
     get_asaas_provider_info,
     get_plan_charge_spec,
     list_billing_plans,
@@ -1859,6 +1861,7 @@ def get_public_signup_config():
         "default_max_stations_trial": settings["default_max_stations_trial"],
         "active_terms_version": settings["active_terms_version"],
         "support_email": settings["support_email"],
+        "allowed_billing_types": list(get_allowed_billing_types()),
         "legal_terms": get_legal_terms_document(settings["active_terms_version"]),
     }
 
@@ -6516,6 +6519,7 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
     payment_pending = _is_payment_pending(org_summary)
     current_billing_type = (org_summary.get("billing_payment_method") or "").strip().upper() or None
     pending_billing_type = current_billing_type if payment_pending else None
+    allowed_billing_types = list(get_allowed_billing_types())
     billing_expired_lock = _compute_billing_expired_lock(org_summary, is_exempt=is_exempt_org)
 
     return {
@@ -6529,6 +6533,7 @@ def get_billing_status(user: dict = Depends(get_operational_user)):
         "payment_pending": payment_pending,
         "pending_billing_type": pending_billing_type,
         "billing_type": current_billing_type,
+        "allowed_billing_types": allowed_billing_types,
         "can_manage_billing": can_manage,
         "is_superadmin": is_superadmin,
         "station_limit_exempt": is_superadmin,
@@ -6647,6 +6652,19 @@ def get_billing_pix_qrcode(user: dict = Depends(get_operational_user)):
 @app.post("/api/billing/subscribe")
 def billing_asaas_subscribe(payload: AsaasSubscribePayload, user: dict = Depends(require_admin)):
     org_id = user["organization_id"]
+    allowed_billing_types = get_allowed_billing_types()
+    requested_billing_type = (payload.billing_type or "PIX").strip().upper()
+    if requested_billing_type not in allowed_billing_types:
+        if allowed_billing_types == ("PIX",):
+            detail = (
+                "No momento, a assinatura está disponível apenas via Pix. "
+                "Novas formas de pagamento serão liberadas em breve."
+            )
+        else:
+            allowed_labels = ", ".join(BILLING_TYPE_LABELS.get(bt, bt) for bt in allowed_billing_types)
+            detail = f"Forma de pagamento indisponível no momento. Métodos habilitados: {allowed_labels}."
+        raise HTTPException(status_code=400, detail=detail)
+
     try:
         spec = get_plan_charge_spec(payload.plan, payload.cycle)
     except ValueError as exc:

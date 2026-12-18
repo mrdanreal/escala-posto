@@ -691,6 +691,7 @@ def test_cupons_beta_gerador_validade_obrigatoria_e_signup_auto_liberado(tmp_pat
 def test_transicao_cortesia_para_asaas_checkout_antecipado_e_expiracao_automatica(tmp_path, monkeypatch):
     database, main_mod, client = _load_app_with_tmp_db(tmp_path)
     monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "wh_transicao_999")
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "PIX,BOLETO,CREDIT_CARD")
     fake_asaas = _FakeAsaasClient()
     monkeypatch.setattr(main_mod, "_get_asaas_client", lambda: fake_asaas)
 
@@ -1851,7 +1852,8 @@ def test_pix_nativo_subscribe_fallback_endpoint_isolamento_e_superadmin(tmp_path
     assert r_qr_b_ok.status_code == 200
     assert r_qr_b_ok.json()["pix_qr"]["payment_id"] == "pay_for_sub_fake_2"
 
-    # BOLETO e CREDIT_CARD preservam comportamento atual (não chamam pixQrCode, pix_qr=None)
+    # BOLETO e CREDIT_CARD preservam comportamento atual quando habilitados via BILLING_ALLOWED_METHODS (não chamam pixQrCode, pix_qr=None)
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "PIX,BOLETO,CREDIT_CARD")
     for bt in ("BOLETO", "CREDIT_CARD"):
         qr_before = sum(1 for name, _ in fake_asaas.calls if name == "get_payment_pix_qrcode")
         r_bt = client.post(
@@ -1967,10 +1969,11 @@ let serverState = "trial_clean";
 let subscribeReturnsPixQr = true;
 
 function buildBillingResponse() {
+  const allowed_billing_types = ["PIX", "BOLETO", "CREDIT_CARD"];
   if (serverState === "trial_clean") {
     return {
       organization: { id: 2, name: "Posto Pix", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial", billing_label: "Trial" },
-      billing_mode: "trial", billing_label: "Trial", payment_pending: false, pending_billing_type: null, billing_type: null,
+      billing_mode: "trial", billing_label: "Trial", payment_pending: false, pending_billing_type: null, billing_type: null, allowed_billing_types,
       can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
       complimentary: { active: false, effective: false, expired: false },
       asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "", invoice_url: "", pending_plan: "", last_event: "" },
@@ -1981,7 +1984,7 @@ function buildBillingResponse() {
   if (serverState === "pending_pix") {
     return {
       organization: { id: 2, name: "Posto Pix", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial", billing_label: "Trial", billing_subscription_id: "sub_pix_77", billing_invoice_url: "https://pay.exemplo/sub_pix_77", billing_pending_plan: "rede", billing_last_event: "SUBSCRIPTION_CREATED", billing_payment_method: "PIX" },
-      billing_mode: "trial", billing_label: "Trial", payment_pending: true, pending_billing_type: "PIX", billing_type: "PIX",
+      billing_mode: "trial", billing_label: "Trial", payment_pending: true, pending_billing_type: "PIX", billing_type: "PIX", allowed_billing_types,
       can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
       complimentary: { active: false, effective: false, expired: false },
       asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "sub_pix_77", invoice_url: "https://pay.exemplo/sub_pix_77", pending_plan: "rede", last_event: "SUBSCRIPTION_CREATED", cycle: "yearly", payment_method: "PIX" },
@@ -1992,7 +1995,7 @@ function buildBillingResponse() {
   if (serverState === "canceled") {
     return {
       organization: { id: 2, name: "Posto Pix", plan: "trial", status: "past_due", max_stations: 1, billing_mode: "past_due", billing_label: "Inadimplente", billing_subscription_id: "", billing_invoice_url: "", billing_pending_plan: "", billing_last_event: "SUBSCRIPTION_CANCELED" },
-      billing_mode: "past_due", billing_label: "Inadimplente", payment_pending: false, pending_billing_type: null, billing_type: null,
+      billing_mode: "past_due", billing_label: "Inadimplente", payment_pending: false, pending_billing_type: null, billing_type: null, allowed_billing_types,
       can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
       complimentary: { active: false, effective: false, expired: false },
       asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "", invoice_url: "", pending_plan: "", last_event: "SUBSCRIPTION_CANCELED", cycle: "yearly", payment_method: "" },
@@ -2002,7 +2005,7 @@ function buildBillingResponse() {
   }
   return {
     organization: { id: 2, name: "Posto Pix", plan: "rede", status: "active", max_stations: 5, billing_mode: "asaas_active", billing_label: "Assinatura Ativa", billing_subscription_id: "sub_pix_77", billing_invoice_url: "https://pay.exemplo/sub_pix_77", billing_pending_plan: "", billing_last_event: "PAYMENT_CONFIRMED", billing_payment_method: "PIX" },
-    billing_mode: "asaas_active", billing_label: "Assinatura Ativa", payment_pending: false, pending_billing_type: null, billing_type: "PIX",
+    billing_mode: "asaas_active", billing_label: "Assinatura Ativa", payment_pending: false, pending_billing_type: null, billing_type: "PIX", allowed_billing_types,
     can_manage_billing: true, show_subscribe_cta: false, show_migrate_from_complimentary_cta: false,
     complimentary: { active: false, effective: false, expired: false },
     asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "sub_pix_77", invoice_url: "https://pay.exemplo/sub_pix_77", pending_plan: "", last_event: "PAYMENT_CONFIRMED", cycle: "yearly", payment_method: "PIX" },
@@ -2235,4 +2238,427 @@ run().catch((e) => { console.error(e); process.exit(1); });
     # Cancelamento de cobrança pendente limpa card Pix
     assert out["hasPixBeforeCancel"] is True
     assert out["hasPixAfterCancel"] is False
+
+
+# ---------------------------------------------------------------------------
+# 9. Trava configurável de métodos de pagamento (BILLING_ALLOWED_METHODS)
+# ---------------------------------------------------------------------------
+
+def test_get_allowed_billing_types_normalizacao_ordem_canonica_e_fallback(monkeypatch):
+    # Padrão sem variável definida -> apenas PIX
+    monkeypatch.delenv("BILLING_ALLOWED_METHODS", raising=False)
+    assert billing.get_allowed_billing_types() == ("PIX",)
+    assert billing.get_asaas_provider_info()["allowed_billing_types"] == ["PIX"]
+
+    # Vazia, apenas espaços ou apenas vírgulas -> fallback seguro ("PIX",)
+    for raw in ("", "   ", ",,,", " , , "):
+        monkeypatch.setenv("BILLING_ALLOWED_METHODS", raw)
+        assert billing.get_allowed_billing_types() == ("PIX",)
+
+    # Apenas valores inválidos (incluindo UNDEFINED) -> fallback seguro ("PIX",)
+    for raw in ("INVALID", "FOO,BAR", "UNDEFINED", "dinheiro, transferencia"):
+        monkeypatch.setenv("BILLING_ALLOWED_METHODS", raw)
+        assert billing.get_allowed_billing_types() == ("PIX",)
+
+    # Normalização de maiúsculas/espaços, deduplicação e ordem canônica (PIX, BOLETO, CREDIT_CARD)
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "  credit_card , pix , PIX , boleto , BOLETO  ")
+    assert billing.get_allowed_billing_types() == ("PIX", "BOLETO", "CREDIT_CARD")
+    assert billing.get_asaas_provider_info()["allowed_billing_types"] == ["PIX", "BOLETO", "CREDIT_CARD"]
+
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "credit_card, boleto")
+    assert billing.get_allowed_billing_types() == ("BOLETO", "CREDIT_CARD")
+
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "invalido, boleto, UNDEFINED, pix")
+    assert billing.get_allowed_billing_types() == ("PIX", "BOLETO")
+
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "boleto")
+    assert billing.get_allowed_billing_types() == ("BOLETO",)
+
+
+def test_trava_pix_only_default_e_reativacao_por_env_var(tmp_path, monkeypatch):
+    _, main_mod, client = _load_app_with_tmp_db(tmp_path)
+    monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "wh_pix_lock_123")
+    monkeypatch.delenv("BILLING_ALLOWED_METHODS", raising=False)
+    fake_asaas = _FakeAsaasClient()
+    monkeypatch.setattr(main_mod, "_get_asaas_client", lambda: fake_asaas)
+
+    r_s = _signup_org(client, "Posto Pix Only", "Posto PO1", "admin_po1", "po1@posto.com.br")
+    assert r_s.status_code == 200
+    org_id = r_s.json()["organization"]["id"]
+
+    # 1) Default (Pix-only): endpoints de status e signup-config expõem ["PIX"]
+    pub_cfg = client.get("/api/public/signup-config").json()
+    assert pub_cfg["allowed_billing_types"] == ["PIX"]
+
+    bs_default = client.get("/api/billing/status").json()
+    assert bs_default["allowed_billing_types"] == ["PIX"]
+
+    # 2) BOLETO, CREDIT_CARD e UNDEFINED bloqueados com HTTP 400 em ambas as rotas, sem chamar provedor nem expor "Asaas"
+    calls_before = len(fake_asaas.calls)
+    for route in ("/api/billing/subscribe", "/api/billing/asaas/subscribe"):
+        for blocked_bt in ("BOLETO", "CREDIT_CARD", "UNDEFINED"):
+            r_blk = client.post(
+                route,
+                json={"plan": "posto_unico", "cycle": "monthly", "billing_type": blocked_bt},
+            )
+            assert r_blk.status_code == 400, f"{route} {blocked_bt}: {r_blk.status_code} {r_blk.text}"
+            detail = r_blk.json()["detail"]
+            assert "pix" in detail.lower()
+            assert "asaas" not in detail.lower()
+    assert len(fake_asaas.calls) == calls_before
+
+    # 3) PIX segue funcionando normalmente no default
+    r_pix = client.post(
+        "/api/billing/subscribe",
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "PIX"},
+    )
+    assert r_pix.status_code == 200, r_pix.text
+    assert r_pix.json()["billing_type"] == "PIX"
+    assert r_pix.json()["pix_qr"] is not None
+
+    # 4) Fallback seguro quando BILLING_ALLOWED_METHODS for vazio ou inválido
+    for bad_env in ("", "   ", "INVALIDO,UNDEFINED"):
+        monkeypatch.setenv("BILLING_ALLOWED_METHODS", bad_env)
+        assert client.get("/api/billing/status").json()["allowed_billing_types"] == ["PIX"]
+        r_bad = client.post(
+            "/api/billing/subscribe",
+            json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "BOLETO"},
+        )
+        assert r_bad.status_code == 400
+        assert "asaas" not in r_bad.json()["detail"].lower()
+
+    # 5) Subconjunto PIX,BOLETO libera BOLETO e bloqueia CREDIT_CARD sem mencionar Asaas
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "boleto, pix")
+    assert client.get("/api/billing/status").json()["allowed_billing_types"] == ["PIX", "BOLETO"]
+    r_card_blk = client.post(
+        "/api/billing/subscribe",
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "CREDIT_CARD"},
+    )
+    assert r_card_blk.status_code == 400
+    assert "asaas" not in r_card_blk.json()["detail"].lower()
+    assert "Pix" in r_card_blk.json()["detail"] and "Boleto" in r_card_blk.json()["detail"]
+
+    r_bol_ok = client.post(
+        "/api/billing/subscribe",
+        json={"plan": "posto_unico", "cycle": "monthly", "billing_type": "BOLETO"},
+    )
+    assert r_bol_ok.status_code == 200, r_bol_ok.text
+    bol_sub_id = r_bol_ok.json()["subscription_id"]
+    assert r_bol_ok.json()["billing_type"] == "BOLETO"
+    assert r_bol_ok.json()["pix_qr"] is None
+
+    # 6) Reabilitação completa PIX,BOLETO,CREDIT_CARD libera CREDIT_CARD
+    monkeypatch.setenv("BILLING_ALLOWED_METHODS", "PIX,BOLETO,CREDIT_CARD")
+    assert client.get("/api/billing/status").json()["allowed_billing_types"] == ["PIX", "BOLETO", "CREDIT_CARD"]
+    assert client.get("/api/public/signup-config").json()["allowed_billing_types"] == ["PIX", "BOLETO", "CREDIT_CARD"]
+    r_cc_ok = client.post(
+        "/api/billing/asaas/subscribe",
+        json={"plan": "rede", "cycle": "yearly", "billing_type": "CREDIT_CARD"},
+    )
+    assert r_cc_ok.status_code == 200, r_cc_ok.text
+    cc_sub_id = r_cc_ok.json()["subscription_id"]
+    assert r_cc_ok.json()["billing_type"] == "CREDIT_CARD"
+    assert r_cc_ok.json()["pix_qr"] is None
+
+    # 7) Voltar para Pix-only NÃO quebra webhooks de assinaturas já existentes (ex.: CREDIT_CARD / BOLETO)
+    monkeypatch.delenv("BILLING_ALLOWED_METHODS", raising=False)
+    r_wh = client.post(
+        "/api/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_pix_lock_123"},
+        json={
+            "event": "PAYMENT_CONFIRMED",
+            "payment": {
+                "customer": "cus_fake_1",
+                "subscription": cc_sub_id or bol_sub_id,
+                "externalReference": f"org:{org_id}:plan:rede:cycle:yearly",
+            },
+        },
+    )
+    assert r_wh.status_code == 200
+    bs_paid = client.get("/api/billing/status").json()
+    assert bs_paid["billing_mode"] == "asaas_active"
+    assert bs_paid["allowed_billing_types"] == ["PIX"]
+
+
+def test_frontend_e_landing_respeitam_allowed_billing_types_sem_asaas():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parent.parent
+    index_html = (repo_root / "static" / "index.html").read_text(encoding="utf-8")
+    landing_html = (repo_root / "static" / "landing.html").read_text(encoding="utf-8")
+
+    # 1) HTML estático não expõe "Asaas" nem promete Boleto/Cartão no default Pix-only
+    assert "asaas" not in index_html.lower()
+    assert "asaas" not in landing_html.lower()
+    assert 'id="adminBillingSubtitle"' in index_html
+    assert "Boleto" not in index_html
+    assert "Boleto" not in landing_html
+    assert "boleto" not in landing_html.lower()
+    assert "data-billing-methods-note" in landing_html
+    assert "data-billing-faq-note" in landing_html
+    assert "Pix com QR Code" in landing_html
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    # 2) SPA (/app): app.js respeita allowed_billing_types no painel e no modal de checkout
+    app_js = repo_root / "static" / "app.js"
+    app_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial.filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => c && set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    toggle(c, force) {
+      if (force === undefined) { if (set.has(c)) { set.delete(c); return false; } set.add(c); return true; }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+const elements = {};
+function makeEl(id) {
+  return {
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    className: "", classList: makeClassList(), dataset: {},
+    setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, addEventListener() {}, appendChild() {}, remove() {},
+  };
+}
+const sentSubscribes = [];
+const doc = {
+  hidden: false,
+  documentElement: { classList: makeClassList() },
+  getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+  querySelector() { return makeEl("q"); },
+  addEventListener() {},
+};
+const sandbox = {
+  console, document: doc,
+  window: { innerWidth: 1440, innerHeight: 900, location: { origin: "https://escalaposto.com.br" }, addEventListener() {} },
+  location: { hash: "", search: "", pathname: "/app", reload() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  URLSearchParams,
+  fetch: async (url, opts) => {
+    if (url === "/api/me") return { ok: false, status: 401, json: async () => ({}) };
+    if (url === "/api/billing/asaas/subscribe") {
+      sentSubscribes.push(JSON.parse(opts.body));
+      return {
+        ok: true, status: 200,
+        json: async () => ({ ok: true, subscription_id: "sub_1", invoice_url: "https://pay.exemplo/1", billing_type: JSON.parse(opts.body).billing_type, pix_qr: null })
+      };
+    }
+    if (url === "/api/billing/status") {
+      return { ok: true, status: 200, json: async () => ctx.billingStatusCache };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  },
+  setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+  Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+  encodeURIComponent, decodeURIComponent,
+};
+sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
+ctx.showToast = () => {};
+
+const plans = [
+  { id: "posto_unico", name: "Posto Único", max_stations: 1, monthly_price: 149, yearly_monthly_equivalent: 119, yearly_price: 1428, features: [] },
+  { id: "rede", name: "Rede (até 5 postos)", max_stations: 5, monthly_price: 499, yearly_monthly_equivalent: 399, yearly_price: 4788, popular: true, features: [] }
+];
+
+function makeStatus(allowed) {
+  const base = {
+    organization: { id: 2, name: "Posto UI", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial", billing_label: "Trial" },
+    billing_mode: "trial", billing_label: "Trial", payment_pending: false,
+    can_manage_billing: true, show_subscribe_cta: true, show_migrate_from_complimentary_cta: false,
+    complimentary: { active: false, effective: false, expired: false },
+    asaas: { configured: true, env: "sandbox", emit_nfse: false, subscription_id: "", invoice_url: "", pending_plan: "", last_event: "" },
+    plans, station_count: 1, stations: []
+  };
+  if (allowed !== undefined) base.allowed_billing_types = allowed;
+  return base;
+}
+
+let activeMockStatus = makeStatus(["PIX"]);
+sandbox.fetch = async (url, opts) => {
+  if (url === "/api/me") return { ok: false, status: 401, json: async () => ({}) };
+  if (url === "/api/billing/asaas/subscribe") {
+    const parsed = JSON.parse(opts.body);
+    sentSubscribes.push(parsed);
+    return {
+      ok: true, status: 200,
+      json: async () => ({ ok: true, subscription_id: "sub_1", invoice_url: "https://pay.exemplo/1", billing_type: parsed.billing_type, pix_qr: null })
+    };
+  }
+  if (url === "/api/billing/status") {
+    return { ok: true, status: 200, json: async () => activeMockStatus };
+  }
+  return { ok: true, status: 200, json: async () => ({}) };
+};
+
+function setStatusInCtx(allowed) {
+  activeMockStatus = makeStatus(allowed);
+  ctx.__nextStatus = activeMockStatus;
+  vm.runInContext("billingStatusCache = __nextStatus;", ctx);
+}
+
+async function run() {
+  await new Promise((r) => setTimeout(r, 20));
+  vm.runInContext(`
+    currentUser = { id: 1, username: "admin_ui", email: "fin@ui.com", role: "admin", organization: { name: "Posto UI", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial" } };
+  `, ctx);
+
+  // Caso A: default Pix-only (["PIX"])
+  setStatusInCtx(["PIX"]);
+  vm.runInContext(`renderBillingPanel("adminBillingBody");`, ctx);
+  const pixOnlyPanel = doc.getElementById("adminBillingBody").innerHTML;
+  const pixOnlySubtitle = doc.getElementById("adminBillingSubtitle").textContent;
+  vm.runInContext(`abrirCheckoutAsaas("posto_unico", "monthly");`, ctx);
+  const pixOnlyCheckout = doc.getElementById("genericModalBody").innerHTML;
+  doc.getElementById("asaasPayerName").value = "Posto UI";
+  doc.getElementById("asaasPayerEmail").value = "fin@ui.com";
+  await doc.getElementById("btnConfirmAsaasSub").onclick();
+
+  // Caso B: campo ausente -> fallback ["PIX"]
+  setStatusInCtx(undefined);
+  vm.runInContext(`abrirCheckoutAsaas("posto_unico", "monthly");`, ctx);
+  const missingFieldCheckout = doc.getElementById("genericModalBody").innerHTML;
+
+  // Caso C: reabilitação via env var ["PIX", "BOLETO", "CREDIT_CARD"]
+  setStatusInCtx(["PIX", "BOLETO", "CREDIT_CARD"]);
+  vm.runInContext(`renderBillingPanel("adminBillingBody");`, ctx);
+  const allMethodsPanel = doc.getElementById("adminBillingBody").innerHTML;
+  const allMethodsSubtitle = doc.getElementById("adminBillingSubtitle").textContent;
+  vm.runInContext(`abrirCheckoutAsaas("posto_unico", "monthly");`, ctx);
+  const allMethodsCheckout = doc.getElementById("genericModalBody").innerHTML;
+  doc.getElementById("asaasPayMethod").value = "BOLETO";
+  await doc.getElementById("btnConfirmAsaasSub").onclick();
+
+  // Caso D: subconjunto ["PIX", "BOLETO"]
+  setStatusInCtx(["PIX", "BOLETO"]);
+  vm.runInContext(`abrirCheckoutAsaas("posto_unico", "monthly");`, ctx);
+  const pixBoletoCheckout = doc.getElementById("genericModalBody").innerHTML;
+
+  process.stdout.write(JSON.stringify({
+    pixOnlyPanel, pixOnlySubtitle, pixOnlyCheckout, missingFieldCheckout,
+    allMethodsPanel, allMethodsSubtitle, allMethodsCheckout, pixBoletoCheckout,
+    sentSubscribes,
+  }));
+}
+run().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc_app = subprocess.run(
+        [node_bin, "-e", app_harness],
+        env={"APP_JS_PATH": str(app_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_app.returncode == 0, f"STDOUT: {proc_app.stdout}\nSTDERR: {proc_app.stderr}"
+    app_out = json.loads(proc_app.stdout)
+
+    # Pix-only: oculta Boleto/Cartão, usa apresentação limpa e envia PIX automaticamente
+    assert "Boleto" not in app_out["pixOnlyPanel"]
+    assert "Cartão" not in app_out["pixOnlyPanel"]
+    assert "Pix com QR Code direto no app" in app_out["pixOnlyPanel"]
+    assert "Boleto" not in app_out["pixOnlySubtitle"] and "Cartão" not in app_out["pixOnlySubtitle"]
+    assert 'data-billing-single-method="PIX"' in app_out["pixOnlyCheckout"]
+    assert "<select" not in app_out["pixOnlyCheckout"]
+    assert "BOLETO" not in app_out["pixOnlyCheckout"]
+    assert "CREDIT_CARD" not in app_out["pixOnlyCheckout"]
+    assert "Boleto" not in app_out["pixOnlyCheckout"]
+    assert "Cartão" not in app_out["pixOnlyCheckout"]
+    assert "Pagamento via Pix com QR Code direto no app e liberação imediata" in app_out["pixOnlyCheckout"]
+    assert 'data-billing-single-method="PIX"' in app_out["missingFieldCheckout"]
+    assert app_out["sentSubscribes"][0]["billing_type"] == "PIX"
+
+    # Todos os métodos habilitados: UI volta a exibir select com PIX, BOLETO e CREDIT_CARD
+    assert "Boleto" in app_out["allMethodsPanel"] and "Cartão" in app_out["allMethodsPanel"]
+    assert "Boleto" in app_out["allMethodsSubtitle"] and "Cartão" in app_out["allMethodsSubtitle"]
+    assert "<select" in app_out["allMethodsCheckout"]
+    assert 'value="PIX"' in app_out["allMethodsCheckout"]
+    assert 'value="BOLETO"' in app_out["allMethodsCheckout"]
+    assert 'value="CREDIT_CARD"' in app_out["allMethodsCheckout"]
+    assert app_out["sentSubscribes"][1]["billing_type"] == "BOLETO"
+
+    # Subconjunto PIX + BOLETO: exibe ambos e oculta CREDIT_CARD
+    assert "<select" in app_out["pixBoletoCheckout"]
+    assert 'value="PIX"' in app_out["pixBoletoCheckout"]
+    assert 'value="BOLETO"' in app_out["pixBoletoCheckout"]
+    assert 'value="CREDIT_CARD"' not in app_out["pixBoletoCheckout"]
+    assert "Cartão" not in app_out["pixBoletoCheckout"]
+
+    # Nenhum texto visível menciona "Asaas"
+    for html in (
+        app_out["pixOnlyPanel"],
+        app_out["pixOnlyCheckout"],
+        app_out["allMethodsPanel"],
+        app_out["allMethodsCheckout"],
+        app_out["pixBoletoCheckout"],
+    ):
+        assert "asaas" not in _strip_html_tags(html).lower()
+
+    # 3) Landing Page (landing.js): hidratação de allowed_billing_types sem expor "Asaas"
+    landing_js = repo_root / "static" / "landing.js"
+    landing_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.env.LANDING_JS_PATH, "utf8");
+
+async function runCase(allowed) {
+  const noteEl = { textContent: "Pagamento via Pix com QR Code direto no app e liberação imediata." };
+  const faqEl = { textContent: "a assinatura é ativada via Pix com QR Code direto no app e liberação imediata" };
+  const ctx = vm.createContext({
+    window: { location: { hash: "", search: "", replace() {} } },
+    URLSearchParams,
+    document: {
+      getElementById() { return null; },
+      querySelectorAll(sel) {
+        if (sel === "[data-billing-methods-note]") return [noteEl];
+        if (sel === "[data-billing-faq-note]") return [faqEl];
+        return [];
+      },
+    },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ default_trial_days: 14, allowed_billing_types: allowed }),
+    }),
+    encodeURIComponent,
+  });
+  vm.runInContext(code, ctx, { filename: "static/landing.js" });
+  await new Promise((r) => setTimeout(r, 20));
+  return { note: noteEl.textContent, faq: faqEl.textContent };
+}
+
+(async () => {
+  const pixOnly = await runCase(["PIX"]);
+  const allMethods = await runCase(["PIX", "BOLETO", "CREDIT_CARD"]);
+  process.stdout.write(JSON.stringify({ pixOnly, allMethods }));
+})();
+"""
+    proc_landing = subprocess.run(
+        [node_bin, "-e", landing_harness],
+        env={"LANDING_JS_PATH": str(landing_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_landing.returncode == 0, f"STDOUT: {proc_landing.stdout}\nSTDERR: {proc_landing.stderr}"
+    l_out = json.loads(proc_landing.stdout)
+    assert "Pix" in l_out["pixOnly"]["note"] and "Boleto" not in l_out["pixOnly"]["note"] and "Cartão" not in l_out["pixOnly"]["note"]
+    assert "Pix" in l_out["pixOnly"]["faq"] and "Boleto" not in l_out["pixOnly"]["faq"] and "Cartão" not in l_out["pixOnly"]["faq"]
+    assert "Boleto" in l_out["allMethods"]["note"] and "Cartão" in l_out["allMethods"]["note"]
+    assert "Boleto" in l_out["allMethods"]["faq"] and "Cartão" in l_out["allMethods"]["faq"]
+    for bucket in (l_out["pixOnly"], l_out["allMethods"]):
+        assert "asaas" not in bucket["note"].lower()
+        assert "asaas" not in bucket["faq"].lower()
+
 
