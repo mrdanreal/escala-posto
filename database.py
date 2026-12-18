@@ -44,7 +44,32 @@ _PG_ID_TABLES = frozenset({
     "waitlist_leads",
     "support_requests",
     "beta_feedback",
+    "email_verification_tokens",
+    "station_employee_usage",
+    "billing_webhook_events",
 })
+
+
+def canonicalize_email(raw: Optional[str]) -> str:
+    """Normaliza e-mail para deduplicação anti-trial infinito.
+
+    - lowercase + strip
+    - remove '+tag' do local-part em qualquer domínio
+    - normaliza googlemail.com -> gmail.com e remove pontos do local-part no Gmail
+    """
+    em = (raw or "").strip().lower()
+    if not em or "@" not in em:
+        return ""
+    local, domain = em.split("@", 1)
+    if not local or not domain or "@" in domain:
+        return ""
+    local = local.split("+", 1)[0]
+    if domain in ("gmail.com", "googlemail.com"):
+        domain = "gmail.com"
+        local = local.replace(".", "")
+    if not local:
+        return ""
+    return f"{local}@{domain}"
 
 WAITLIST_VALID_STATUSES: tuple[str, ...] = ("pending", "contacted", "invited", "archived")
 SUPPORT_VALID_CATEGORIES: tuple[str, ...] = ("setup", "escala", "cobranca", "bug", "duvida")
@@ -510,6 +535,7 @@ def init_db():
                 billing_pending_plan TEXT NOT NULL DEFAULT '',
                 billing_last_event TEXT NOT NULL DEFAULT '',
                 billing_last_event_at TEXT,
+                first_paid_at TEXT,
                 complimentary_active INTEGER NOT NULL DEFAULT 0,
                 complimentary_until TEXT,
                 complimentary_reason TEXT NOT NULL DEFAULT '',
@@ -582,12 +608,24 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT NOT NULL UNIQUE,
                 email TEXT NOT NULL DEFAULT '',
+                canonical_email TEXT NOT NULL DEFAULT '',
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL CHECK(role IN ('superadmin', 'admin', 'gerente', 'usuario')),
                 organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
                 station_id INTEGER REFERENCES stations(id) ON DELETE SET NULL,
                 must_change_password INTEGER NOT NULL DEFAULT 0,
+                email_verified INTEGER NOT NULL DEFAULT 1,
+                email_verified_at TEXT,
                 last_login_at TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS email_verification_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -776,11 +814,34 @@ def init_db():
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS station_employee_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+                identity_key TEXT NOT NULL,
+                cpf_norm TEXT NOT NULL DEFAULT '',
+                reg_norm TEXT NOT NULL DEFAULT '',
+                name_norm TEXT NOT NULL DEFAULT '',
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                UNIQUE(station_id, identity_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS billing_webhook_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                event_type TEXT NOT NULL,
+                organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL,
+                payment_id TEXT NOT NULL DEFAULT '',
+                subscription_id TEXT NOT NULL DEFAULT '',
+                received_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_crew_notifications_emp ON crew_notifications(station_id, employee_ext_id);
             CREATE INDEX IF NOT EXISTS idx_crew_requests_station ON crew_requests(station_id, status);
             CREATE INDEX IF NOT EXISTS idx_legal_acceptances_user ON legal_acceptances(user_id, terms_version);
             CREATE INDEX IF NOT EXISTS idx_legal_acceptances_org ON legal_acceptances(organization_id, terms_version);
             CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);
+            CREATE INDEX IF NOT EXISTS idx_email_verification_user ON email_verification_tokens(user_id);
             CREATE INDEX IF NOT EXISTS idx_waitlist_leads_email ON waitlist_leads(email);
             CREATE INDEX IF NOT EXISTS idx_waitlist_leads_status ON waitlist_leads(status);
             CREATE INDEX IF NOT EXISTS idx_support_requests_org ON support_requests(organization_id);
@@ -788,6 +849,9 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_support_requests_created ON support_requests(created_at);
             CREATE INDEX IF NOT EXISTS idx_beta_feedback_org ON beta_feedback(organization_id);
             CREATE INDEX IF NOT EXISTS idx_beta_feedback_created ON beta_feedback(created_at);
+            CREATE INDEX IF NOT EXISTS idx_station_emp_usage_station_seen ON station_employee_usage(station_id, last_seen_at);
+            CREATE INDEX IF NOT EXISTS idx_billing_webhook_events_org ON billing_webhook_events(organization_id);
+            CREATE INDEX IF NOT EXISTS idx_billing_webhook_events_received ON billing_webhook_events(received_at);
             """
         )
 
@@ -823,6 +887,19 @@ def init_db():
             conn.execute("ALTER TABLE organizations ADD COLUMN beta_coupon_code TEXT NOT NULL DEFAULT ''")
         if "feedback_email_sent_at" not in org_cols:
             conn.execute("ALTER TABLE organizations ADD COLUMN feedback_email_sent_at TEXT")
+        if "first_paid_at" not in org_cols:
+            conn.execute("ALTER TABLE organizations ADD COLUMN first_paid_at TEXT")
+
+        conn.execute(
+            """
+            UPDATE organizations
+            SET first_paid_at = COALESCE(billing_last_event_at, created_at)
+            WHERE first_paid_at IS NULL
+              AND billing_provider = 'asaas'
+              AND status = 'active'
+              AND UPPER(billing_last_event) IN ('PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED')
+            """
+        )
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_organizations_billing_cust ON organizations(billing_customer_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_organizations_billing_sub ON organizations(billing_subscription_id)")
@@ -857,12 +934,26 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE")
         if "email" not in usr_cols:
             conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        if "canonical_email" not in usr_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN canonical_email TEXT NOT NULL DEFAULT ''")
+        if "email_verified" not in usr_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
+        if "email_verified_at" not in usr_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email_verified_at TEXT")
         if "last_login_at" not in usr_cols:
             conn.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT")
+
+        for u_row_em in conn.execute(
+            "SELECT id, email FROM users WHERE email != '' AND (canonical_email IS NULL OR canonical_email = '')"
+        ).fetchall():
+            canon_em = canonicalize_email(u_row_em["email"])
+            if canon_em:
+                conn.execute("UPDATE users SET canonical_email = ? WHERE id = ?", (canon_em, u_row_em["id"]))
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_stations_org ON stations(organization_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_org ON users(organization_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_canonical_email ON users(canonical_email)")
 
         shift_cols = get_table_columns(conn, "shifts")
         if "regime" not in shift_cols:
@@ -989,8 +1080,8 @@ def init_db():
             initial_pw = env_pw or "admin123"
             must_change = 1 if initial_pw == "admin123" else 0
             conn.execute(
-                "INSERT INTO users (username, email, password_hash, role, organization_id, station_id, must_change_password, created_at) VALUES (?, ?, ?, 'superadmin', ?, NULL, ?, ?)",
-                ("admin", "admin@escalalegal.local", hash_password(initial_pw), default_org_id, must_change, now),
+                "INSERT INTO users (username, email, canonical_email, password_hash, role, organization_id, station_id, must_change_password, email_verified, email_verified_at, created_at) VALUES (?, ?, ?, ?, 'superadmin', ?, NULL, ?, 1, ?, ?)",
+                ("admin", "admin@escalalegal.local", canonicalize_email("admin@escalalegal.local"), hash_password(initial_pw), default_org_id, must_change, now, now),
             )
         else:
             # Migração segura: promove o 'admin' legado da plataforma a 'superadmin' caso ainda não exista superadmin

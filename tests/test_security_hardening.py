@@ -325,14 +325,15 @@ def test_csp_header_por_pagina(tmp_path, monkeypatch):
 
     for path in ("/", "/equipe", "/health", "/api/public/signup-config", "/static/landing.js"):
         d = _directives(client.get(path))
-        assert d["script-src"] == ["'self'", "https://cdn.tailwindcss.com"], path
+        assert d["script-src"] == ["'self'", "https://cdn.tailwindcss.com", "https://challenges.cloudflare.com"], path
+        assert d["frame-src"] == ["https://challenges.cloudflare.com"]
         assert d["object-src"] == ["'none'"]
         assert d["frame-ancestors"] == ["'none'"]
         assert d["connect-src"] == ["'self'"]
         assert "'self'" in d["media-src"]
 
     panel = _directives(client.get("/app"))
-    assert panel["script-src-elem"] == ["'self'", "https://cdn.tailwindcss.com"]
+    assert panel["script-src-elem"] == ["'self'", "https://cdn.tailwindcss.com", "https://challenges.cloudflare.com"]
     assert panel["script-src-attr"] == ["'unsafe-inline'"]
     assert "'unsafe-eval'" not in " ".join(sum(panel.values(), []))
     assert panel["connect-src"] == ["'self'"]
