@@ -882,3 +882,321 @@ console.log("OK_FRONTEND_PROGRESSIVE_DISCLOSURE");
     )
     assert proc.returncode == 0, f"Falha no teste JS:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "OK_FRONTEND_PROGRESSIVE_DISCLOSURE" in proc.stdout
+
+
+def test_html_e_api_seletor_tipo_unidade_e_permissoes(tmp_path: Path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+
+    html = client.get("/app").text
+    css = client.get("/static/styles.css").text
+
+    # 1) Cadastro de unidade: seletor Tipo de unidade diretamente visível (fora de <details>)
+    assert 'id="newStationAdvancedDetails"' not in html
+    assert 'id="newStationUnitType"' in html
+    assert 'data-change-action="new-station-unit-type"' in html
+    assert "Posto de Combustível (Pista)" in html
+    assert "Loja de Conveniência" in html
+    assert "Comércio em geral" in html
+    assert 'id="newStationParentWrap" class="hidden"' in html
+    assert "Vinculada ao posto (opcional)" in html
+
+    # 2) Equipe & Turnos: seletor discreto no topo sem handlers inline (CSP estrita)
+    assert 'id="teamUnitTypeControl"' in html
+    assert 'id="teamUnitTypeBtn-posto_pista"' in html
+    assert 'id="teamUnitTypeBtn-conveniencia"' in html
+    assert 'id="teamUnitTypeBtn-comercio"' in html
+    assert 'data-click-action="set-station-unit-type"' in html
+    assert "Separar por cargos/funções (opcional)" in html
+    assert 'id="teamMainGrid"' in html
+    assert 'id="teamEmployeesTable"' in html
+    assert "#teamMainGrid.roles-active" in css
+
+    # 3) Permissões PUT /api/stations/{id}: admin/superadmin pode alternar unit_type preservando parent_station_id; gerente recebe 403
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    r_parent = client.post("/api/stations", json={"name": "Posto Matriz UX", "code": "PMU"})
+    assert r_parent.status_code == 200
+    parent_id = r_parent.json()["id"]
+
+    r_child = client.post(
+        "/api/stations",
+        json={
+            "name": "Loja Matriz UX",
+            "code": "LMU",
+            "unit_type": "conveniencia",
+            "parent_station_id": parent_id,
+        },
+    )
+    assert r_child.status_code == 200
+    child_id = r_child.json()["id"]
+
+    # Alternar apenas unit_type (omitindo parent_station_id) preserva o vínculo existente
+    r_put = client.put(
+        f"/api/stations/{child_id}",
+        json={"name": "Loja Matriz UX", "code": "LMU", "unit_type": "comercio"},
+    )
+    assert r_put.status_code == 200
+    assert r_put.json()["unit_type"] == "comercio"
+    assert r_put.json()["parent_station_id"] == parent_id
+
+    # Cria gerente vinculado à unidade e confirma que PUT /api/stations/{id} é bloqueado (403)
+    r_usr = client.post(
+        "/api/users",
+        json={
+            "username": "gerente_ux",
+            "password": "SenhaGerente123",
+            "role": "gerente",
+            "station_ids": [child_id],
+        },
+    )
+    assert r_usr.status_code == 200
+    client.post("/api/logout")
+    assert client.post("/api/login", json={"username": "gerente_ux", "password": "SenhaGerente123"}).status_code == 200
+    r_forbidden = client.put(
+        f"/api/stations/{child_id}",
+        json={"name": "Loja Matriz UX", "code": "LMU", "unit_type": "posto_pista"},
+    )
+    assert r_forbidden.status_code == 403
+
+
+def test_frontend_seletor_tipo_unidade_auto_cargos_rotulos_e_preservacao_posto():
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js indisponível")
+
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial.filter(Boolean));
+  return {
+    add: (...cls) => cls.forEach((c) => c && set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    toggle: (c, force) => (force === undefined ? (set.has(c) ? (set.delete(c), false) : (set.add(c), true)) : force ? (set.add(c), true) : (set.delete(c), false)),
+    contains: (c) => set.has(c),
+  };
+}
+
+function makeEl(id = "", initialClasses = []) {
+  const attrs = {};
+  return {
+    id,
+    innerHTML: "",
+    textContent: "",
+    value: "",
+    placeholder: "",
+    title: "",
+    disabled: false,
+    open: false,
+    classList: makeClassList(initialClasses),
+    dataset: {},
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] ?? null; },
+    addEventListener() {},
+    appendChild() {},
+    remove() {},
+    focus() {},
+    querySelectorAll() { return []; },
+    querySelector() { return makeEl("child"); },
+  };
+}
+
+const elements = {
+  newStationParentWrap: makeEl("newStationParentWrap", ["hidden"]),
+  teamRoleColHeader: makeEl("teamRoleColHeader", ["hidden"]),
+  wizRoleColHeader: makeEl("wizRoleColHeader", ["hidden"]),
+};
+
+const putCalls = [];
+const sandbox = {
+  console,
+  Math,
+  Date,
+  Map,
+  Set,
+  Number,
+  String,
+  Boolean,
+  Array,
+  Object,
+  JSON,
+  Promise,
+  URLSearchParams,
+  setTimeout,
+  clearTimeout,
+  document: {
+    documentElement: makeEl("html"),
+    body: makeEl("body"),
+    getElementById: (id) => (elements[id] ||= makeEl(id)),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    createElement: () => makeEl(),
+  },
+  window: {
+    innerWidth: 1440,
+    innerHeight: 900,
+    location: { pathname: "/app", search: "", hash: "", origin: "http://localhost:8000" },
+    addEventListener: () => {},
+  },
+  location: { pathname: "/app", search: "", hash: "", origin: "http://localhost:8000" },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  fetch: async (url, opts = {}) => {
+    if (String(url).startsWith("/api/stations/") && opts.method === "PUT") {
+      const body = JSON.parse(opts.body);
+      putCalls.push({ url, body });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, unit_type: body.unit_type, parent_station_id: 99 }),
+      };
+    }
+    return { ok: false, status: 401, json: async () => ({}) };
+  },
+};
+sandbox.window.document = sandbox.document;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+const appSrc = fs.readFileSync("static/app.js", "utf8");
+vm.runInContext(appSrc, sandbox);
+
+(async () => {
+  await new Promise((r) => setTimeout(r, 10));
+  // 1) Estado inicial em posto_pista: 100% preservado
+  vm.runInContext(`
+    currentUser = { username: "admin", role: "admin" };
+    currentView = "team";
+    stations = [
+      { id: 1, name: "Posto Matriz", code: "PM", unit_type: "posto_pista", parent_station_id: null },
+      { id: 2, name: "Loja Conveniência", code: "LC", unit_type: "conveniencia", parent_station_id: 1 },
+    ];
+    currentStationId = 1;
+    rolesModeEnabled = false;
+    shifts = [normalizeShiftObj({ name: "Manhã", start_hhmm: "06:00", end_hhmm: "14:00", break_minutes: 60, min_staff: 2 })];
+    employees = [
+      { id: "E1", name: "João Editado", gender: "M", fixed_shift: "Manhã", work_regime: "5x2", absences: [], primary_role: "", allowed_roles: [] },
+    ];
+    teamDirty = true;
+    navigateTo("team");
+  `, sandbox);
+
+  if (sandbox.isRolesUiActive()) throw new Error("posto_pista não deveria ativar cargos automaticamente");
+  if (elements.pageSubtitle.textContent !== "Cadastro estrutural de turnos e frentistas • Posto Matriz") {
+    throw new Error("Subtítulo de posto_pista mudou: " + elements.pageSubtitle.textContent);
+  }
+  if (elements.teamShiftsCardTitle.textContent !== "Turnos do Posto") throw new Error("Título turnos posto_pista mudou");
+  if (elements.teamMembersCardTitleText.textContent !== "Frentistas") throw new Error("Título equipe posto_pista mudou");
+  if (elements.teamAddEmployeeBtn.textContent !== "+ Frentista") throw new Error("Botão adicionar posto_pista mudou");
+  if (!elements.teamStatsLine.textContent.includes("frentista(s)")) throw new Error("Stats line posto_pista mudou");
+  if (elements.teamRolesToggleBtn.textContent !== "Separar por cargos/funções (opcional)") {
+    throw new Error("Toggle rodapé posto_pista mudou: " + elements.teamRolesToggleBtn.textContent);
+  }
+  if (!elements.teamRoleColHeader.classList.contains("hidden")) throw new Error("Cargo deveria ficar oculto em posto_pista");
+  if (elements.teamMainGrid.classList.contains("roles-active")) throw new Error("roles-active não deve estar ativo em posto_pista sem cargos");
+  if (elements["teamUnitTypeBtn-posto_pista"].getAttribute("aria-pressed") !== "true") throw new Error("Botão Posto deveria estar ativo");
+  if (elements["teamUnitTypeBtn-conveniencia"].disabled) throw new Error("Admin deve poder clicar no seletor de tipo");
+
+  // 2) Admin alterna para Conveniência no topo de Equipe & Turnos: persiste via PUT preservando edições locais não salvas
+  await vm.runInContext(`setCurrentStationUnitType("conveniencia")`, sandbox);
+  if (putCalls.length !== 1) throw new Error("Esperava 1 PUT ao trocar para conveniencia, obteve " + putCalls.length);
+  if (putCalls[0].url !== "/api/stations/1") throw new Error("URL PUT inesperada: " + putCalls[0].url);
+  if (putCalls[0].body.unit_type !== "conveniencia" || putCalls[0].body.name !== "Posto Matriz" || "parent_station_id" in putCalls[0].body) {
+    throw new Error("Payload PUT inesperado: " + JSON.stringify(putCalls[0].body));
+  }
+  const dirtyPreserved = vm.runInContext(`teamDirty === true && employees[0].name === "João Editado"`, sandbox);
+  if (!dirtyPreserved) throw new Error("Edições locais não salvas foram perdidas ao trocar unit_type");
+  if (!sandbox.isRolesUiActive()) throw new Error("Conveniência deveria ativar cargos automaticamente");
+  if (elements.teamRoleColHeader.classList.contains("hidden")) throw new Error("Coluna Cargo deveria aparecer automaticamente em Conveniência");
+  if (!elements.shiftsContainer.innerHTML.includes("shift-role-tag")) throw new Error("role_tag deveria aparecer nos turnos em Conveniência");
+  if (!elements.employeesBody.innerHTML.includes("emp-primary-role")) throw new Error("Cargo principal deveria aparecer na equipe em Conveniência");
+  if (!elements.teamMainGrid.classList.contains("roles-active") || !elements.teamEmployeesTable.classList.contains("roles-active")) {
+    throw new Error("Classe roles-active não aplicada ao grid/tabela em Conveniência");
+  }
+  if (elements.pageSubtitle.textContent !== "Cadastro estrutural de turnos e colaboradores • Posto Matriz") {
+    throw new Error("Subtítulo de conveniencia incorreto: " + elements.pageSubtitle.textContent);
+  }
+  if (elements.teamShiftsCardTitle.textContent !== "Turnos da Loja") throw new Error("Título turnos conveniencia incorreto: " + elements.teamShiftsCardTitle.textContent);
+  if (elements.teamMembersCardTitleText.textContent !== "Colaboradores") throw new Error("Título equipe conveniencia incorreto");
+  if (elements.teamAddEmployeeBtn.textContent !== "+ Colaborador") throw new Error("Botão adicionar conveniencia incorreto");
+  if (!elements.teamStatsLine.textContent.includes("colaborador(es)")) throw new Error("Stats line conveniencia incorreta");
+
+  // 3) Admin alterna para Comércio: Turnos da Unidade + Colaboradores + cargos ativos
+  await vm.runInContext(`setCurrentStationUnitType("comercio")`, sandbox);
+  if (putCalls.length !== 2 || putCalls[1].body.unit_type !== "comercio") throw new Error("PUT para comercio não enviado");
+  if (!sandbox.isRolesUiActive()) throw new Error("Comércio deveria manter cargos ativos");
+  if (elements.teamShiftsCardTitle.textContent !== "Turnos da Unidade") throw new Error("Título turnos comercio incorreto: " + elements.teamShiftsCardTitle.textContent);
+  if (elements.teamMembersCardTitleText.textContent !== "Colaboradores") throw new Error("Título equipe comercio incorreto");
+  if (elements.teamAddEmployeeBtn.textContent !== "+ Colaborador") throw new Error("Botão adicionar comercio incorreto");
+
+  // 4) Voltar para Posto (sem cargos preenchidos) restaura 100% da UI de Posto e oculta Cargo
+  await vm.runInContext(`setCurrentStationUnitType("posto_pista")`, sandbox);
+  if (sandbox.isRolesUiActive()) throw new Error("Voltar para posto_pista sem cargos deveria desativar coluna Cargo");
+  if (!elements.teamRoleColHeader.classList.contains("hidden")) throw new Error("Coluna Cargo deveria voltar a ficar oculta em posto_pista");
+  if (elements.teamShiftsCardTitle.textContent !== "Turnos do Posto") throw new Error("Turnos do Posto não restaurado");
+  if (elements.teamMembersCardTitleText.textContent !== "Frentistas") throw new Error("Frentistas não restaurado");
+  if (elements.teamAddEmployeeBtn.textContent !== "+ Frentista") throw new Error("+ Frentista não restaurado");
+
+  // 5) Gerente (sem permissão em PUT /api/stations/{id}): seletor informativo desabilitado e não faz PUT
+  vm.runInContext(`
+    currentUser = { username: "ger", role: "gerente" };
+    syncUnitTypeUI();
+  `, sandbox);
+  if (!elements["teamUnitTypeBtn-posto_pista"].disabled || !elements["teamUnitTypeBtn-conveniencia"].disabled) {
+    throw new Error("Seletor de tipo deveria ficar disabled para gerente");
+  }
+  await vm.runInContext(`setCurrentStationUnitType("conveniencia")`, sandbox);
+  if (putCalls.length !== 3) throw new Error("Gerente não deveria disparar PUT /api/stations/{id}");
+
+  // 6) Cadastro e edição de unidade em Postos & Usuários: Vinculada ao posto condicional + modal fora de <details>
+  vm.runInContext(`
+    currentUser = { username: "admin", role: "admin" };
+    document.getElementById("newStationUnitType").value = "posto_pista";
+    syncNewStationUnitTypeUI();
+  `, sandbox);
+  if (!elements.newStationParentWrap.classList.contains("hidden")) throw new Error("newStationParentWrap deve ficar oculto em posto_pista");
+
+  vm.runInContext(`
+    document.getElementById("newStationUnitType").value = "conveniencia";
+    syncNewStationUnitTypeUI();
+  `, sandbox);
+  if (elements.newStationParentWrap.classList.contains("hidden")) throw new Error("newStationParentWrap deve ficar visível em conveniencia");
+
+  vm.runInContext(`
+    document.getElementById("newStationUnitType").value = "comercio";
+    syncNewStationUnitTypeUI();
+  `, sandbox);
+  if (elements.newStationParentWrap.classList.contains("hidden")) throw new Error("newStationParentWrap deve ficar visível em comercio");
+
+  vm.runInContext(`abrirModalEditarPosto(1);`, sandbox);
+  const modalHtmlPosto = elements.genericModalBody.innerHTML;
+  if (modalHtmlPosto.includes("<details")) throw new Error("Modal editar unidade ainda usa <details>");
+  if (!modalHtmlPosto.includes("Posto de Combustível (Pista)") || !modalHtmlPosto.includes("Loja de Conveniência") || !modalHtmlPosto.includes("Comércio em geral")) {
+    throw new Error("Modal editar unidade sem os 3 rótulos de tipo de unidade");
+  }
+  if (!modalHtmlPosto.includes('id="modStParentWrap" class="hidden"')) {
+    throw new Error("Vínculo no modal de edição deveria começar oculto em posto_pista independente");
+  }
+
+  vm.runInContext(`abrirModalEditarPosto(2);`, sandbox);
+  const modalHtmlConv = elements.genericModalBody.innerHTML;
+  if (!modalHtmlConv.includes('id="modStParentWrap" class=""')) {
+    throw new Error("Vínculo no modal de edição deveria aparecer em conveniencia");
+  }
+
+  console.log("OK_UNIT_TYPE_UX_SELECTOR");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Falha no teste JS do seletor UX:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "OK_UNIT_TYPE_UX_SELECTOR" in proc.stdout

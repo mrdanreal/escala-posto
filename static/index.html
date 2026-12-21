@@ -723,8 +723,8 @@
           <div id="wizardStep-2" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
-                <h2 class="font-display text-lg font-bold text-slate-900">2. Configure os turnos e a equipe de frentistas</h2>
-                <p class="text-xs text-slate-500">Em postos novos, cadastre seus turnos e frentistas aqui antes de avançar. Em escalas seguintes, apenas confirme se houve alterações.</p>
+                <h2 id="wizStep2Title" class="font-display text-lg font-bold text-slate-900">2. Configure os turnos e a equipe de frentistas</h2>
+                <p id="wizStep2Desc" class="text-xs text-slate-500">Em postos novos, cadastre seus turnos e frentistas aqui antes de avançar. Em escalas seguintes, apenas confirme se houve alterações.</p>
               </div>
               <button type="button" onclick="salvarCadastroPosto()" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer shrink-0">
                 Salvar Turnos e Equipe
@@ -738,7 +738,7 @@
               <div class="xl:col-span-5 border border-slate-200 rounded-xl p-4 bg-slate-50/50 space-y-3">
                 <div class="flex items-center justify-between gap-2">
                   <div>
-                    <h3 class="text-sm font-bold text-slate-900">Turnos do Posto (<span id="wizShiftCount">0</span>)</h3>
+                    <h3 class="text-sm font-bold text-slate-900"><span id="wizShiftsCardTitleText">Turnos do Posto</span> (<span id="wizShiftCount">0</span>)</h3>
                     <p class="text-[11px] text-slate-500">Turno que passa da meia-noite: some 24 à hora final (ex.: 22h às 6h = 22:00 às 30:00).</p>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
@@ -750,7 +750,7 @@
                 <div id="wizShiftsContainer" class="space-y-2.5 max-h-96 overflow-y-auto thin-scroll"></div>
                 <div class="pt-1 flex items-center justify-between gap-2 border-t border-slate-200/70">
                   <button type="button" id="wizRolesToggleBtn" data-click-action="toggle-roles-mode" class="text-[11px] font-semibold text-slate-500 hover:text-teal-800 hover:underline cursor-pointer">
-                    Separar por cargo/função (opcional)
+                    Separar por cargos/funções (opcional)
                   </button>
                   <span id="wizRolesHint" class="hidden text-[10px] text-slate-500">Vazio = aceita qualquer pessoa</span>
                 </div>
@@ -760,10 +760,10 @@
               <div class="xl:col-span-7 border border-slate-200 rounded-xl p-4 bg-white space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 class="text-sm font-bold text-slate-900">Frentistas (<span id="wizEmpCount">0</span>)</h3>
+                    <h3 class="text-sm font-bold text-slate-900"><span id="wizMembersCardTitleText">Frentistas</span> (<span id="wizEmpCount">0</span>)</h3>
                     <p class="text-[11px] text-slate-500" title="Art. 386 da CLT">Mulheres folgam 1 domingo sim, 1 não. Quem é 5x2 não cobre turno 12x36 (e vice-versa).</p>
                   </div>
-                  <button type="button" onclick="addEmployee()" class="text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer shrink-0">+ Frentista</button>
+                  <button type="button" id="wizAddEmployeeBtn" onclick="addEmployee()" class="text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer shrink-0">+ Frentista</button>
                 </div>
                 <div class="overflow-x-auto thin-scroll max-h-96">
                   <table class="w-full text-xs">
@@ -1239,15 +1239,23 @@
         <section id="view-team" class="hidden space-y-6 no-print">
           <!-- Barra de salvamento -->
           <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5">
+            <div class="flex flex-wrap items-center gap-2.5">
               <span id="teamDirtyBadge" class="hidden px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-semibold">Alterações não salvas</span>
               <span id="teamStatsLine" class="text-xs text-slate-600 font-medium"></span>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <div id="teamUnitTypeControl" class="inline-flex items-center gap-1.5" role="group" aria-label="Tipo de unidade">
+                <span class="text-[11px] font-semibold text-slate-500">Tipo:</span>
+                <div class="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                  <button type="button" id="teamUnitTypeBtn-posto_pista" data-click-action="set-station-unit-type" data-unit-type="posto_pista" aria-pressed="true" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition bg-white text-teal-900 shadow-xs cursor-pointer">Posto</button>
+                  <button type="button" id="teamUnitTypeBtn-conveniencia" data-click-action="set-station-unit-type" data-unit-type="conveniencia" aria-pressed="false" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition text-slate-600 hover:text-slate-900 cursor-pointer">Conveniência</button>
+                  <button type="button" id="teamUnitTypeBtn-comercio" data-click-action="set-station-unit-type" data-unit-type="comercio" aria-pressed="false" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition text-slate-600 hover:text-slate-900 cursor-pointer">Comércio</button>
+                </div>
+              </div>
               <button onclick="salvarCadastroPosto()" class="bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
                 Salvar Turnos e Equipe
               </button>
-              <button onclick="abrirModalAppEquipe()" title="Links pessoais para cada frentista ver a escala, receber avisos e fazer solicitações" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
+              <button id="teamAppCrewBtn" onclick="abrirModalAppEquipe()" title="Links pessoais para cada frentista ver a escala, receber avisos e fazer solicitações" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl transition cursor-pointer">
                 App da Equipe
               </button>
             </div>
@@ -1256,12 +1264,12 @@
           <!-- Quadro dinâmico de capacidade da equipe -->
           <div id="teamCapacityBanner"></div>
 
-          <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          <div id="teamMainGrid" class="grid grid-cols-1 xl:grid-cols-12 gap-6">
             <!-- Turnos -->
             <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
               <div class="flex items-center justify-between">
                 <div>
-                  <h2 class="font-display text-base font-bold text-slate-900">Turnos do Posto</h2>
+                  <h2 id="teamShiftsCardTitle" class="font-display text-base font-bold text-slate-900">Turnos do Posto</h2>
                   <p class="text-xs text-slate-500">Para turnos que passam da meia-noite, use horário &ge; 24:00 (ex.: 22:00 às 30:00).</p>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -1273,7 +1281,7 @@
               <div id="shiftsContainer" class="space-y-3"></div>
               <div class="pt-1 flex items-center justify-between gap-2 border-t border-slate-100">
                 <button type="button" id="teamRolesToggleBtn" data-click-action="toggle-roles-mode" class="text-[11px] font-semibold text-slate-500 hover:text-teal-800 hover:underline cursor-pointer">
-                  Separar por cargo/função (opcional)
+                  Separar por cargos/funções (opcional)
                 </button>
                 <span id="teamRolesHint" class="hidden text-[10px] text-slate-500">Vazio = aceita qualquer pessoa</span>
               </div>
@@ -1290,18 +1298,18 @@
             <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 class="font-display text-base font-bold text-slate-900">Frentistas (<span id="empCount">0</span>)</h2>
+                  <h2 class="font-display text-base font-bold text-slate-900"><span id="teamMembersCardTitleText">Frentistas</span> (<span id="empCount">0</span>)</h2>
                   <p class="text-xs text-slate-500">Cadastro rápido: apenas <strong>Nome</strong> e <strong>Gênero</strong> são obrigatórios para gerar escalas. <strong>CPF</strong> e <strong>Matrícula</strong> são opcionais e servem de chave única para Folha/eSocial/REP-P.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <input id="empSearch" type="text" oninput="renderEmployees()" placeholder="Buscar nome/CPF..."
                     class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600 w-40" />
-                  <button onclick="addEmployee()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer">+ Frentista</button>
+                  <button id="teamAddEmployeeBtn" onclick="addEmployee()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer">+ Frentista</button>
                 </div>
               </div>
 
               <div class="overflow-x-auto thin-scroll">
-                <table class="w-full text-xs">
+                <table id="teamEmployeesTable" class="w-full text-xs">
                   <thead>
                     <tr class="text-left text-slate-500 border-b border-slate-200">
                       <th class="py-2 pr-2 font-semibold">Nome</th>
@@ -1526,41 +1534,34 @@
                 </div>
                 <span id="adminStationQuotaBadge" class="px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold"></span>
               </div>
-              <form onsubmit="event.preventDefault(); criarPosto();" class="space-y-2">
+              <form onsubmit="event.preventDefault(); criarPosto();" class="space-y-2.5">
                 <div class="flex gap-2">
                   <input id="newStationName" required placeholder="Nome do Posto (ex: Posto Rodovia)" class="flex-1 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
                   <input id="newStationCode" placeholder="Sigla" class="w-24 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
                   <button type="submit" class="bg-teal-700 hover:bg-teal-800 text-white font-semibold px-4 py-2 rounded-xl text-sm cursor-pointer shrink-0">+ Criar</button>
                 </div>
-                <details id="newStationAdvancedDetails" class="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs">
-                  <summary class="cursor-pointer select-none font-semibold text-slate-600 hover:text-slate-900">
-                    Opções avançadas: tipo de unidade ou vincular Loja de Conveniência
-                  </summary>
-                  <div class="mt-2.5 space-y-2.5 pt-2 border-t border-slate-200/70">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label for="newStationUnitType" class="block text-[11px] font-semibold text-slate-700 mb-1">Tipo de unidade</label>
-                        <select id="newStationUnitType" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
-                          <option value="posto_pista">Posto / Pista (padrão)</option>
-                          <option value="conveniencia">Loja de Conveniência</option>
-                          <option value="comercio">Comércio</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label for="newStationParentId" class="block text-[11px] font-semibold text-slate-700 mb-1">Vincular a posto principal (opcional)</label>
-                        <select id="newStationParentId" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
-                          <option value="">Sem vínculo (unidade independente)</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <button type="button" data-click-action="prefill-linked-conveniencia" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-teal-50 border border-teal-300 text-teal-900 font-semibold text-[11px] cursor-pointer">
-                        + Adicionar Loja de Conveniência vinculada ao posto atual
-                      </button>
-                      <span class="text-[11px] text-slate-500">Cada unidade mantém turnos, equipe e escala isolados.</span>
-                    </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label for="newStationUnitType" class="block text-[11px] font-semibold text-slate-700 mb-1">Tipo de unidade</label>
+                    <select id="newStationUnitType" data-change-action="new-station-unit-type" class="w-full border border-slate-300 bg-white rounded-xl px-3 py-2 text-xs font-medium text-slate-800 outline-none focus:border-teal-600">
+                      <option value="posto_pista">Posto de Combustível (Pista)</option>
+                      <option value="conveniencia">Loja de Conveniência</option>
+                      <option value="comercio">Comércio em geral</option>
+                    </select>
                   </div>
-                </details>
+                  <div id="newStationParentWrap" class="hidden">
+                    <label for="newStationParentId" class="block text-[11px] font-semibold text-slate-700 mb-1">Vinculada ao posto (opcional)</label>
+                    <select id="newStationParentId" class="w-full border border-slate-300 bg-white rounded-xl px-3 py-2 text-xs text-slate-800 outline-none focus:border-teal-600">
+                      <option value="">Sem vínculo (unidade independente)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <button type="button" data-click-action="prefill-linked-conveniencia" class="font-semibold text-teal-800 hover:text-teal-950 hover:underline cursor-pointer">
+                    + Loja de Conveniência vinculada ao posto atual
+                  </button>
+                  <span class="text-slate-500">Cada unidade mantém turnos, equipe e escala isolados.</span>
+                </div>
               </form>
               <div id="adminStationsList" class="space-y-2 max-h-96 overflow-y-auto thin-scroll"></div>
             </div>
