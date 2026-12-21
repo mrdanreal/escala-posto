@@ -221,20 +221,25 @@ def _get_client_ip(request: Request) -> str:
 
 # Widget do Cloudflare Turnstile (captcha do signup/waitlist) carrega script e iframe deste domínio.
 _TURNSTILE_ORIGIN = "https://challenges.cloudflare.com"
-_CSP_COMMON_DIRECTIVES = (
+_CSP_BASE_DIRECTIVES = (
     "default-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob:",
     "media-src 'self' blob:",
-    "connect-src 'self'",
     f"frame-src {_TURNSTILE_ORIGIN}",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
 )
-CSP_STRICT = "; ".join((f"script-src 'self' https://cdn.tailwindcss.com {_TURNSTILE_ORIGIN}",) + _CSP_COMMON_DIRECTIVES)
+CSP_STRICT = "; ".join(
+    (
+        f"script-src 'self' https://cdn.tailwindcss.com {_TURNSTILE_ORIGIN}",
+        "connect-src 'self'",
+    )
+    + _CSP_BASE_DIRECTIVES
+)
 # O painel (/app) ainda usa handlers inline estáticos (onclick="fn(123)") no HTML: liberamos só atributos
 # inline; <script> inline/externo de terceiros e exfiltração (connect/img/form fora do domínio) seguem bloqueados.
 CSP_APP_PANEL = "; ".join(
@@ -242,8 +247,9 @@ CSP_APP_PANEL = "; ".join(
         f"script-src 'self' https://cdn.tailwindcss.com {_TURNSTILE_ORIGIN} 'unsafe-inline'",
         f"script-src-elem 'self' https://cdn.tailwindcss.com {_TURNSTILE_ORIGIN}",
         "script-src-attr 'unsafe-inline'",
+        f"connect-src 'self' {_TURNSTILE_ORIGIN}",
     )
-    + _CSP_COMMON_DIRECTIVES
+    + _CSP_BASE_DIRECTIVES
 )
 _CSP_APP_PANEL_PATHS = frozenset({"/app", "/app/", "/static/index.html"})
 _CSP_EXEMPT_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
