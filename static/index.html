@@ -180,6 +180,10 @@
                     class="w-full border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 rounded-lg px-3 py-2 outline-none" />
                 </div>
               </div>
+              <div id="waitlistTurnstileWrap" class="hidden space-y-1.5">
+                <div id="waitlistTurnstileWidget" class="min-h-[65px] w-full max-w-full overflow-x-auto flex items-center justify-center sm:justify-start"></div>
+                <p id="waitlistTurnstileStatus" class="hidden text-[11px] text-amber-700"></p>
+              </div>
               <button id="btnWaitlistSubmit" type="submit"
                 class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-2.5 rounded-xl text-sm shadow-sm transition cursor-pointer">
                 Entrar na fila de espera
@@ -264,6 +268,11 @@
                   Li e aceito integralmente os Termos de Uso e Marco Legal, assumindo responsabilidade pela conferência de dados, CCT/ACT local, revisão final e fechamento de folha/ponto.
                 </span>
               </label>
+            </div>
+
+            <div id="signupTurnstileWrap" class="hidden space-y-1.5">
+              <div id="signupTurnstileWidget" class="min-h-[65px] w-full max-w-full overflow-x-auto flex items-center justify-center sm:justify-start"></div>
+              <p id="signupTurnstileStatus" class="hidden text-[11px] text-amber-700"></p>
             </div>
 
             <button id="btnSignupSubmit" type="submit"
@@ -2237,6 +2246,6 @@
   <!-- Popover de edição direta de célula na matriz da escala -->
   <div id="cellEditPopover" class="hidden fixed z-[65] w-52 bg-white rounded-xl border border-slate-200 shadow-xl p-2 no-print" onclick="event.stopPropagation()"></div>
 
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>

@@ -336,7 +336,8 @@ def test_csp_header_por_pagina(tmp_path, monkeypatch):
     assert panel["script-src-elem"] == ["'self'", "https://cdn.tailwindcss.com", "https://challenges.cloudflare.com"]
     assert panel["script-src-attr"] == ["'unsafe-inline'"]
     assert "'unsafe-eval'" not in " ".join(sum(panel.values(), []))
-    assert panel["connect-src"] == ["'self'"]
+    assert panel["frame-src"] == ["https://challenges.cloudflare.com"]
+    assert panel["connect-src"] == ["'self'", "https://challenges.cloudflare.com"]
     assert panel["base-uri"] == ["'self'"]
 
     assert "content-security-policy" not in client.get("/docs").headers
