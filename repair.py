@@ -255,6 +255,7 @@ def plan_schedule_repair(
         return out
 
     # 1. Cobertura mínima (rígida) e reforço desejado (soft) por dia da semana (futuro; dispensado em dias fechados)
+    #    Quando min == 0 e desired == 0 no dia da semana, o turno está inativo e não recebe novas alocações.
     shortfall_vars: dict[tuple[int, int], cp_model.IntVar] = {}
     desired_deficit_vars: list[cp_model.IntVar] = []
     desired_zero_reinf_vars: list[cp_model.IntVar] = []
@@ -265,12 +266,18 @@ def plan_schedule_repair(
         for s, sh in enumerate(shifts):
             min_req = sh.min_staff_for_weekday(wd_idx)
             des_req = sh.desired_staff_for_weekday(wd_idx)
-            terms = [(1, work[e, d, s]) for e in range(E)]
-            if mode == "coverage_gap":
-                slack = model.NewIntVar(0, min_req, f"short_{d}_{s}")
-                shortfall_vars[d, s] = slack
-                terms.append((1, slack))
-            add_ge(terms, min_req)
+            if min_req == 0 and des_req == 0:
+                for e in range(E):
+                    if not isinstance(work[e, d, s], int):
+                        model.Add(work[e, d, s] == 0)
+                continue
+            if min_req > 0:
+                terms = [(1, work[e, d, s]) for e in range(E)]
+                if mode == "coverage_gap":
+                    slack = model.NewIntVar(0, min_req, f"short_{d}_{s}")
+                    shortfall_vars[d, s] = slack
+                    terms.append((1, slack))
+                add_ge(terms, min_req)
 
             extra_needed = des_req - min_req
             if extra_needed > 0:
@@ -288,7 +295,22 @@ def plan_schedule_repair(
                         )
                         desired_zero_reinf_vars.append(no_reinf)
 
+    def _emp_has_active_shift_on_weekday(e: int, wd_idx: int) -> bool:
+        emp = employees[e]
+        fixed_idx = shift_idx.get(emp.fixed_shift) if emp.fixed_shift else None
+        for s_i, sh_i in enumerate(shifts):
+            if sh_i.regime != emp.work_regime:
+                continue
+            if fixed_idx is not None and e not in relaxed_fixed and s_i != fixed_idx:
+                continue
+            if (fixed_idx is None or e in relaxed_fixed) and s_i in long_night and s_i != fixed_idx:
+                continue
+            if not sh_i.is_inactive_on_weekday(wd_idx):
+                return True
+        return False
+
     # 2. 5x2 + teto semanal EC 141 (exclusivo 5x2; 12x36 compensa via 36h ininterruptas)
+    #    Dias recorrentes sem operação contam como folga/DSR da 5x2 sem abater a semana para 4 dias.
     weeks: dict[tuple[int, int], list[int]] = {}
     for d, dt in enumerate(dates):
         iso_w = dt.isocalendar()
@@ -303,15 +325,32 @@ def plan_schedule_repair(
             wk_labels = {d: labels_fixed.get((e, d)) for d in week_days}
             u_af = sum(1 for lbl in wk_labels.values() if lbl in (ABSENCE_LABELS["ferias"], ABSENCE_LABELS["atestado"]))
             u_total = sum(1 for lbl in wk_labels.values() if lbl in _ABSENCE_VALUES)
-            u_closed = sum(1 for d in week_days if d in closed_indices and wk_labels.get(d) not in _ABSENCE_VALUES)
+            u_closed = sum(
+                1 for d in week_days
+                if (
+                    d in closed_indices
+                    and wk_labels.get(d) not in _ABSENCE_VALUES
+                    and _emp_has_active_shift_on_weekday(e, dates[d].weekday())
+                )
+            )
             u_unavail = u_total + u_closed
-            avail = len(week_days) - u_unavail
-            max_work = min(avail, max(0, 5 - u_af))
+            op_avail = sum(
+                1 for d in week_days
+                if (
+                    wk_labels.get(d) not in _ABSENCE_VALUES
+                    and d not in closed_indices
+                    and (
+                        _emp_has_active_shift_on_weekday(e, dates[d].weekday())
+                        or (isinstance(wd[e, d], int) and wd[e, d] == 1)
+                    )
+                )
+            )
+            max_work = min(op_avail, max(0, 5 - u_af))
             if len(week_days) == 7:
                 min_work = (
                     min(max_work, max(0, 5 - u_unavail))
                     if (u_af > 0 or u_closed > 0)
-                    else min(avail, 5)
+                    else min(op_avail, 5)
                 )
                 add_le(wd_terms(e, week_days), max_work)
                 add_ge(wd_terms(e, week_days), min_work, soft=True)
@@ -325,7 +364,7 @@ def plan_schedule_repair(
                 is_first_partial = week_days[0] == 0
                 prev_w_days = max(0, int(emp.prev_iso_week_days_worked or 0)) if is_first_partial else 0
                 prev_w_units = max(0, int(emp.prev_iso_week_units_worked or 0)) if is_first_partial else 0
-                max_work_partial = min(avail, max(0, 5 - u_af - prev_w_days))
+                max_work_partial = min(op_avail, max(0, 5 - u_af - prev_w_days))
                 add_le(wd_terms(e, week_days), max_work_partial)
                 add_ge(wd_terms(e, week_days), max(0, min(max_work_partial, len(week_days) - 2 - u_unavail)), soft=True)
                 if is_first_partial and (prev_w_days > 0 or prev_w_units > 0):
@@ -639,6 +678,8 @@ def coverage_candidates(
     orig_target = next((d for d in (schedule_data.get("days") or []) if d.get("date") == target_iso), None)
     if orig_target and orig_target.get("is_closed"):
         raise ValueError("Posto fechado nesta data — não há necessidade de cobertura.")
+    if target_shift_obj.is_inactive_on_weekday(date.fromisoformat(target_iso).weekday()):
+        raise ValueError(f"Turno '{target_shift}' não opera neste dia da semana (mínimo 0) — não há necessidade de cobertura.")
 
     before = audit_schedule_consistency(schedule_data, shifts, employees, override_days=base_days)
     before_keys = {_issue_key(i) for i in before["consistency"]["issues"]}

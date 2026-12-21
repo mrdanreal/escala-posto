@@ -47,7 +47,7 @@ def normalize_weekday_staff_map(
     raw: Optional[dict],
     field_label: str = "capacidade por dia da semana",
 ) -> dict[str, int]:
-    """Normaliza e valida mapa de capacidade por dia da semana (chaves canônicas seg..dom, valores 1..50)."""
+    """Normaliza e valida mapa de capacidade por dia da semana (chaves canônicas seg..dom, valores 0..50)."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -62,14 +62,14 @@ def normalize_weekday_staff_map(
                 f"Dia da semana inválido em {field_label}: '{k}'. Use seg, ter, qua, qui, sex, sab ou dom."
             )
         if isinstance(v, bool):
-            raise ValueError(f"Valor inválido em {field_label} ({WEEKDAY_LABELS_PT[canon]}): informe um inteiro de 1 a 50.")
+            raise ValueError(f"Valor inválido em {field_label} ({WEEKDAY_LABELS_PT[canon]}): informe um inteiro de 0 a 50.")
         try:
             iv = int(v)
         except (TypeError, ValueError):
-            raise ValueError(f"Valor inválido em {field_label} ({WEEKDAY_LABELS_PT[canon]}): informe um inteiro de 1 a 50.")
-        if iv < 1 or iv > 50:
+            raise ValueError(f"Valor inválido em {field_label} ({WEEKDAY_LABELS_PT[canon]}): informe um inteiro de 0 a 50.")
+        if iv < 0 or iv > 50:
             raise ValueError(
-                f"Valor fora do intervalo em {field_label} ({WEEKDAY_LABELS_PT[canon]}): {iv} (permitido: 1 a 50)."
+                f"Valor fora do intervalo em {field_label} ({WEEKDAY_LABELS_PT[canon]}): {iv} (permitido: 0 a 50)."
             )
         parsed[canon] = iv
     return {wd: parsed[wd] for wd in WEEKDAY_KEYS if wd in parsed}
@@ -200,6 +200,12 @@ class ShiftConfig:
             raise ValueError(f"Modo de intrajornada inválido no turno '{self.name}': '{self.intrajornada_mode}'.")
         self.intrajornada_mode = mode if self.regime == "12x36" else "granted"
 
+        if isinstance(self.min_staff, bool):
+            raise ValueError(f"Turno '{self.name}': mínimo deve ser um inteiro entre 0 e 50.")
+        self.min_staff = int(self.min_staff)
+        if self.min_staff < 0 or self.min_staff > 50:
+            raise ValueError(f"Turno '{self.name}': mínimo deve ficar entre 0 e 50.")
+
         self.min_staff_by_weekday = normalize_weekday_staff_map(
             self.min_staff_by_weekday, f"mínimo por dia do turno '{self.name}'"
         )
@@ -208,10 +214,10 @@ class ShiftConfig:
         )
         if self.desired_staff is not None:
             if isinstance(self.desired_staff, bool):
-                raise ValueError(f"Turno '{self.name}': desejado deve ser um inteiro entre 1 e 50.")
+                raise ValueError(f"Turno '{self.name}': desejado deve ser um inteiro entre 0 e 50.")
             self.desired_staff = int(self.desired_staff)
-            if self.desired_staff < 1 or self.desired_staff > 50:
-                raise ValueError(f"Turno '{self.name}': desejado deve ficar entre 1 e 50.")
+            if self.desired_staff < 0 or self.desired_staff > 50:
+                raise ValueError(f"Turno '{self.name}': desejado deve ficar entre 0 e 50.")
             if self.desired_staff < self.min_staff:
                 raise ValueError(
                     f"Turno '{self.name}': desejado ({self.desired_staff}) não pode ser menor que o mínimo ({self.min_staff})."
@@ -222,6 +228,10 @@ class ShiftConfig:
                 raise ValueError(
                     f"Turno '{self.name}' ({WEEKDAY_LABELS_PT[wd_key]}): desejado ({des_val}) não pode ser menor que o mínimo ({eff_min})."
                 )
+        if not any(self.desired_staff_for_weekday(wd) >= 1 for wd in range(7)):
+            raise ValueError(
+                f"Turno '{self.name}' deve exigir no mínimo 1 frentista em ao menos um dia da semana."
+            )
 
     def min_staff_for_weekday(self, weekday: int) -> int:
         key = WEEKDAY_KEYS[weekday]
@@ -234,9 +244,14 @@ class ShiftConfig:
         min_req = self.min_staff_for_weekday(weekday)
         if key in self.desired_staff_by_weekday:
             return max(min_req, int(self.desired_staff_by_weekday[key]))
+        if key in self.min_staff_by_weekday and min_req == 0:
+            return 0
         if self.desired_staff is not None:
             return max(min_req, int(self.desired_staff))
         return min_req
+
+    def is_inactive_on_weekday(self, weekday: int) -> bool:
+        return self.min_staff_for_weekday(weekday) == 0 and self.desired_staff_for_weekday(weekday) == 0
 
     def has_desired_targets(self) -> bool:
         return any(self.desired_staff_for_weekday(wd) > self.min_staff_for_weekday(wd) for wd in range(7))
@@ -467,8 +482,8 @@ def generate_schedule(
             raise ValueError("Todos os turnos precisam ter nome preenchido.")
         if s_name in shift_by_name:
             raise ValueError(f"Existem turnos duplicados com o nome '{s_name}'. Use nomes únicos.")
-        if s.min_staff < 1:
-            raise ValueError(f"Turno '{s_name}' deve exigir no mínimo 1 frentista por dia.")
+        if not any(s.desired_staff_for_weekday(wd) >= 1 for wd in range(7)):
+            raise ValueError(f"Turno '{s_name}' deve exigir no mínimo 1 frentista em ao menos um dia da semana.")
         shift_by_name[s_name] = idx
 
     for emp in employees:
@@ -650,17 +665,39 @@ def generate_schedule(
                     model.Add(work[e_idx, d, s_idx] == 0)
 
     # 1. Cobertura mínima por turno e dia da semana (restrição rígida; dispensada em datas com posto fechado)
+    #    Quando min == 0 e desired == 0 no dia da semana, o turno está inativo e não recebe alocações.
     for d in range(num_days):
         if d in closed_day_indices:
             continue
         wd_idx = dates[d].weekday()
         for s_idx, s in enumerate(shifts):
-            model.Add(
-                sum(work[e_idx, d, s_idx] for e_idx in range(len(employees)))
-                >= s.min_staff_for_weekday(wd_idx)
-            )
+            min_req = s.min_staff_for_weekday(wd_idx)
+            des_req = s.desired_staff_for_weekday(wd_idx)
+            if min_req == 0 and des_req == 0:
+                for e_idx in range(len(employees)):
+                    model.Add(work[e_idx, d, s_idx] == 0)
+            elif min_req > 0:
+                model.Add(
+                    sum(work[e_idx, d, s_idx] for e_idx in range(len(employees)))
+                    >= min_req
+                )
 
-    # 2. Restrições exclusivas do regime 5x2 (EC 141 + abatimento de ausências e datas fechadas)
+    def _emp_has_active_shift_on_weekday(e_idx: int, wd_idx: int) -> bool:
+        emp = employees[e_idx]
+        for s_idx, s in enumerate(shifts):
+            if s.regime != emp.work_regime:
+                continue
+            if not ignore_fixed_shift and emp.fixed_shift is not None and s.name != emp.fixed_shift:
+                continue
+            if e_idx in variable_5x2_indices and s_idx in blocked_night_for_variable:
+                continue
+            if not s.is_inactive_on_weekday(wd_idx):
+                return True
+        return False
+
+    # 2. Restrições exclusivas do regime 5x2 (EC 141 + abatimento de ausências e datas fechadas pontuais)
+    #    Dias recorrentes sem operação (min=0, desired=0 em todos os turnos elegíveis) contam como folga/DSR
+    #    normal da semana 5x2, sem abater a meta de 5 dias trabalhados para 4.
     weeks: dict[tuple[int, int], list[int]] = {}
     for d, dt in enumerate(dates):
         iso = dt.isocalendar()
@@ -671,21 +708,40 @@ def generate_schedule(
             weekly_limit_units = int(legal_weekly_hours_for_date(dates[week_days[-1]]) * 60 * 7)
             hol_in_week = [
                 d for d in week_days
-                if dates[d] in holiday_set and d not in closed_day_indices and (e_idx, d) not in absence_map
+                if (
+                    dates[d] in holiday_set
+                    and d not in closed_day_indices
+                    and (e_idx, d) not in absence_map
+                    and _emp_has_active_shift_on_weekday(e_idx, dates[d].weekday())
+                )
             ]
 
             u_af = sum(1 for d in week_days if absence_map.get((e_idx, d)) in ("ferias", "atestado"))
             u_abs = sum(1 for d in week_days if (e_idx, d) in absence_map)
-            u_closed = sum(1 for d in week_days if d in closed_day_indices and (e_idx, d) not in absence_map)
+            u_closed = sum(
+                1 for d in week_days
+                if (
+                    d in closed_day_indices
+                    and (e_idx, d) not in absence_map
+                    and _emp_has_active_shift_on_weekday(e_idx, dates[d].weekday())
+                )
+            )
             u_unavail = u_abs + u_closed
-            avail = len(week_days) - u_unavail
+            op_avail = sum(
+                1 for d in week_days
+                if (
+                    (e_idx, d) not in absence_map
+                    and d not in closed_day_indices
+                    and _emp_has_active_shift_on_weekday(e_idx, dates[d].weekday())
+                )
+            )
 
             if len(week_days) == 7:
-                max_work = min(avail, max(0, 5 - u_af))
+                max_work = min(op_avail, max(0, 5 - u_af))
                 min_work = (
                     min(max_work, max(0, 5 - u_unavail))
                     if (u_af > 0 or u_closed > 0)
-                    else min(avail, 5)
+                    else min(op_avail, 5)
                 )
                 if compensate_holidays_in_scale and hol_in_week:
                     worked_hol = sum(worked_day[e_idx, d] for d in hol_in_week)
@@ -709,7 +765,7 @@ def generate_schedule(
                 is_first_partial = week_days[0] == 0
                 prev_w_days = max(0, int(employees[e_idx].prev_iso_week_days_worked or 0)) if is_first_partial else 0
                 prev_w_units = max(0, int(employees[e_idx].prev_iso_week_units_worked or 0)) if is_first_partial else 0
-                max_work = min(avail, max(0, 5 - u_af - prev_w_days))
+                max_work = min(op_avail, max(0, 5 - u_af - prev_w_days))
                 model.Add(sum(worked_day[e_idx, d] for d in week_days) <= max_work)
                 model.Add(sum(worked_day[e_idx, d] for d in week_days) >= max(0, min(max_work, len(week_days) - 2 - u_unavail)))
                 if is_first_partial and (prev_w_days > 0 or prev_w_units > 0):
@@ -947,7 +1003,7 @@ def generate_schedule(
             wd_idx = dates[d].weekday()
             for s_idx, s in enumerate(shifts):
                 min_req = s.min_staff_for_weekday(wd_idx)
-                if s.regime == "5x2" and s.break_minutes > 0 and min_req <= 2:
+                if s.regime == "5x2" and s.break_minutes > 0 and 1 <= min_req <= 2:
                     u3 = model.NewBoolVar(f"u3_{d}_{s_idx}")
                     model.Add(sum(work[e_idx, d, s_idx] for e_idx in range(len(employees))) + 3 * u3 >= 3)
                     penalties.append(u3 * 3)
@@ -1005,7 +1061,7 @@ def generate_schedule(
 
         tight = [] if is_closed else [
             s.name for s in shifts
-            if (
+            if shift_counts[s.name] > 0 and (
                 (s.regime == "5x2" and s.break_minutes > 0 and shift_counts[s.name] < 3)
                 or (s.regime == "12x36" and s.intrajornada_mode == "granted" and s.break_minutes > 0 and shift_counts[s.name] < 2)
             )
@@ -1145,6 +1201,7 @@ def _compute_coverage_report(
     """Anexa shift_coverage em cada dia e consolida mínimo × desejado × alocado da escala."""
     total_periods = 0
     closed_days_count = 0
+    inactive_periods = 0
     below_min_periods = 0
     min_met_periods = 0
     desired_target_periods = 0
@@ -1167,6 +1224,7 @@ def _compute_coverage_report(
             "desired_staff": sc.desired_staff,
             "has_desired_targets": False,
             "total_days": 0,
+            "inactive_days": 0,
             "below_min_days": 0,
             "desired_target_days": 0,
             "desired_met_days": 0,
@@ -1202,6 +1260,17 @@ def _compute_coverage_report(
             min_req = sc.min_staff_for_weekday(wd_idx)
             des_req = sc.desired_staff_for_weekday(wd_idx)
             alloc = int(counts.get(s_name, 0))
+            if min_req == 0 and des_req == 0:
+                day_cov[s_name] = {
+                    "min": 0,
+                    "desired": 0,
+                    "allocated": alloc,
+                    "status": "inactive",
+                }
+                inactive_periods += 1
+                per_shift_stats[s_name]["inactive_days"] += 1
+                continue
+
             extra_req = max(0, des_req - min_req)
             extra_filled = max(0, min(des_req, alloc) - min_req) if extra_req > 0 else 0
 
@@ -1288,6 +1357,7 @@ def _compute_coverage_report(
     return {
         "has_desired_targets": desired_target_periods > 0,
         "closed_days": closed_days_count,
+        "inactive_periods": inactive_periods,
         "total_periods": total_periods,
         "below_min_periods": below_min_periods,
         "min_met_periods": min_met_periods,
@@ -1595,7 +1665,7 @@ def audit_schedule_consistency(
 
         tight = [] if is_closed else [
             s_name for s_name in ordered_shift_names
-            if s_name in shift_defs and (
+            if s_name in shift_defs and active_shift_counts.get(s_name, 0) > 0 and (
                 (shift_defs[s_name].regime == "5x2" and shift_defs[s_name].break_minutes > 0 and active_shift_counts.get(s_name, 0) < 3)
                 or (shift_defs[s_name].regime == "12x36" and shift_defs[s_name].intrajornada_mode == "granted" and shift_defs[s_name].break_minutes > 0 and active_shift_counts.get(s_name, 0) < 2)
             )

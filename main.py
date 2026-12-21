@@ -1999,8 +1999,8 @@ class ShiftPayload(BaseModel):
     start_hhmm: str
     end_hhmm: str
     break_minutes: int = Field(60, ge=0, le=240)
-    min_staff: int = Field(2, ge=1, le=50)
-    desired_staff: Optional[int] = Field(None, ge=1, le=50)
+    min_staff: int = Field(2, ge=0, le=50)
+    desired_staff: Optional[int] = Field(None, ge=0, le=50)
     min_staff_by_weekday: dict[str, int] = Field(default_factory=dict)
     desired_staff_by_weekday: dict[str, int] = Field(default_factory=dict)
     regime: str = Field("5x2", pattern="^(5x2|12x36)$")
@@ -2024,6 +2024,24 @@ class ShiftPayload(BaseModel):
                 raise ValueError(
                     f"Turno '{self.name}' ({WEEKDAY_LABELS_PT[wd_key]}): desejado ({des_val}) não pode ser menor que o mínimo ({eff_min})."
                 )
+        has_active_day = False
+        for wd_key in ("seg", "ter", "qua", "qui", "sex", "sab", "dom"):
+            eff_min = self.min_staff_by_weekday.get(wd_key, self.min_staff)
+            if wd_key in self.desired_staff_by_weekday:
+                eff_des = max(eff_min, self.desired_staff_by_weekday[wd_key])
+            elif wd_key in self.min_staff_by_weekday and eff_min == 0:
+                eff_des = 0
+            elif self.desired_staff is not None:
+                eff_des = max(eff_min, self.desired_staff)
+            else:
+                eff_des = eff_min
+            if eff_des >= 1:
+                has_active_day = True
+                break
+        if not has_active_day:
+            raise ValueError(
+                f"Turno '{self.name}' deve exigir no mínimo 1 frentista em ao menos um dia da semana."
+            )
         return self
 
 
