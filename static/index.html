@@ -739,6 +739,12 @@
                   </div>
                 </div>
                 <div id="wizShiftsContainer" class="space-y-2.5 max-h-96 overflow-y-auto thin-scroll"></div>
+                <div class="pt-1 flex items-center justify-between gap-2 border-t border-slate-200/70">
+                  <button type="button" id="wizRolesToggleBtn" data-click-action="toggle-roles-mode" class="text-[11px] font-semibold text-slate-500 hover:text-teal-800 hover:underline cursor-pointer">
+                    Separar por cargo/função (opcional)
+                  </button>
+                  <span id="wizRolesHint" class="hidden text-[10px] text-slate-500">Vazio = aceita qualquer pessoa</span>
+                </div>
               </div>
 
               <!-- Frentistas inline -->
@@ -758,6 +764,7 @@
                         <th class="py-2 pr-2 font-semibold">Gênero</th>
                         <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha acordo/CCT arquivado no RH)">Regime</th>
                         <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio dentro do mesmo regime)">Modo / Turno</th>
+                        <th id="wizRoleColHeader" class="hidden py-2 pr-2 font-semibold" title="Cargo principal e funções adicionais permitidas (opcional)">Cargo</th>
                         <th class="py-2"></th>
                       </tr>
                     </thead>
@@ -1255,6 +1262,19 @@
                 </div>
               </div>
               <div id="shiftsContainer" class="space-y-3"></div>
+              <div class="pt-1 flex items-center justify-between gap-2 border-t border-slate-100">
+                <button type="button" id="teamRolesToggleBtn" data-click-action="toggle-roles-mode" class="text-[11px] font-semibold text-slate-500 hover:text-teal-800 hover:underline cursor-pointer">
+                  Separar por cargo/função (opcional)
+                </button>
+                <span id="teamRolesHint" class="hidden text-[10px] text-slate-500">Vazio = aceita qualquer pessoa</span>
+              </div>
+              <datalist id="roleSuggestionsList">
+                <option value="Caixa"></option>
+                <option value="Atendente"></option>
+                <option value="Cozinha"></option>
+                <option value="Reposição"></option>
+                <option value="Frentista"></option>
+              </datalist>
             </div>
 
             <!-- Frentistas -->
@@ -1281,6 +1301,7 @@
                       <th class="py-2 pr-2 font-semibold">Gên.</th>
                       <th class="py-2 pr-2 font-semibold" title="Regime contratual CLT: 5x2 ou 12x36 (Art. 59-A CLT — mantenha o acordo escrito/CCT arquivado no RH)">Regime</th>
                       <th class="py-2 pr-2 font-semibold" title="Defina por frentista se trabalha em turno fixo ou variável (rodízio no mesmo regime)">Modo / Turno</th>
+                      <th id="teamRoleColHeader" class="hidden py-2 pr-2 font-semibold" title="Cargo principal e funções adicionais permitidas (opcional)">Cargo</th>
                       <th class="py-2 pr-2 font-semibold">Ausências</th>
                       <th class="py-2"></th>
                     </tr>
@@ -1496,10 +1517,41 @@
                 </div>
                 <span id="adminStationQuotaBadge" class="px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold"></span>
               </div>
-              <form onsubmit="event.preventDefault(); criarPosto();" class="flex gap-2">
-                <input id="newStationName" required placeholder="Nome do Posto (ex: Posto Rodovia)" class="flex-1 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
-                <input id="newStationCode" placeholder="Sigla" class="w-24 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
-                <button type="submit" class="bg-teal-700 hover:bg-teal-800 text-white font-semibold px-4 py-2 rounded-xl text-sm cursor-pointer shrink-0">+ Criar</button>
+              <form onsubmit="event.preventDefault(); criarPosto();" class="space-y-2">
+                <div class="flex gap-2">
+                  <input id="newStationName" required placeholder="Nome do Posto (ex: Posto Rodovia)" class="flex-1 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
+                  <input id="newStationCode" placeholder="Sigla" class="w-24 border border-slate-300 focus:border-teal-600 outline-none rounded-xl px-3 py-2 text-sm" />
+                  <button type="submit" class="bg-teal-700 hover:bg-teal-800 text-white font-semibold px-4 py-2 rounded-xl text-sm cursor-pointer shrink-0">+ Criar</button>
+                </div>
+                <details id="newStationAdvancedDetails" class="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs">
+                  <summary class="cursor-pointer select-none font-semibold text-slate-600 hover:text-slate-900">
+                    Opções avançadas: tipo de unidade ou vincular Loja de Conveniência
+                  </summary>
+                  <div class="mt-2.5 space-y-2.5 pt-2 border-t border-slate-200/70">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="newStationUnitType" class="block text-[11px] font-semibold text-slate-700 mb-1">Tipo de unidade</label>
+                        <select id="newStationUnitType" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
+                          <option value="posto_pista">Posto / Pista (padrão)</option>
+                          <option value="conveniencia">Loja de Conveniência</option>
+                          <option value="comercio">Comércio</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label for="newStationParentId" class="block text-[11px] font-semibold text-slate-700 mb-1">Vincular a posto principal (opcional)</label>
+                        <select id="newStationParentId" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
+                          <option value="">Sem vínculo (unidade independente)</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <button type="button" data-click-action="prefill-linked-conveniencia" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-teal-50 border border-teal-300 text-teal-900 font-semibold text-[11px] cursor-pointer">
+                        + Adicionar Loja de Conveniência vinculada ao posto atual
+                      </button>
+                      <span class="text-[11px] text-slate-500">Cada unidade mantém turnos, equipe e escala isolados.</span>
+                    </div>
+                  </div>
+                </details>
               </form>
               <div id="adminStationsList" class="space-y-2 max-h-96 overflow-y-auto thin-scroll"></div>
             </div>

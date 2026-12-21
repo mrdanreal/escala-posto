@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 import hashlib
 import json
-from typing import Optional
+from typing import Iterable, Optional
 from ortools.sat.python import cp_model
 
 LEGAL_RULESET_VERSION = "CLT-EC141-2026.2"
@@ -73,6 +73,99 @@ def normalize_weekday_staff_map(
             )
         parsed[canon] = iv
     return {wd: parsed[wd] for wd in WEEKDAY_KEYS if wd in parsed}
+
+
+MAX_ROLE_LENGTH = 60
+MAX_ALLOWED_ROLES = 20
+
+
+def normalize_role_label(raw: Optional[str]) -> str:
+    """Normaliza rótulo de cargo/função (trim + colapso de espaços internos, máx. 60 chars)."""
+    if raw is None:
+        return ""
+    cleaned = " ".join(str(raw).split())
+    if len(cleaned) > MAX_ROLE_LENGTH:
+        cleaned = cleaned[:MAX_ROLE_LENGTH].strip()
+    return cleaned
+
+
+def canonical_role_key(raw: Optional[str]) -> str:
+    """Chave canônica case-insensitive para comparação de cargos/funções."""
+    return normalize_role_label(raw).casefold()
+
+
+def normalize_allowed_roles(raw: Optional[Iterable[str]]) -> list[str]:
+    """Normaliza lista de cargos adicionais permitidos (deduplicada case-insensitive)."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw_items: Iterable[str] = [part for part in raw.split(",")]
+    else:
+        raw_items = raw
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        lbl = normalize_role_label(item)
+        if not lbl:
+            continue
+        key = lbl.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(lbl)
+        if len(out) >= MAX_ALLOWED_ROLES:
+            break
+    return out
+
+
+def is_role_eligible_for_tag(
+    primary_role: Optional[str],
+    allowed_roles: Optional[Iterable[str]],
+    shift_role_tag: Optional[str],
+) -> bool:
+    """Regra canônica de elegibilidade por cargo/função.
+
+    - Se ``shift_role_tag`` for vazio, qualquer colaborador é elegível (100% retrocompatível).
+    - Se ``shift_role_tag`` for preenchido, exige correspondência case-insensitive/trim com
+      ``primary_role`` ou com algum item de ``allowed_roles``.
+    """
+    req_key = canonical_role_key(shift_role_tag)
+    if not req_key:
+        return True
+    p_key = canonical_role_key(primary_role)
+    if p_key and p_key == req_key:
+        return True
+    for role in (allowed_roles or ()):
+        if canonical_role_key(role) == req_key:
+            return True
+    return False
+
+
+def is_employee_eligible_for_role(emp: "EmployeeConfig", shift_role_tag: Optional[str]) -> bool:
+    return is_role_eligible_for_tag(emp.primary_role, emp.allowed_roles, shift_role_tag)
+
+
+def is_employee_eligible_for_shift(emp: "EmployeeConfig", shift: "ShiftConfig") -> bool:
+    return is_role_eligible_for_tag(emp.primary_role, emp.allowed_roles, shift.role_tag)
+
+
+def _format_employee_roles(primary_role: Optional[str], allowed_roles: Optional[Iterable[str]]) -> str:
+    roles: list[str] = []
+    seen: set[str] = set()
+    p = normalize_role_label(primary_role)
+    if p:
+        roles.append(p)
+        seen.add(p.casefold())
+    for r in normalize_allowed_roles(allowed_roles):
+        if r.casefold() not in seen:
+            roles.append(r)
+            seen.add(r.casefold())
+    if not roles:
+        return "sem cargo definido"
+    if len(roles) == 1:
+        return f"cargo: {roles[0]}"
+    return f"cargos: {', '.join(roles)}"
+
 
 ABSENCE_LABELS = {
     "ferias": "FÉRIAS",
@@ -189,6 +282,7 @@ class ShiftConfig:
     desired_staff: Optional[int] = None
     min_staff_by_weekday: dict[str, int] = field(default_factory=dict)
     desired_staff_by_weekday: dict[str, int] = field(default_factory=dict)
+    role_tag: str = ""
 
     def __post_init__(self) -> None:
         reg = (self.regime or "5x2").strip().lower()
@@ -199,6 +293,7 @@ class ShiftConfig:
         if mode not in VALID_INTRAJORNADA_MODES:
             raise ValueError(f"Modo de intrajornada inválido no turno '{self.name}': '{self.intrajornada_mode}'.")
         self.intrajornada_mode = mode if self.regime == "12x36" else "granted"
+        self.role_tag = normalize_role_label(self.role_tag)
 
         self.min_staff_by_weekday = normalize_weekday_staff_map(
             self.min_staff_by_weekday, f"mínimo por dia do turno '{self.name}'"
@@ -253,6 +348,7 @@ class ShiftConfig:
             "desired_staff_by_weekday": dict(self.desired_staff_by_weekday),
             "regime": self.regime,
             "intrajornada_mode": self.intrajornada_mode,
+            "role_tag": self.role_tag,
         }
 
     @property
@@ -279,12 +375,16 @@ class EmployeeConfig:
     prev_last_shift_end_offset_min: Optional[int] = None
     prev_iso_week_days_worked: int = 0
     prev_iso_week_units_worked: int = 0
+    primary_role: str = ""
+    allowed_roles: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         reg = (self.work_regime or "5x2").strip().lower()
         if reg not in VALID_REGIMES:
             raise ValueError(f"Regime inválido para '{self.name}': '{self.work_regime}'. Use '5x2' ou '12x36'.")
         self.work_regime = reg
+        self.primary_role = normalize_role_label(self.primary_role)
+        self.allowed_roles = normalize_allowed_roles(self.allowed_roles)
 
 
 def resolve_12x36_prev_end_offset(
@@ -402,6 +502,8 @@ def apply_carryover_snapshot_to_employees(
                 ),
                 prev_iso_week_days_worked=int(co.get("prev_iso_week_days_worked") or 0),
                 prev_iso_week_units_worked=int(co.get("prev_iso_week_units_worked") or 0),
+                primary_role=emp.primary_role,
+                allowed_roles=list(emp.allowed_roles),
             )
         )
     return out
@@ -480,11 +582,17 @@ def generate_schedule(
             if emp.fixed_shift:
                 if emp.fixed_shift not in shift_by_name:
                     raise ValueError(f"Turno fixo '{emp.fixed_shift}' de {emp.name} não existe.")
-                sh_reg = shifts[shift_by_name[emp.fixed_shift]].regime
+                fixed_sh = shifts[shift_by_name[emp.fixed_shift]]
+                sh_reg = fixed_sh.regime
                 if sh_reg != emp.work_regime:
                     raise ValueError(
                         f"Incompatibilidade de regime: {emp.name} está no regime '{emp.work_regime}', "
                         f"mas possui turno fixo '{emp.fixed_shift}' do regime '{sh_reg}'."
+                    )
+                if not is_employee_eligible_for_shift(emp, fixed_sh):
+                    raise ValueError(
+                        f"Incompatibilidade de cargo: {emp.name} não possui habilitação para o cargo "
+                        f"'{fixed_sh.role_tag}' exigido pelo turno fixo '{emp.fixed_shift}'."
                     )
 
     has_12x36_shifts = any(s.regime == "12x36" for s in shifts)
@@ -560,6 +668,23 @@ def generate_schedule(
     def _eff_min_staff(sh: ShiftConfig, d_idx: int) -> int:
         return 0 if d_idx in closed_day_indices else sh.min_staff_for_weekday(dates[d_idx].weekday())
 
+    # Validação de capacidade mínima por cargo (role_tag) nos turnos que exigem função específica
+    for s_obj in shifts:
+        if not s_obj.role_tag:
+            continue
+        max_min_s = max((_eff_min_staff(s_obj, d) for d in range(num_days)), default=0)
+        if max_min_s <= 0:
+            continue
+        eligible_cnt = sum(
+            1 for emp in employees
+            if emp.work_regime == s_obj.regime and is_employee_eligible_for_shift(emp, s_obj)
+        )
+        if eligible_cnt < max_min_s:
+            raise ValueError(
+                f"Cargo '{s_obj.role_tag}' do turno '{s_obj.name}' exige no mínimo {max_min_s} "
+                f"colaborador(es) habilitado(s) no regime {s_obj.regime}, mas há apenas {eligible_cnt} no cadastro."
+            )
+
     # Validação de capacidade mínima por pool 12x36 (exige alternância sem dias seguidos apenas sobre o mínimo rígido)
     if shifts_12x36_indices:
         pair_demands = [
@@ -583,7 +708,8 @@ def generate_schedule(
             )
             eligible_for_s = sum(
                 1 for e_idx in emps_12x36_indices
-                if ignore_fixed_shift or employees[e_idx].fixed_shift is None or employees[e_idx].fixed_shift == s_obj.name
+                if is_employee_eligible_for_shift(employees[e_idx], s_obj)
+                and (ignore_fixed_shift or employees[e_idx].fixed_shift is None or employees[e_idx].fixed_shift == s_obj.name)
             )
             if eligible_for_s < min_needed_s:
                 raise ValueError(
@@ -598,16 +724,23 @@ def generate_schedule(
             s_idx for s_idx in shifts_5x2_indices
             if shift_metrics[s_idx]["night_min"] > 0 and shift_metrics[s_idx]["computed_min"] > 360 + 0.01
         }
+        eligible_var_for_long_night = [
+            e_idx for e_idx in variable_5x2_indices
+            if any(is_employee_eligible_for_shift(employees[e_idx], shifts[s_idx]) for s_idx in long_night_shifts)
+            and sum(1 for s_idx in shifts_5x2_indices if is_employee_eligible_for_shift(employees[e_idx], shifts[s_idx])) >= 2
+        ]
         non_night_shifts = [s_idx for s_idx in shifts_5x2_indices if shift_metrics[s_idx]["night_min"] == 0]
-        if long_night_shifts:
+        if long_night_shifts and eligible_var_for_long_night:
             if not non_night_shifts:
-                var_names = ", ".join(employees[i].name for i in variable_5x2_indices[:4])
+                var_names = ", ".join(employees[i].name for i in eligible_var_for_long_night[:4])
                 raise ValueError(
                     f"Frentista(s) em rodízio ({var_names}) não podem passar por turno da noite com mais de 6h, "
                     "a não ser que a convenção do sindicato permita (OJ 360 TST). Defina um turno fixo para eles na Etapa 2 "
                     "ou, se a convenção permitir, ligue \"Rodízio com turno da noite de até 8 horas\" na Etapa 4."
                 )
             for s_idx in long_night_shifts:
+                if not any(is_employee_eligible_for_shift(employees[e_idx], shifts[s_idx]) for e_idx in eligible_var_for_long_night):
+                    continue
                 s_obj = shifts[s_idx]
                 fixed_on_s = sum(
                     1 for e_idx in emps_5x2_indices
@@ -632,8 +765,8 @@ def generate_schedule(
             worked_day[e_idx, d] = model.NewBoolVar(f"wd_{e_idx}_{d}")
             for s_idx in range(len(shifts)):
                 work[e_idx, d, s_idx] = model.NewBoolVar(f"w_{e_idx}_{d}_{s_idx}")
-                # Isolamento rígido de regime (5x2 nunca cruza com 12x36)
-                if shifts[s_idx].regime != emp.work_regime:
+                # Isolamento rígido de regime (5x2 nunca cruza com 12x36) e de cargo (role_tag)
+                if shifts[s_idx].regime != emp.work_regime or not is_employee_eligible_for_shift(emp, shifts[s_idx]):
                     model.Add(work[e_idx, d, s_idx] == 0)
             model.Add(sum(work[e_idx, d, s_idx] for s_idx in range(len(shifts))) == worked_day[e_idx, d])
 
@@ -959,7 +1092,8 @@ def generate_schedule(
     if len(shifts) > 1:
         for e_idx, emp in enumerate(employees):
             if ignore_fixed_shift or emp.fixed_shift is None:
-                reg_shifts = shifts_12x36_indices if emp.work_regime == "12x36" else shifts_5x2_indices
+                base_reg_shifts = shifts_12x36_indices if emp.work_regime == "12x36" else shifts_5x2_indices
+                reg_shifts = [s_idx for s_idx in base_reg_shifts if is_employee_eligible_for_shift(emp, shifts[s_idx])]
                 if len(reg_shifts) <= 1:
                     continue
                 for d in range(num_days - 1):
@@ -978,6 +1112,12 @@ def generate_schedule(
     solver.parameters.max_time_in_seconds = 15.0
     status = solver.Solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        has_role_tags = any(bool(s.role_tag) for s in shifts)
+        if has_role_tags:
+            raise ValueError(
+                "Escala inviável. Verifique quantidade de colaboradores disponíveis por cargo/função "
+                "(considerando regimes 5x2/12x36, férias/atestados e domingos)."
+            )
         raise ValueError("Escala inviável. Verifique quantidade de frentistas disponíveis (considerando regimes 5x2/12x36, férias/atestados e domingos).")
 
     dias_pt = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -1091,6 +1231,8 @@ def generate_schedule(
             "gender": emp.gender,
             "work_regime": emp.work_regime,
             "fixed_shift": "Variável" if (ignore_fixed_shift or not emp.fixed_shift) else emp.fixed_shift,
+            "primary_role": emp.primary_role,
+            "allowed_roles": list(emp.allowed_roles),
             "days_worked": total_days,
             "days_off": num_days - total_days - abs_days,
             "absence_days": abs_days,
@@ -1349,6 +1491,7 @@ def audit_schedule_consistency(
                 "desired_staff_by_weekday": snap.get("desired_staff_by_weekday") or {},
                 "regime": str(snap.get("regime") or "5x2"),
                 "intrajornada_mode": str(snap.get("intrajornada_mode") or "granted"),
+                "role_tag": str(snap.get("role_tag") or ""),
             }
             sc = ShiftConfig(**snap_clean)
             shift_defs[sc.name] = sc
@@ -1403,6 +1546,8 @@ def audit_schedule_consistency(
             "work_regime": cur.work_regime if cur else str(s.get("work_regime") or "5x2"),
             "fixed_shift": (cur.fixed_shift or "Variável") if cur else s.get("fixed_shift", "Variável"),
             "raw_fixed_shift": cur.fixed_shift if cur else None,
+            "primary_role": cur.primary_role if cur else normalize_role_label(s.get("primary_role") or ""),
+            "allowed_roles": list(cur.allowed_roles) if cur else normalize_allowed_roles(s.get("allowed_roles") or []),
             "active": cur is not None,
             "absences": cur.absences if cur else [],
         })
@@ -1419,6 +1564,8 @@ def audit_schedule_consistency(
                     "work_regime": emp.work_regime,
                     "fixed_shift": emp.fixed_shift or "Variável",
                     "raw_fixed_shift": emp.fixed_shift,
+                    "primary_role": emp.primary_role,
+                    "allowed_roles": list(emp.allowed_roles),
                     "active": True,
                     "absences": emp.absences,
                 })
@@ -1535,6 +1682,23 @@ def audit_schedule_consistency(
                         "message": (
                             f"{r['name']} está no regime {r['work_regime']}, mas foi alocado(a) no turno "
                             f"'{val}' ({shift_defs[val].regime}) em {dt_br} — cruzamento de regime vedado pela CLT."
+                        ),
+                    })
+                if shift_defs[val].role_tag and not is_role_eligible_for_tag(
+                    r.get("primary_role", ""), r.get("allowed_roles") or [], shift_defs[val].role_tag
+                ):
+                    emp_roles_desc = _format_employee_roles(r.get("primary_role", ""), r.get("allowed_roles") or [])
+                    issues.append({
+                        "severity": "error",
+                        "code": "ROLE_MISMATCH",
+                        "date": iso,
+                        "date_br": dt_br,
+                        "employee_id": eid,
+                        "employee_name": r["name"],
+                        "shift": val,
+                        "message": (
+                            f"{r['name']} ({emp_roles_desc}) não está habilitado(a) para o cargo "
+                            f"'{shift_defs[val].role_tag}' exigido pelo turno '{val}' em {dt_br}."
                         ),
                     })
                 if r["raw_fixed_shift"] and val != r["raw_fixed_shift"]:
@@ -2165,6 +2329,8 @@ def audit_schedule_consistency(
             "gender": r["gender"],
             "work_regime": r["work_regime"],
             "fixed_shift": r["fixed_shift"],
+            "primary_role": r.get("primary_role", ""),
+            "allowed_roles": list(r.get("allowed_roles") or []),
             "active": r["active"],
             "days_worked": total_days,
             "days_off": num_days - total_days - abs_days,
@@ -2460,7 +2626,7 @@ def _build_legal_report(
         "details": det,
     })
 
-    st, det = _rule_status({"MIN_STAFF", "MISSING_EMPLOYEE", "UNKNOWN_SHIFT", "CLOSED_DAY_WORK"})
+    st, det = _rule_status({"MIN_STAFF", "MISSING_EMPLOYEE", "UNKNOWN_SHIFT", "CLOSED_DAY_WORK", "ROLE_MISMATCH"})
     closed_note = f" {len(closed_days)} data(s) com posto fechado (sem operação)." if closed_days else ""
     rules.append({
         "id": "holidays_and_coverage",

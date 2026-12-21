@@ -83,10 +83,30 @@ function switchTab(tab) {
   if (tab === "requests") loadRequests();
 }
 
+function closedUnitLabel() {
+  const ut = crewData?.station?.unit_type || "posto_pista";
+  if (ut === "conveniencia") return "Loja fechada";
+  if (ut === "comercio") return "Fechado";
+  return "Posto fechado";
+}
+
+function normalizeCrewRoleKey(raw) {
+  return String(raw || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function isCrewEligibleForShift(shiftObj) {
+  const req = normalizeCrewRoleKey(shiftObj?.role_tag);
+  if (!req) return true;
+  const emp = crewData?.employee || {};
+  if (normalizeCrewRoleKey(emp.primary_role) === req) return true;
+  const allowed = Array.isArray(emp.allowed_roles) ? emp.allowed_roles : [];
+  return allowed.some((r) => normalizeCrewRoleKey(r) === req);
+}
+
 function dayBadge(day) {
   if (!day.is_work) {
     if (day.value === "FECHADO" || (day.is_closed && day.value === "FOLGA")) {
-      return `<span class="px-2 py-1 rounded-lg text-xs font-extrabold bg-rose-100 text-rose-900 border border-rose-300">Posto fechado</span>`;
+      return `<span class="px-2 py-1 rounded-lg text-xs font-extrabold bg-rose-100 text-rose-900 border border-rose-300">${esc(closedUnitLabel())}</span>`;
     }
     const absence = ["FÉRIAS", "ATESTADO", "FOLGA SOLIC."].includes(day.value);
     return `<span class="px-2 py-1 rounded-lg text-xs font-bold ${absence ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-900"}">${esc(day.value === "FOLGA" ? "Folga" : day.value)}</span>`;
@@ -108,7 +128,7 @@ function renderHeader() {
     <div class="grid grid-cols-2 gap-2">
       <div class="bg-white/10 rounded-xl p-2.5">
         <div class="text-[10px] uppercase text-teal-200 font-semibold">Hoje</div>
-        <div class="text-sm font-bold">${todayDay ? esc(todayDay.is_work ? `${todayDay.value} ${todayDay.start_hhmm}–${todayDay.end_hhmm}` : todayDay.value === "FECHADO" || (todayDay.is_closed && todayDay.value === "FOLGA") ? "Posto fechado" : todayDay.value === "FOLGA" ? "Folga" : todayDay.value) : "—"}</div>
+        <div class="text-sm font-bold">${todayDay ? esc(todayDay.is_work ? `${todayDay.value} ${todayDay.start_hhmm}–${todayDay.end_hhmm}` : todayDay.value === "FECHADO" || (todayDay.is_closed && todayDay.value === "FOLGA") ? closedUnitLabel() : todayDay.value === "FOLGA" ? "Folga" : todayDay.value) : "—"}</div>
       </div>
       <div class="bg-white/10 rounded-xl p-2.5">
         <div class="text-[10px] uppercase text-teal-200 font-semibold">Próximo turno</div>
@@ -234,7 +254,7 @@ function renderRequests() {
   const d = crewData;
   const types = d.request_types || {};
   const myRegime = d.employee.work_regime || "5x2";
-  const compatibleShifts = (d.shifts || []).filter((s) => (s.regime || "5x2") === myRegime);
+  const compatibleShifts = (d.shifts || []).filter((s) => (s.regime || "5x2") === myRegime && isCrewEligibleForShift(s));
   const shiftOpts = compatibleShifts.length
     ? compatibleShifts.map((s) => `<option value="${esc(s.name)}">${esc(s.name)} (${esc(s.start_hhmm)}–${esc(s.end_hhmm)} • ${esc(s.regime || "5x2")})</option>`).join("")
     : `<option value="">Nenhum outro turno compatível no regime ${esc(myRegime)}</option>`;

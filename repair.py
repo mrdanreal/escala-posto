@@ -28,6 +28,7 @@ from solver import (
     EmployeeConfig,
     ShiftConfig,
     compute_shift_metrics,
+    is_employee_eligible_for_shift,
     legal_weekly_hours_for_date,
     overlap_units_in_24h,
     resolve_5x2_prev_boundary,
@@ -192,8 +193,8 @@ def plan_schedule_repair(
                 v = model.NewBoolVar(f"w_{e}_{d}_{s}")
                 work[e, d, s] = v
                 vars_.append(v)
-                # Isolamento estrito de regime: nunca cruza 5x2 e 12x36 em nenhum modo de reparo
-                if shifts[s].regime != emp.work_regime:
+                # Isolamento estrito de regime e cargo: nunca cruza 5x2/12x36 nem cargos incompatíveis em nenhum modo de reparo
+                if shifts[s].regime != emp.work_regime or not is_employee_eligible_for_shift(emp, shifts[s]):
                     model.Add(v == 0)
                 elif fixed_idx is not None and e not in relaxed_fixed and s != fixed_idx:
                     model.Add(v == 0)
@@ -650,6 +651,8 @@ def coverage_candidates(
     for emp in employees:
         if emp.work_regime != target_shift_obj.regime:
             continue
+        if not is_employee_eligible_for_shift(emp, target_shift_obj):
+            continue
         current = str(target_day["assignments"].get(emp.id, "FOLGA") or "FOLGA")
         if current == target_shift:
             continue
@@ -667,6 +670,8 @@ def coverage_candidates(
             "employee_id": emp.id,
             "employee_name": emp.name,
             "work_regime": emp.work_regime,
+            "primary_role": emp.primary_role,
+            "allowed_roles": list(emp.allowed_roles),
             "current": current,
             "move_type": "folga_para_turno" if current == "FOLGA" else "troca_de_turno",
             "fixed_shift": emp.fixed_shift or "",

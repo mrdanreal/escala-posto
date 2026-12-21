@@ -71,6 +71,7 @@ def canonicalize_email(raw: Optional[str]) -> str:
         return ""
     return f"{local}@{domain}"
 
+STATION_VALID_UNIT_TYPES: tuple[str, ...] = ("posto_pista", "conveniencia", "comercio")
 WAITLIST_VALID_STATUSES: tuple[str, ...] = ("pending", "contacted", "invited", "archived")
 SUPPORT_VALID_CATEGORIES: tuple[str, ...] = ("setup", "escala", "cobranca", "bug", "duvida")
 SUPPORT_VALID_STATUSES: tuple[str, ...] = ("open", "in_progress", "resolved")
@@ -591,6 +592,8 @@ def init_db():
                 organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
                 name TEXT NOT NULL,
                 code TEXT DEFAULT '',
+                unit_type TEXT NOT NULL DEFAULT 'posto_pista',
+                parent_station_id INTEGER REFERENCES stations(id) ON DELETE SET NULL,
                 holidays_json TEXT NOT NULL DEFAULT '[]',
                 default_start_date TEXT NOT NULL DEFAULT '2026-12-21',
                 default_num_days INTEGER NOT NULL DEFAULT 35,
@@ -661,7 +664,8 @@ def init_db():
                 min_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}',
                 desired_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}',
                 regime TEXT NOT NULL DEFAULT '5x2',
-                intrajornada_mode TEXT NOT NULL DEFAULT 'granted'
+                intrajornada_mode TEXT NOT NULL DEFAULT 'granted',
+                role_tag TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS employees (
@@ -677,7 +681,9 @@ def init_db():
                 registration_code TEXT NOT NULL DEFAULT '',
                 cpf TEXT NOT NULL DEFAULT '',
                 work_regime TEXT NOT NULL DEFAULT '5x2',
-                prev_last_shift_end_offset_min INTEGER
+                prev_last_shift_end_offset_min INTEGER,
+                primary_role TEXT NOT NULL DEFAULT '',
+                allowed_roles_json TEXT NOT NULL DEFAULT '[]'
             );
 
             CREATE TABLE IF NOT EXISTS schedules (
@@ -926,6 +932,10 @@ def init_db():
             conn.execute("ALTER TABLE stations ADD COLUMN integration_emails_json TEXT NOT NULL DEFAULT '[]'")
         if "integration_auto_send" not in st_cols:
             conn.execute("ALTER TABLE stations ADD COLUMN integration_auto_send INTEGER NOT NULL DEFAULT 0")
+        if "unit_type" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN unit_type TEXT NOT NULL DEFAULT 'posto_pista'")
+        if "parent_station_id" not in st_cols:
+            conn.execute("ALTER TABLE stations ADD COLUMN parent_station_id INTEGER REFERENCES stations(id) ON DELETE SET NULL")
 
         usr_cols = get_table_columns(conn, "users")
         if "must_change_password" not in usr_cols:
@@ -951,6 +961,7 @@ def init_db():
                 conn.execute("UPDATE users SET canonical_email = ? WHERE id = ?", (canon_em, u_row_em["id"]))
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_stations_org ON stations(organization_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stations_parent ON stations(parent_station_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_org ON users(organization_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_canonical_email ON users(canonical_email)")
@@ -966,6 +977,8 @@ def init_db():
             conn.execute("ALTER TABLE shifts ADD COLUMN min_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}'")
         if "desired_staff_by_weekday_json" not in shift_cols:
             conn.execute("ALTER TABLE shifts ADD COLUMN desired_staff_by_weekday_json TEXT NOT NULL DEFAULT '{}'")
+        if "role_tag" not in shift_cols:
+            conn.execute("ALTER TABLE shifts ADD COLUMN role_tag TEXT NOT NULL DEFAULT ''")
 
         emp_cols = get_table_columns(conn, "employees")
         if "absences_json" not in emp_cols:
@@ -978,6 +991,10 @@ def init_db():
             conn.execute("ALTER TABLE employees ADD COLUMN work_regime TEXT NOT NULL DEFAULT '5x2'")
         if "prev_last_shift_end_offset_min" not in emp_cols:
             conn.execute("ALTER TABLE employees ADD COLUMN prev_last_shift_end_offset_min INTEGER")
+        if "primary_role" not in emp_cols:
+            conn.execute("ALTER TABLE employees ADD COLUMN primary_role TEXT NOT NULL DEFAULT ''")
+        if "allowed_roles_json" not in emp_cols:
+            conn.execute("ALTER TABLE employees ADD COLUMN allowed_roles_json TEXT NOT NULL DEFAULT '[]'")
 
         sched_cols = get_table_columns(conn, "schedules")
         if "status" not in sched_cols:
@@ -1239,6 +1256,16 @@ def delete_organization_cascade(conn, org_id: int) -> dict[str, int]:
 
     counts: dict[str, int] = {}
     for table_name, sql, params in steps:
+        if table_name == "stations":
+            conn.execute(
+                """
+                UPDATE stations
+                SET parent_station_id = NULL
+                WHERE organization_id = ?
+                   OR parent_station_id IN (SELECT id FROM stations WHERE organization_id = ?)
+                """,
+                (org_id, org_id),
+            )
         cur = conn.execute(sql, params)
         counts[table_name] = max(0, int(cur.rowcount or 0))
     return counts

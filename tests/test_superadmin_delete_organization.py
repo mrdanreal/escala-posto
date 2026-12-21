@@ -681,7 +681,9 @@ def test_delete_organization_cascade_traducao_postgresql():
         "organizations",
     ]
     assert list(counts.keys()) == expected_tables
-    assert len(executed) == len(expected_tables)
+    # 18 DELETEs + 1 UPDATE prévio em stations.parent_station_id para evitar erro de FK autorreferencial
+    assert len(executed) == len(expected_tables) + 1
+    assert any("UPDATE stations SET parent_station_id = NULL" in " ".join(sql.split()) for sql, _ in executed)
     assert all(v == 1 for v in counts.values())
 
 
