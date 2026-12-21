@@ -3,7 +3,7 @@ import json
 import os
 import sqlite3
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -932,7 +932,11 @@ def test_escala_12x36_api_carryover_31_dias_exportacoes_e_crew_isolamento(tmp_pa
     r_bad_swap = client.post(
         "/api/crew/requests",
         headers=hdr,
-        json={"type": "troca_turno", "start": "2026-12-20", "desired_shift": "Manhã"},
+        json={
+            "type": "troca_turno",
+            "start": (date.today() + timedelta(days=7)).isoformat(),
+            "desired_shift": "Manhã",
+        },
     )
     assert r_bad_swap.status_code == 400
     assert "regime" in r_bad_swap.json()["detail"].lower()

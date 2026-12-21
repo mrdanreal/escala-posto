@@ -829,6 +829,246 @@ let signupValidatedKind = "";
 let signupBetaFormMode = false;
 let waitlistSubmittedData = null;
 
+const TURNSTILE_SCRIPT_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+const TURNSTILE_REQUIRED_MSG = "Conclua a verificação de segurança antes de continuar.";
+
+let turnstileScriptPromise = null;
+const turnstileState = {
+  signup: {
+    wrapId: "signupTurnstileWrap",
+    containerId: "signupTurnstileWidget",
+    statusId: "signupTurnstileStatus",
+    action: "signup",
+    widgetId: null,
+    token: "",
+    siteKey: "",
+    rendering: false,
+  },
+  waitlist: {
+    wrapId: "waitlistTurnstileWrap",
+    containerId: "waitlistTurnstileWidget",
+    statusId: "waitlistTurnstileStatus",
+    action: "waitlist",
+    widgetId: null,
+    token: "",
+    siteKey: "",
+    rendering: false,
+  },
+};
+
+function _isTurnstileActive() {
+  return !!(
+    publicSignupConfig &&
+    publicSignupConfig.turnstile_enabled &&
+    String(publicSignupConfig.turnstile_site_key || "").trim()
+  );
+}
+
+function _getTurnstileToken(slotKey) {
+  if (!_isTurnstileActive()) return "";
+  return String(turnstileState[slotKey]?.token || "").trim();
+}
+
+function _setTurnstileStatus(slotKey, message) {
+  const slot = turnstileState[slotKey];
+  if (!slot) return;
+  const el = document.getElementById(slot.statusId);
+  if (!el) return;
+  const text = String(message || "").trim();
+  el.textContent = text;
+  el.classList.toggle("hidden", !text);
+}
+
+function _resetTurnstileWidget(slotKey) {
+  const slot = turnstileState[slotKey];
+  if (!slot) return;
+  slot.token = "";
+  if (
+    slot.widgetId !== null &&
+    slot.widgetId !== undefined &&
+    typeof window !== "undefined" &&
+    window.turnstile &&
+    typeof window.turnstile.reset === "function"
+  ) {
+    try {
+      window.turnstile.reset(slot.widgetId);
+    } catch {
+      // silencioso
+    }
+  }
+}
+
+function _ensureTurnstileScriptLoaded() {
+  if (typeof window !== "undefined" && window.turnstile && typeof window.turnstile.render === "function") {
+    return Promise.resolve(window.turnstile);
+  }
+  if (turnstileScriptPromise) return turnstileScriptPromise;
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    return Promise.resolve(null);
+  }
+  turnstileScriptPromise = new Promise((resolve, reject) => {
+    const existing =
+      typeof document.querySelector === "function"
+        ? document.querySelector('script[data-turnstile-script="1"]')
+        : null;
+    if (existing) {
+      existing.addEventListener("load", () => {
+        if (typeof window !== "undefined" && window.turnstile && typeof window.turnstile.render === "function") {
+          resolve(window.turnstile);
+        } else {
+          turnstileScriptPromise = null;
+          reject(new Error("Turnstile indisponível após carregar script."));
+        }
+      });
+      existing.addEventListener("error", () => {
+        turnstileScriptPromise = null;
+        reject(new Error("Falha ao carregar script do Cloudflare Turnstile."));
+      });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = TURNSTILE_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    if (script.dataset) script.dataset.turnstileScript = "1";
+    else if (typeof script.setAttribute === "function") script.setAttribute("data-turnstile-script", "1");
+    script.addEventListener("load", () => {
+      if (typeof window !== "undefined" && window.turnstile && typeof window.turnstile.render === "function") {
+        resolve(window.turnstile);
+      } else {
+        turnstileScriptPromise = null;
+        reject(new Error("Turnstile indisponível após carregar script."));
+      }
+    });
+    script.addEventListener("error", () => {
+      turnstileScriptPromise = null;
+      if (script.parentNode && typeof script.parentNode.removeChild === "function") {
+        script.parentNode.removeChild(script);
+      }
+      reject(new Error("Falha ao carregar script do Cloudflare Turnstile."));
+    });
+    const host = document.head || document.documentElement || document.body;
+    if (!host || typeof host.appendChild !== "function") {
+      turnstileScriptPromise = null;
+      resolve(null);
+      return;
+    }
+    host.appendChild(script);
+  });
+  return turnstileScriptPromise;
+}
+
+async function _renderTurnstileWidget(slotKey) {
+  const slot = turnstileState[slotKey];
+  if (!slot || !_isTurnstileActive()) return;
+  const siteKey = String(publicSignupConfig.turnstile_site_key || "").trim();
+  const wrap = document.getElementById(slot.wrapId);
+  const container = document.getElementById(slot.containerId);
+  if (!wrap || !container) return;
+
+  wrap.classList.remove("hidden");
+
+  if (slot.widgetId !== null && slot.widgetId !== undefined && slot.siteKey === siteKey) {
+    return;
+  }
+  if (slot.rendering) return;
+  slot.rendering = true;
+  try {
+    const turnstile = await _ensureTurnstileScriptLoaded();
+    if (!_isTurnstileActive()) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    if (!turnstile || typeof turnstile.render !== "function") {
+      _setTurnstileStatus(slotKey, "Não foi possível carregar a verificação de segurança. Recarregue a página e tente novamente.");
+      return;
+    }
+    if (slot.widgetId !== null && slot.widgetId !== undefined && typeof turnstile.remove === "function") {
+      try {
+        turnstile.remove(slot.widgetId);
+      } catch {
+        // silencioso
+      }
+      slot.widgetId = null;
+      slot.token = "";
+    }
+    container.innerHTML = "";
+    _setTurnstileStatus(slotKey, "");
+    slot.siteKey = siteKey;
+    slot.token = "";
+    slot.widgetId = turnstile.render(container, {
+      sitekey: siteKey,
+      action: slot.action,
+      theme: "light",
+      language: "pt-br",
+      size: "flexible",
+      callback(token) {
+        slot.token = String(token || "").trim();
+        _setTurnstileStatus(slotKey, "");
+      },
+      "expired-callback": function () {
+        slot.token = "";
+        _setTurnstileStatus(slotKey, "Verificação de segurança expirada. Conclua o desafio novamente.");
+      },
+      "timeout-callback": function () {
+        slot.token = "";
+        _setTurnstileStatus(slotKey, "Tempo da verificação esgotado. Conclua o desafio novamente.");
+      },
+      "error-callback": function () {
+        slot.token = "";
+        _setTurnstileStatus(slotKey, "Falha na verificação de segurança. Tente novamente.");
+      },
+    });
+  } catch {
+    slot.token = "";
+    _setTurnstileStatus(slotKey, "Não foi possível carregar a verificação de segurança. Verifique sua conexão e tente novamente.");
+  } finally {
+    slot.rendering = false;
+  }
+}
+
+function _syncTurnstileWidgets() {
+  if (!_isTurnstileActive()) {
+    ["signup", "waitlist"].forEach((key) => {
+      const slot = turnstileState[key];
+      const wrap = document.getElementById(slot.wrapId);
+      if (wrap) wrap.classList.add("hidden");
+      _setTurnstileStatus(key, "");
+      slot.token = "";
+      if (
+        slot.widgetId !== null &&
+        slot.widgetId !== undefined &&
+        typeof window !== "undefined" &&
+        window.turnstile &&
+        typeof window.turnstile.remove === "function"
+      ) {
+        try {
+          window.turnstile.remove(slot.widgetId);
+        } catch {
+          // silencioso
+        }
+      }
+      slot.widgetId = null;
+      slot.siteKey = "";
+    });
+    return;
+  }
+
+  const signupPanel = document.getElementById("authSignupPanel");
+  if (signupPanel && signupPanel.classList.contains("hidden")) {
+    return;
+  }
+
+  const limitReached = !!(publicSignupConfig && publicSignupConfig.signup_limit_reached);
+  const showWaitlist = limitReached && !signupBetaFormMode;
+
+  if (showWaitlist && !waitlistSubmittedData) {
+    _renderTurnstileWidget("waitlist");
+  } else if (!showWaitlist) {
+    _renderTurnstileWidget("signup");
+  }
+}
+
 function _updateSignupSubmitButtonLabel() {
   const btn = document.getElementById("btnSignupSubmit");
   if (!btn) return;
@@ -869,6 +1109,7 @@ function _syncSignupWaitlistVisibility() {
       sub.textContent = `Teste gratuito de ${publicSignupConfig.default_trial_days} dias (até ${publicSignupConfig.default_max_stations_trial} posto(s)) — sem cartão.`;
     }
   }
+  _syncTurnstileWidgets();
 }
 
 function alternarModoCadastroBeta(showBetaForm) {
@@ -1008,6 +1249,18 @@ async function enviarFilaEspera() {
     return;
   }
 
+  const turnstileToken = _getTurnstileToken("waitlist");
+  if (_isTurnstileActive() && !turnstileToken) {
+    if (errEl) {
+      errEl.textContent = TURNSTILE_REQUIRED_MSG;
+      errEl.classList.remove("hidden");
+    }
+    if (turnstileState.waitlist.widgetId === null || turnstileState.waitlist.widgetId === undefined) {
+      _renderTurnstileWidget("waitlist");
+    }
+    return;
+  }
+
   if (btn) {
     btn.disabled = true;
     btn.textContent = "Enviando...";
@@ -1022,16 +1275,19 @@ async function enviarFilaEspera() {
         email,
         whatsapp,
         source: "signup_limit",
+        turnstile_token: turnstileToken,
       }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      _resetTurnstileWidget("waitlist");
       if (errEl) {
         errEl.textContent = extractApiError(body, `Não foi possível registrar seu interesse (HTTP ${res.status}).`);
         errEl.classList.remove("hidden");
       }
       return;
     }
+    _resetTurnstileWidget("waitlist");
     waitlistSubmittedData = body;
     const supportEmail = (body.support_email || publicSignupConfig?.support_email || "suporte@escalalegal.com.br").trim();
     const lead = body.lead || { name, station_name: stationName, email, whatsapp };
@@ -1057,6 +1313,7 @@ async function enviarFilaEspera() {
     }
     _syncSignupWaitlistVisibility();
   } catch {
+    _resetTurnstileWidget("waitlist");
     if (errEl) {
       errEl.textContent = "Erro de conexão ao enviar seus dados. Tente novamente.";
       errEl.classList.remove("hidden");
@@ -1151,6 +1408,15 @@ async function fazerSignup() {
     err.classList.remove("hidden");
     return;
   }
+  const turnstileToken = _getTurnstileToken("signup");
+  if (_isTurnstileActive() && !turnstileToken) {
+    err.textContent = TURNSTILE_REQUIRED_MSG;
+    err.classList.remove("hidden");
+    if (turnstileState.signup.widgetId === null || turnstileState.signup.widgetId === undefined) {
+      _renderTurnstileWidget("signup");
+    }
+    return;
+  }
   btn.disabled = true;
   btn.textContent = "Criando sua conta...";
   try {
@@ -1169,10 +1435,12 @@ async function fazerSignup() {
         invite_code: codeVal,
         accepted_terms: true,
         terms_version: publicSignupConfig?.active_terms_version || null,
+        turnstile_token: turnstileToken,
       }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      _resetTurnstileWidget("signup");
       err.textContent = extractApiError(body, `Não foi possível concluir o cadastro (HTTP ${res.status}).`);
       err.classList.remove("hidden");
       if (res.status === 403) {
@@ -1180,6 +1448,7 @@ async function fazerSignup() {
       }
       return;
     }
+    _resetTurnstileWidget("signup");
     if (body.complimentary_active) {
       const untilTxt = body.complimentary_until ? ` válida até ${formatBR(body.complimentary_until)}` : "";
       showToast(`Bem-vindo! Cortesia Beta ativada${untilTxt} — acesso completo liberado sem cartão.`, "success", 6000);
@@ -1188,6 +1457,7 @@ async function fazerSignup() {
     }
     await init();
   } catch {
+    _resetTurnstileWidget("signup");
     err.textContent = "Erro de conexão ao criar conta. Tente novamente.";
     err.classList.remove("hidden");
   } finally {
