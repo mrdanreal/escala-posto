@@ -186,8 +186,15 @@ function updateEmpAllowedRoles(idx, rawValue) {
   renderEmployees();
 }
 
+function _safeShiftStaff(raw, fallback = 1) {
+  if (raw == null || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(50, Math.floor(n)));
+}
+
 function normalizeShiftObj(s) {
-  const minSt = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const minSt = _safeShiftStaff(s.min_staff, 1);
   const rawDes = s.desired_staff;
   const desSt = rawDes != null && rawDes !== "" && Number.isFinite(+rawDes)
     ? Math.max(minSt, Math.min(50, Math.floor(+rawDes)))
@@ -211,10 +218,10 @@ function normalizeShiftObj(s) {
 }
 
 function getShiftMinForWeekday(s, wdKey) {
-  const base = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const base = _safeShiftStaff(s.min_staff, 1);
   const ov = s.min_staff_by_weekday?.[wdKey];
   if (ov != null && ov !== "" && Number.isFinite(+ov)) {
-    return Math.max(1, Math.min(50, Math.floor(+ov)));
+    return Math.max(0, Math.min(50, Math.floor(+ov)));
   }
   return base;
 }
@@ -225,6 +232,10 @@ function getShiftDesiredForWeekday(s, wdKey) {
   if (ov != null && ov !== "" && Number.isFinite(+ov)) {
     return Math.max(minReq, Math.min(50, Math.floor(+ov)));
   }
+  const minOv = s.min_staff_by_weekday?.[wdKey];
+  if (minOv != null && minOv !== "" && Number.isFinite(+minOv) && minReq === 0) {
+    return 0;
+  }
   if (s.desired_staff != null && s.desired_staff !== "" && Number.isFinite(+s.desired_staff)) {
     return Math.max(minReq, Math.min(50, Math.floor(+s.desired_staff)));
   }
@@ -232,18 +243,18 @@ function getShiftDesiredForWeekday(s, wdKey) {
 }
 
 function shiftHasCustomCapacity(s) {
-  const base = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const base = _safeShiftStaff(s.min_staff, 1);
   if (s.desired_staff != null && +s.desired_staff > base) return true;
   for (const { key } of WEEKDAY_SPECS) {
     const minW = getShiftMinForWeekday(s, key);
     const desW = getShiftDesiredForWeekday(s, key);
-    if (minW !== base || desW > minW) return true;
+    if (minW !== base || desW > minW || minW === 0) return true;
   }
   return false;
 }
 
 function formatShiftCapacitySummary(s) {
-  const base = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const base = _safeShiftStaff(s.min_staff, 1);
   const rows = WEEKDAY_SPECS.map((w) => ({
     ...w,
     min: getShiftMinForWeekday(s, w.key),
@@ -251,6 +262,7 @@ function formatShiftCapacitySummary(s) {
   }));
   const anyCustomMin = rows.some((r) => r.min !== base);
   const reinfDays = rows.filter((r) => r.des > r.min);
+  const inactiveDays = rows.filter((r) => r.min === 0 && r.des === 0);
   const parts = [];
   if (anyCustomMin) {
     const lo = Math.min(...rows.map((r) => r.min));
@@ -263,6 +275,9 @@ function formatShiftCapacitySummary(s) {
     parts.push(`Des. ${reinfDays[0].des}/dia`);
   } else if (reinfDays.length > 0) {
     parts.push(`Reforço: ${reinfDays.map((r) => `${r.label} ${r.des}`).join(", ")}`);
+  }
+  if (inactiveDays.length > 0) {
+    parts.push(`Sem op.: ${inactiveDays.map((r) => r.label).join(", ")}`);
   }
   return parts.join(" • ");
 }
@@ -2979,7 +2994,7 @@ function goWizardStep(step) {
 function computeTeamCapacityAnalysis(shiftList = shifts) {
   const shiftStats = (shiftList || []).map((s) => {
     const regime = s.regime || "5x2";
-    const minStaff = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+    const minStaff = _safeShiftStaff(s.min_staff, 1);
     const wdMins = WEEKDAY_SPECS.map((w) => getShiftMinForWeekday(s, w.key));
     const wdDesired = WEEKDAY_SPECS.map((w) => getShiftDesiredForWeekday(s, w.key));
     const weeklyMinDemand = wdMins.reduce((acc, v) => acc + v, 0);
@@ -3030,9 +3045,10 @@ function computeTeamCapacityAnalysis(shiftList = shifts) {
   const var5 = emps5.filter((e) => !e.fixed_shift).length;
   const var12 = emps12.filter((e) => !e.fixed_shift).length;
 
-  const daily5 = stats5.reduce((acc, s) => acc + s.maxMinStaff, 0);
-  const daily12 = stats12.reduce((acc, s) => acc + s.maxMinStaff, 0);
-  const totalDailyStaff = daily5 + daily12;
+  const weekdayTotals = WEEKDAY_SPECS.map((w) =>
+    (shiftList || []).reduce((acc, s) => acc + getShiftMinForWeekday(s, w.key), 0)
+  );
+  const totalDailyStaff = weekdayTotals.length ? Math.max(...weekdayTotals) : 0;
   const totalWeeklyMin5 = stats5.reduce((acc, s) => acc + s.weeklyMinDemand, 0);
   const totalWeeklyDesiredExtra = shiftStats.reduce((acc, s) => acc + s.weeklyDesiredExtra, 0);
 
@@ -3051,17 +3067,26 @@ function computeTeamCapacityAnalysis(shiftList = shifts) {
   const shortfall12 = Math.max(0, rec12Total - emps12.length);
   const shortfallTotal = shortfall5 + shortfall12;
   const highMinStaffShifts = shiftStats.filter((s) => s.isHighMinStaff);
-  const roleGroups = new Map();
+  const roleGroupKeys = new Set();
   for (const s of shiftList || []) {
-    const rk = normalizeRoleKeyClient(s?.role_tag) || "__default__";
-    roleGroups.set(rk, (roleGroups.get(rk) || 0) + 1);
+    roleGroupKeys.add(normalizeRoleKeyClient(s?.role_tag) || "__default__");
   }
-  const roleGroupCount = Math.max(1, roleGroups.size);
-  const maxShiftsInRoleGroup = roleGroups.size ? Math.max(...roleGroups.values()) : 0;
+  const roleGroupCount = Math.max(1, roleGroupKeys.size);
+  const activeMaxShiftsPerRolePerDay = WEEKDAY_SPECS.reduce((mx, w) => {
+    const perRole = new Map();
+    for (const s of shiftList || []) {
+      if (getShiftMinForWeekday(s, w.key) > 0 || getShiftDesiredForWeekday(s, w.key) > 0) {
+        const rk = normalizeRoleKeyClient(s?.role_tag) || "__default__";
+        perRole.set(rk, (perRole.get(rk) || 0) + 1);
+      }
+    }
+    const dayMax = perRole.size ? Math.max(...perRole.values()) : 0;
+    return Math.max(mx, dayMax);
+  }, 0);
   const isHighDemandAnomaly =
     highMinStaffShifts.length > 0 ||
     totalDailyStaff > 12 * roleGroupCount ||
-    maxShiftsInRoleGroup > 4;
+    activeMaxShiftsPerRolePerDay > 4;
 
   return {
     shiftStats,
@@ -3119,18 +3144,29 @@ function validateTeamSetup(checkRules = false) {
     } else if (regime === "12x36" && prev.spanMin > max12Min) {
       errors.push(`Turno 12x36 "${nm || "(sem nome)"}" tem ${(prev.spanMin / 60).toFixed(2)}h, acima do limite configurado (${(max12Min / 60).toFixed(2)}h).`);
     }
-    if ((+s.min_staff || 0) < 1) {
-      errors.push(`Turno "${nm || "(sem nome)"}" deve exigir no mínimo 1 frentista por dia.`);
+    const baseMin = s.min_staff != null && s.min_staff !== "" && Number.isFinite(+s.min_staff) ? Math.floor(+s.min_staff) : -1;
+    if (baseMin < 0 || baseMin > 50) {
+      errors.push(`Turno "${nm || "(sem nome)"}": mínimo por dia deve ficar entre 0 e 50.`);
     }
-    if (s.desired_staff != null && +s.desired_staff < (+s.min_staff || 1)) {
-      errors.push(`Turno "${nm || "(sem nome)"}": desejado (${s.desired_staff}) não pode ser menor que o mínimo (${s.min_staff}).`);
+    if (s.desired_staff != null && (+s.desired_staff < Math.max(0, baseMin) || +s.desired_staff > 50)) {
+      errors.push(`Turno "${nm || "(sem nome)"}": desejado (${s.desired_staff}) não pode ser menor que o mínimo (${Math.max(0, baseMin)}).`);
     }
+    let hasAnyActiveWeekday = false;
     for (const w of WEEKDAY_SPECS) {
       const minW = getShiftMinForWeekday(s, w.key);
+      const desW = getShiftDesiredForWeekday(s, w.key);
+      if (desW >= 1) hasAnyActiveWeekday = true;
+      const rawMinW = s.min_staff_by_weekday?.[w.key];
+      if (rawMinW != null && rawMinW !== "" && (+rawMinW < 0 || +rawMinW > 50)) {
+        errors.push(`Turno "${nm || "(sem nome)"}" (${w.label}): mínimo deve ficar entre 0 e 50.`);
+      }
       const rawDesW = s.desired_staff_by_weekday?.[w.key];
-      if (rawDesW != null && rawDesW !== "" && +rawDesW < minW) {
+      if (rawDesW != null && rawDesW !== "" && (+rawDesW < minW || +rawDesW > 50)) {
         errors.push(`Turno "${nm || "(sem nome)"}" (${w.label}): desejado (${rawDesW}) não pode ser menor que o mínimo (${minW}).`);
       }
+    }
+    if (!hasAnyActiveWeekday) {
+      errors.push(`Turno "${nm || "(sem nome)"}" deve exigir no mínimo 1 frentista em ao menos um dia da semana.`);
     }
   }
 
@@ -3183,7 +3219,7 @@ function validateTeamSetup(checkRules = false) {
           warnings.push(
             `Turno 12x36 "${st.name}": exige ${st.minStaff} frentista(s)/dia (mínimo absoluto: ${st.recommendedForShift} frentistas em 12x36 para alternar 12h/36h), mas dispõe de ${availableForShift}.`
           );
-        } else if (availableForShift === st.recommendedForShift) {
+        } else if (st.recommendedForShift > 0 && availableForShift === st.recommendedForShift) {
           warnings.push(
             `Turno 12x36 "${st.name}": sem folguista reserva (${availableForShift} para ${st.minStaff}/dia). Qualquer falta, atestado ou férias exigirá cobertura externa.`
           );
@@ -5715,6 +5751,10 @@ function renderScheduleMatrix() {
         html += `<td class="p-1 text-center no-print"><button type="button" data-click-action="coverage-assistant" data-day-idx="${Number(dIdx)}" data-shift="${esc(s)}" title="${esc(minIss.message)} — clique: quem pode cobrir?" class="px-2 py-0.5 rounded-md cursor-pointer hover:ring-2 hover:ring-red-500 bg-red-100 text-red-800 font-extrabold whitespace-nowrap">${labelCnt} <span class="text-[10px] underline">cobrir</span></button></td>`;
       } else if (minIss) {
         html += `<td title="${esc(minIss.message)}" class="p-2 text-center no-print bg-red-100 text-red-800 font-extrabold">${dispCnt}</td>`;
+      } else if (cov && cov.status === "inactive" && dispCnt === 0) {
+        html += `<td title="Turno sem operação neste dia da semana (mínimo 0)" class="p-1.5 text-center no-print"><span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-400 border border-slate-200 whitespace-nowrap">&mdash;</span></td>`;
+      } else if (cov && cov.status === "inactive" && dispCnt > 0) {
+        html += `<td title="Turno configurado sem operação neste dia (mínimo 0), mas há ${dispCnt} alocado(s)" class="p-1.5 text-center no-print"><span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-200 whitespace-nowrap">${dispCnt}/0</span></td>`;
       } else if (hasGoal) {
         if (cov.status === "desired_met") {
           const tip = `Reforço desejado atingido: ${dispCnt} alocado(s) (mín. ${cov.min} • des. ${cov.desired})`;
@@ -6240,7 +6280,7 @@ function renameShift(idx, rawName) {
 
 function syncShiftDesiredWithMin(s) {
   if (!s) return;
-  const baseMin = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const baseMin = _safeShiftStaff(s.min_staff, 1);
   if (s.desired_staff != null && +s.desired_staff < baseMin) {
     s.desired_staff = baseMin;
   }
@@ -6269,8 +6309,9 @@ function updateShiftNumber(idx, field, rawVal, minVal, maxVal = 999) {
 
 function stepShiftMinStaff(idx, delta) {
   if (!shifts[idx]) return;
-  const cur = Math.max(1, Math.min(50, Math.floor(+shifts[idx].min_staff) || 1));
-  const next = Math.max(1, Math.min(50, cur + delta));
+  const cur = _safeShiftStaff(shifts[idx].min_staff, 1);
+  const minBound = cur === 0 ? 0 : 1;
+  const next = Math.max(minBound, Math.min(50, cur + delta));
   if (next === cur) return;
   shifts[idx].min_staff = next;
   syncShiftDesiredWithMin(shifts[idx]);
@@ -6290,9 +6331,9 @@ function toggleShiftCapacityPanel(idx) {
 function updateShiftWeekdayMin(idx, wdKey, rawVal) {
   const s = shifts[idx];
   if (!s) return;
-  const baseMin = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+  const baseMin = _safeShiftStaff(s.min_staff, 1);
   const num = Number(rawVal);
-  const parsed = Number.isFinite(num) ? Math.min(50, Math.max(1, Math.floor(num))) : baseMin;
+  const parsed = Number.isFinite(num) ? Math.min(50, Math.max(0, Math.floor(num))) : baseMin;
   s.min_staff_by_weekday = s.min_staff_by_weekday || {};
   if (parsed === baseMin) {
     delete s.min_staff_by_weekday[wdKey];
@@ -6309,13 +6350,16 @@ function updateShiftWeekdayDesired(idx, wdKey, rawVal) {
   if (!s) return;
   const effMin = getShiftMinForWeekday(s, wdKey);
   const num = Number(rawVal);
-  let parsed = Number.isFinite(num) ? Math.min(50, Math.max(1, Math.floor(num))) : effMin;
+  let parsed = Number.isFinite(num) ? Math.min(50, Math.max(0, Math.floor(num))) : effMin;
   if (parsed < effMin) {
     parsed = effMin;
     showToast(`O desejado não pode ser menor que o mínimo (${effMin}) nesse dia.`, "warning");
   }
   s.desired_staff_by_weekday = s.desired_staff_by_weekday || {};
-  if (parsed === effMin && s.desired_staff == null) {
+  const fallsBackToEffMin =
+    s.desired_staff == null ||
+    (s.min_staff_by_weekday?.[wdKey] != null && effMin === 0);
+  if (parsed === effMin && fallsBackToEffMin) {
     delete s.desired_staff_by_weekday[wdKey];
   } else {
     s.desired_staff_by_weekday[wdKey] = parsed;
@@ -6330,6 +6374,9 @@ function applyShiftReinforcementPreset(idx, preset) {
   s.min_staff_by_weekday = s.min_staff_by_weekday || {};
   s.desired_staff_by_weekday = s.desired_staff_by_weekday || {};
   if (preset === "clear") {
+    if (_safeShiftStaff(s.min_staff, 1) < 1) {
+      s.min_staff = 1;
+    }
     s.desired_staff = null;
     s.min_staff_by_weekday = {};
     s.desired_staff_by_weekday = {};
@@ -6502,8 +6549,9 @@ function buildShiftCardsHtml() {
       const is12 = reg === "12x36";
       const intraMode = is12 ? s.intrajornada_mode || "granted" : "granted";
       const prev = computeShiftPreview(s);
-      const minStaff = Math.max(1, Math.min(50, Math.floor(+s.min_staff) || 1));
+      const minStaff = _safeShiftStaff(s.min_staff, 1);
       const wdMins = WEEKDAY_SPECS.map((w) => getShiftMinForWeekday(s, w.key));
+      const wdDesired = WEEKDAY_SPECS.map((w) => getShiftDesiredForWeekday(s, w.key));
       const maxMinStaff = Math.max(...wdMins);
       const weeklyMinDemand = wdMins.reduce((a, b) => a + b, 0);
       const maxPairMin12 = Math.max(...wdMins.map((v, i) => v + wdMins[(i + 1) % 7]));
@@ -6512,6 +6560,7 @@ function buildShiftCardsHtml() {
       const hasCustomCap = shiftHasCustomCapacity(s);
       const isCapOpen = expandedShiftCapacitySet.has(idx);
       const capSummary = formatShiftCapacitySummary(s);
+      const inactiveDayLabels = WEEKDAY_SPECS.filter((_, i) => wdMins[i] === 0 && wdDesired[i] === 0).map((w) => w.label);
 
       const weekdayPanelHtml = isCapOpen
         ? `
@@ -6522,13 +6571,13 @@ function buildShiftCardsHtml() {
                 <div class="text-[10px] text-slate-500">Mínimo é regra rígida. Desejado é meta flexível atendida conforme equipe disponível, sem violar CLT.</div>
               </div>
               <div class="flex flex-wrap items-center gap-1">
-                <button type="button" onclick="applyShiftReinforcementPreset(${idx}, 'fri_sat')"
+                <button type="button" data-click-action="shift-reinf-preset" data-shift-idx="${idx}" data-preset="fri_sat"
                   class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 cursor-pointer">+1 Sex/Sáb</button>
-                <button type="button" onclick="applyShiftReinforcementPreset(${idx}, 'weekend')"
+                <button type="button" data-click-action="shift-reinf-preset" data-shift-idx="${idx}" data-preset="weekend"
                   class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 cursor-pointer">+1 Sex–Dom</button>
                 ${
                   hasCustomCap
-                    ? `<button type="button" onclick="applyShiftReinforcementPreset(${idx}, 'clear')"
+                    ? `<button type="button" data-click-action="shift-reinf-preset" data-shift-idx="${idx}" data-preset="clear"
                         class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer">Limpar</button>`
                     : ""
                 }
@@ -6536,31 +6585,57 @@ function buildShiftCardsHtml() {
             </div>
             <div class="grid grid-cols-8 gap-1 items-center text-center">
               <div class="text-[10px] font-bold text-slate-400 uppercase text-left">Dia</div>
-              ${WEEKDAY_SPECS.map(
-                (w) => `<div class="text-[10px] font-bold ${w.key === "sex" || w.key === "sab" || w.key === "dom" ? "text-teal-800" : "text-slate-600"}">${w.label}</div>`
-              ).join("")}
+              ${WEEKDAY_SPECS.map((w, wIdx) => {
+                const isInactiveDay = wdMins[wIdx] === 0 && wdDesired[wIdx] === 0;
+                const cls = isInactiveDay
+                  ? "text-slate-400"
+                  : w.key === "sex" || w.key === "sab" || w.key === "dom"
+                    ? "text-teal-800"
+                    : "text-slate-600";
+                const tip = isInactiveDay ? ` title="Sem operação em ${w.label} (mín. 0)"` : "";
+                return `<div class="text-[10px] font-bold ${cls}"${tip}>${w.label}</div>`;
+              }).join("")}
 
-              <div class="text-[10px] font-bold text-slate-600 uppercase text-left" title="Mínimo obrigatório neste dia da semana">Mín.</div>
-              ${WEEKDAY_SPECS.map((w) => {
-                const mv = getShiftMinForWeekday(s, w.key);
+              <div class="text-[10px] font-bold text-slate-600 uppercase text-left" title="Mínimo obrigatório neste dia da semana (0 = sem operação)">Mín.</div>
+              ${WEEKDAY_SPECS.map((w, wIdx) => {
+                const mv = wdMins[wIdx];
+                const isZero = mv === 0;
                 const isOv = s.min_staff_by_weekday?.[w.key] != null && mv !== minStaff;
-                return `<input type="number" min="1" max="50" onwheel="this.blur()" onfocus="this.select()"
-                  aria-label="Mínimo ${esc(s.name)} ${w.label}"
-                  class="w-full border rounded-md py-1 text-center text-[11px] font-semibold ${isOv ? "border-amber-400 bg-amber-50/70 text-amber-950" : "border-slate-200 bg-slate-50/60 text-slate-800"}"
-                  value="${mv}" onchange="updateShiftWeekdayMin(${idx}, '${w.key}', this.value)" />`;
+                const inputCls = isZero
+                  ? "border-slate-300 border-dashed bg-slate-100 text-slate-400"
+                  : isOv
+                    ? "border-amber-400 bg-amber-50/70 text-amber-950"
+                    : "border-slate-200 bg-slate-50/60 text-slate-800";
+                const tip = isZero ? ` title="Sem operação obrigatória em ${w.label} (0)"` : "";
+                return `<input type="number" min="0" max="50" onwheel="this.blur()" onfocus="this.select()"
+                  aria-label="Mínimo ${esc(s.name)} ${w.label}"${tip}
+                  class="w-full border rounded-md py-1 text-center text-[11px] font-semibold ${inputCls}"
+                  value="${mv}" data-change-action="shift-weekday-min" data-shift-idx="${idx}" data-weekday="${w.key}" />`;
               }).join("")}
 
               <div class="text-[10px] font-bold text-emerald-700 uppercase text-left" title="Meta desejada (reforço flexível) neste dia da semana">Des.</div>
-              ${WEEKDAY_SPECS.map((w) => {
-                const mv = getShiftMinForWeekday(s, w.key);
-                const dv = getShiftDesiredForWeekday(s, w.key);
+              ${WEEKDAY_SPECS.map((w, wIdx) => {
+                const mv = wdMins[wIdx];
+                const dv = wdDesired[wIdx];
+                const isInactiveDay = mv === 0 && dv === 0;
                 const isReinf = dv > mv;
+                const inputCls = isInactiveDay
+                  ? "border-slate-200 border-dashed bg-slate-100/70 text-slate-400"
+                  : isReinf
+                    ? "border-emerald-400 bg-emerald-50 text-emerald-900"
+                    : "border-slate-200 bg-white text-slate-600";
+                const tip = isInactiveDay ? ` title="Turno sem operação em ${w.label} (0)"` : "";
                 return `<input type="number" min="${mv}" max="50" onwheel="this.blur()" onfocus="this.select()"
-                  aria-label="Desejado ${esc(s.name)} ${w.label}"
-                  class="w-full border rounded-md py-1 text-center text-[11px] font-bold ${isReinf ? "border-emerald-400 bg-emerald-50 text-emerald-900" : "border-slate-200 bg-white text-slate-600"}"
-                  value="${dv}" onchange="updateShiftWeekdayDesired(${idx}, '${w.key}', this.value)" />`;
+                  aria-label="Desejado ${esc(s.name)} ${w.label}"${tip}
+                  class="w-full border rounded-md py-1 text-center text-[11px] font-bold ${inputCls}"
+                  value="${dv}" data-change-action="shift-weekday-desired" data-shift-idx="${idx}" data-weekday="${w.key}" />`;
               }).join("")}
             </div>
+            ${
+              inactiveDayLabels.length
+                ? `<div class="text-[10px] text-slate-500">Sem operação neste turno: <strong>${esc(inactiveDayLabels.join(", "))}</strong> (0 = folga recorrente do turno, sem alocações).</div>`
+                : ""
+            }
           </div>
         `
         : "";
@@ -6618,15 +6693,15 @@ function buildShiftCardsHtml() {
                 <div class="inline-flex items-center rounded-lg border ${isHigh ? "border-red-400 bg-white" : "border-slate-300 bg-white"} overflow-hidden">
                   <button type="button" onclick="stepShiftMinStaff(${idx}, -1)" title="Diminuir"
                     class="px-2 py-1 text-slate-700 hover:bg-slate-100 font-bold cursor-pointer select-none">&minus;</button>
-                  <input type="number" min="1" max="50" onwheel="this.blur()" onfocus="this.select()"
+                  <input type="number" min="${minStaff === 0 ? 0 : 1}" max="50" onwheel="this.blur()" onfocus="this.select()"
                     title="Frentistas trabalhando neste turno por dia (mínimo obrigatório)"
                     class="w-11 border-x border-slate-200 py-1 text-center font-bold ${isHigh ? "text-red-700" : "text-slate-900"} outline-none"
-                    value="${minStaff}" onchange="updateShiftNumber(${idx}, 'min_staff', this.value, 1, 50)" />
+                    value="${minStaff}" onchange="updateShiftNumber(${idx}, 'min_staff', this.value, ${minStaff === 0 ? 0 : 1}, 50)" />
                   <button type="button" onclick="stepShiftMinStaff(${idx}, 1)" title="Aumentar"
                     class="px-2 py-1 text-slate-700 hover:bg-slate-100 font-bold cursor-pointer select-none">+</button>
                 </div>
               </div>
-              <button type="button" onclick="toggleShiftCapacityPanel(${idx})"
+              <button type="button" data-click-action="shift-capacity-toggle" data-shift-idx="${idx}"
                 class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
                   isCapOpen
                     ? "bg-teal-700 text-white border-teal-700"
@@ -12604,6 +12679,8 @@ const DELEGATED_CLICK_ACTIONS = {
   "checkout-plan": (el) => abrirCheckoutAsaas(el.dataset.planId, el.dataset.cycle),
   "toggle-roles-mode": () => toggleRolesMode(),
   "prefill-linked-conveniencia": () => prefillLinkedConveniencia(),
+  "shift-reinf-preset": (el) => applyShiftReinforcementPreset(Number(el.dataset.shiftIdx), el.dataset.preset),
+  "shift-capacity-toggle": (el) => toggleShiftCapacityPanel(Number(el.dataset.shiftIdx)),
 };
 
 const DELEGATED_CHANGE_ACTIONS = {
@@ -12614,6 +12691,8 @@ const DELEGATED_CHANGE_ACTIONS = {
   "shift-role-tag": (el) => updateShiftRoleTag(Number(el.dataset.shiftIdx), el.value),
   "emp-primary-role": (el) => updateEmpPrimaryRole(Number(el.dataset.empIdx), el.value),
   "emp-allowed-roles": (el) => updateEmpAllowedRoles(Number(el.dataset.empIdx), el.value),
+  "shift-weekday-min": (el) => updateShiftWeekdayMin(Number(el.dataset.shiftIdx), el.dataset.weekday, el.value),
+  "shift-weekday-desired": (el) => updateShiftWeekdayDesired(Number(el.dataset.shiftIdx), el.dataset.weekday, el.value),
 };
 
 function _dispatchDelegatedAction(ev, attr, registry) {

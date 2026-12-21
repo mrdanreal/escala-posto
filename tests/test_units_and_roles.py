@@ -525,6 +525,146 @@ def test_api_config_validate_e_crew_isolamento_de_cargos(tmp_path: Path):
     assert r_ok_swap.status_code == 200
 
 
+def test_intersecao_cargos_e_min_staff_by_weekday_zero():
+    """Interseção PR #55 (min_staff_by_weekday=0) + PR #56 (isolamento rígido de cargos).
+
+    Cenário: Caixa opera 7 dias/semana; Cozinha opera apenas Seg–Sex (sab=0, dom=0).
+    - Cozinheiros em turno variável não podem herdar disponibilidade de Caixa no fim de semana
+      (_emp_has_active_shift_on_weekday precisa filtrar por elegibilidade de cargo).
+    - Feriado/fechamento pontual num sábado não pode abater a semana 5x2 de quem só é elegível
+      para Cozinha (que já não opera aos sábados).
+    - Reparo (minimal/flex_fixed) e coverage_candidates respeitam ambas as regras simultaneamente.
+    """
+    shifts = [
+        ShiftConfig(
+            name="Caixa",
+            start_hhmm="07:00",
+            end_hhmm="15:00",
+            break_minutes=60,
+            min_staff=1,
+            role_tag="Caixa",
+        ),
+        ShiftConfig(
+            name="Cozinha",
+            start_hhmm="07:00",
+            end_hhmm="15:00",
+            break_minutes=60,
+            min_staff=1,
+            min_staff_by_weekday={"sab": 0, "dom": 0},
+            role_tag="Cozinha",
+        ),
+    ]
+    employees = [
+        EmployeeConfig(id="CX1", name="Ana Caixa", gender="F", primary_role="Caixa"),
+        EmployeeConfig(id="CX2", name="Bia Caixa", gender="F", primary_role="Caixa"),
+        EmployeeConfig(id="CZ1", name="Carlos Cozinha", gender="M", primary_role="Cozinha"),
+        EmployeeConfig(id="CZ2", name="Davi Cozinha", gender="M", primary_role="Cozinha"),
+    ]
+
+    # 2026-07-06 é segunda-feira; sábado da 1ª semana é 2026-07-11 (fechado pontualmente)
+    start = date(2026, 7, 6)
+    closed_sat = date(2026, 7, 11)
+    res = generate_schedule(
+        start_date=start,
+        num_days=30,
+        shifts=shifts,
+        employees=employees,
+        closed_dates=[closed_sat],
+    )
+    audited = audit_schedule_consistency(res, shifts, employees)
+    assert audited["consistency"]["error_count"] == 0
+    assert audited["coverage_summary"]["inactive_periods"] > 0
+
+    for d in audited["days"]:
+        dt = date.fromisoformat(d["date"])
+        wd = dt.weekday()
+        assigns = d["assignments"]
+        # Isolamento de cargos inviolável em todos os dias
+        assert assigns["CX1"] in ("FOLGA", "FECHADO", "Caixa")
+        assert assigns["CX2"] in ("FOLGA", "FECHADO", "Caixa")
+        assert assigns["CZ1"] in ("FOLGA", "FECHADO", "Cozinha")
+        assert assigns["CZ2"] in ("FOLGA", "FECHADO", "Cozinha")
+        if wd in (5, 6) and dt != closed_sat:
+            # Sáb/Dom não fechados: Cozinha fica inativa (0 alocados, status == "inactive")
+            assert d["shift_coverage"]["Cozinha"]["status"] == "inactive"
+            assert d["shift_coverage"]["Cozinha"]["allocated"] == 0
+            assert assigns["CZ1"] == "FOLGA"
+            assert assigns["CZ2"] == "FOLGA"
+
+    # Semana 1 (Seg 06/07 a Dom 12/07): fechamento pontual no sábado (dia já inativo da Cozinha)
+    # NÃO deve reduzir a semana 5x2 dos cozinheiros para 4 dias — ambos trabalham os 5 dias úteis (Seg–Sex).
+    week1_days = audited["days"][:7]
+    for cz_id in ("CZ1", "CZ2"):
+        worked_w1 = sum(1 for d in week1_days if d["assignments"][cz_id] == "Cozinha")
+        assert worked_w1 == 5
+
+    # coverage_candidates: domingo na Cozinha rejeita por turno inativo (min=0)
+    sun_iso = audited["days"][6]["date"]
+    assert date.fromisoformat(sun_iso).weekday() == 6
+    with pytest.raises(ValueError, match="mínimo 0"):
+        coverage_candidates(
+            schedule_data=audited,
+            draft_days=audited["days"],
+            shifts=shifts,
+            employees=employees,
+            target_iso=sun_iso,
+            target_shift="Cozinha",
+        )
+
+    # Atestado num dia útil (quarta da semana 2 = índice 9):
+    # coverage_candidates para Cozinha só sugere elegíveis de Cozinha (nunca Caixa),
+    # e plan_schedule_repair mantém isolamento de cargos e Cozinha inativa no fim de semana.
+    wed_iso = audited["days"][9]["date"]
+    assert date.fromisoformat(wed_iso).weekday() == 2
+    emps_med = [
+        EmployeeConfig(
+            id=e.id,
+            name=e.name,
+            gender=e.gender,
+            primary_role=e.primary_role,
+            allowed_roles=list(e.allowed_roles),
+            absences=[{"start": wed_iso, "end": wed_iso, "type": "atestado"}] if e.id == "CZ1" else [],
+        )
+        for e in employees
+    ]
+    draft_days = json.loads(json.dumps(audited["days"]))
+    draft_days[9]["assignments"]["CZ1"] = "ATESTADO"
+    draft_days[9]["assignments"]["CZ2"] = "FOLGA"
+
+    cands = coverage_candidates(
+        schedule_data=audited,
+        draft_days=draft_days,
+        shifts=shifts,
+        employees=emps_med,
+        target_iso=wed_iso,
+        target_shift="Cozinha",
+    )
+    cand_ids = {c["employee_id"] for c in cands["candidates"]}
+    assert "CX1" not in cand_ids
+    assert "CX2" not in cand_ids
+    assert "CZ2" in cand_ids
+
+    for mode in ("minimal", "flex_fixed"):
+        repaired = plan_schedule_repair(
+            days=draft_days,
+            shifts=shifts,
+            employees=emps_med,
+            cutoff=date.fromisoformat(wed_iso),
+            mode=mode,
+            closed_dates=[closed_sat],
+        )
+        assert repaired["feasible"] is True
+        aud_rep = audit_schedule_consistency(audited, shifts, emps_med, override_days=repaired["days"])
+        assert aud_rep["consistency"]["error_count"] == 0
+        for d in repaired["days"]:
+            dt = date.fromisoformat(d["date"])
+            if dt.weekday() in (5, 6):
+                assert d["assignments"]["CZ1"] in ("FOLGA", "FECHADO")
+                assert d["assignments"]["CZ2"] in ("FOLGA", "FECHADO")
+            assert d["assignments"]["CX1"] in ("FOLGA", "FECHADO", "Caixa")
+            assert d["assignments"]["CX2"] in ("FOLGA", "FECHADO", "Caixa")
+
+
 def test_frontend_progressive_disclosure_e_crew_copy():
     node_bin = shutil.which("node")
     if not node_bin:
@@ -645,7 +785,7 @@ if (!elements.shiftsContainer.innerHTML.includes("shift-role-tag")) throw new Er
 if (!elements.employeesBody.innerHTML.includes("emp-primary-role")) throw new Error("Coluna de cargo não apareceu ao ativar modo de cargos");
 if (elements.teamRoleColHeader.classList.contains("hidden")) throw new Error("Cabeçalho de coluna de cargo deveria aparecer quando ativo");
 
-// 3) Recalibração de isHighDemandAnomaly para multi-cargo (Caixa + Cozinha no mesmo horário com min_staff=1 cada)
+// 3) Recalibração de isHighDemandAnomaly para multi-cargo + min_staff_by_weekday=0
 const anomalyMultiRole = vm.runInContext(`
   (() => {
     shifts = [
@@ -661,6 +801,22 @@ const anomalyMultiRole = vm.runInContext(`
 `, sandbox);
 if (anomalyMultiRole !== false) {
   throw new Error("isHighDemandAnomaly deu falso positivo em conveniência com 2 cargos distintos");
+}
+
+const anomalyRolesAndZeroDays = vm.runInContext(`
+  (() => {
+    shifts = [
+      normalizeShiftObj({ name: "Caixa Semanal 1", start_hhmm: "07:00", end_hhmm: "15:00", break_minutes: 60, min_staff: 1, min_staff_by_weekday: { sab: 0, dom: 0 }, role_tag: "Caixa" }),
+      normalizeShiftObj({ name: "Caixa Semanal 2", start_hhmm: "15:00", end_hhmm: "23:00", break_minutes: 60, min_staff: 1, min_staff_by_weekday: { sab: 0, dom: 0 }, role_tag: "Caixa" }),
+      normalizeShiftObj({ name: "Caixa FDS 1", start_hhmm: "08:00", end_hhmm: "16:00", break_minutes: 60, min_staff: 0, min_staff_by_weekday: { seg: 0, ter: 0, qua: 0, qui: 0, sex: 0, sab: 1, dom: 1 }, role_tag: "Caixa" }),
+      normalizeShiftObj({ name: "Caixa FDS 2", start_hhmm: "16:00", end_hhmm: "24:00", break_minutes: 60, min_staff: 0, min_staff_by_weekday: { seg: 0, ter: 0, qua: 0, qui: 0, sex: 0, sab: 1, dom: 1 }, role_tag: "Caixa" }),
+      normalizeShiftObj({ name: "Cozinha Seg-Sex", start_hhmm: "07:00", end_hhmm: "15:00", break_minutes: 60, min_staff: 1, min_staff_by_weekday: { sab: 0, dom: 0 }, role_tag: "Cozinha" }),
+    ];
+    return computeTeamCapacityAnalysis().isHighDemandAnomaly;
+  })()
+`, sandbox);
+if (anomalyRolesAndZeroDays !== false) {
+  throw new Error("isHighDemandAnomaly deu falso positivo na interseção de cargos + dias zerados");
 }
 
 // 4) static/crew.js: copy adaptada por unit_type mantendo "Posto fechado" para posto_pista

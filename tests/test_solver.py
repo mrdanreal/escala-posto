@@ -1088,3 +1088,245 @@ def test_reparo_mid_month_respeita_data_fechada_sem_escalar_ninguem():
 
     with pytest.raises(ValueError, match="Posto fechado"):
         coverage_candidates(res, plan["days"], shifts, team_sick, "2027-01-08", "Manhã")
+
+
+def test_min_staff_zero_validacoes_faixa_0_50_e_turno_todo_zerado():
+    from solver import normalize_weekday_staff_map
+
+    # Faixa 0..50 aceita 0 e 50
+    assert normalize_weekday_staff_map({"seg": 0, "dom": 50}) == {"seg": 0, "dom": 50}
+    with pytest.raises(ValueError):
+        normalize_weekday_staff_map({"dom": -1})
+    with pytest.raises(ValueError):
+        normalize_weekday_staff_map({"dom": 51})
+
+    # ShiftConfig com min_staff=0 mas ao menos 1 dia >= 1 é válido
+    s_weekend = ShiftConfig(
+        "Reforço FDS", "09:00", "17:00", 60,
+        min_staff=0,
+        min_staff_by_weekday={"sab": 1, "dom": 1},
+    )
+    assert s_weekend.is_inactive_on_weekday(0) is True  # seg
+    assert s_weekend.is_inactive_on_weekday(5) is False  # sab
+    assert s_weekend.min_staff_for_weekday(0) == 0
+    assert s_weekend.desired_staff_for_weekday(0) == 0
+    assert s_weekend.min_staff_for_weekday(5) == 1
+
+    # desired_staff global NÃO reativa dia explicitamente zerado em min_staff_by_weekday,
+    # a menos que desired_staff_by_weekday também seja explícito (reforço opcional)
+    s_dom_off = ShiftConfig(
+        "Comercial", "08:00", "17:00", 60,
+        min_staff=2,
+        desired_staff=3,
+        min_staff_by_weekday={"dom": 0},
+    )
+    assert s_dom_off.min_staff_for_weekday(6) == 0
+    assert s_dom_off.desired_staff_for_weekday(6) == 0
+    assert s_dom_off.is_inactive_on_weekday(6) is True
+    assert s_dom_off.desired_staff_for_weekday(0) == 3
+
+    s_dom_optional = ShiftConfig(
+        "Comercial", "08:00", "17:00", 60,
+        min_staff=2,
+        min_staff_by_weekday={"dom": 0},
+        desired_staff_by_weekday={"dom": 1},
+    )
+    assert s_dom_optional.min_staff_for_weekday(6) == 0
+    assert s_dom_optional.desired_staff_for_weekday(6) == 1
+    assert s_dom_optional.is_inactive_on_weekday(6) is False
+
+    # Rejeições obrigatórias
+    with pytest.raises(ValueError, match="mínimo 1 frentista"):
+        ShiftConfig("Zerado", "08:00", "16:00", 60, min_staff=0)
+    with pytest.raises(ValueError, match="mínimo 1 frentista"):
+        ShiftConfig(
+            "Zerado por mapa", "08:00", "16:00", 60,
+            min_staff=2,
+            min_staff_by_weekday={"seg": 0, "ter": 0, "qua": 0, "qui": 0, "sex": 0, "sab": 0, "dom": 0},
+        )
+    with pytest.raises(ValueError):
+        ShiftConfig("Negativo", "08:00", "16:00", 60, min_staff=-1)
+    with pytest.raises(ValueError):
+        ShiftConfig("Acima de 50", "08:00", "16:00", 60, min_staff=51)
+    with pytest.raises(ValueError):
+        ShiftConfig(
+            "Desired menor que min", "08:00", "16:00", 60,
+            min_staff=2,
+            min_staff_by_weekday={"seg": 2},
+            desired_staff_by_weekday={"seg": 1},
+        )
+
+
+def test_loja_fechada_recorrente_domingos_5x2_mantem_5_dias_semana_e_zero_alocacoes_domingo():
+    shifts = [
+        ShiftConfig(
+            "Manhã", "06:00", "14:20", 60,
+            min_staff=2,
+            desired_staff=3,
+            min_staff_by_weekday={"dom": 0},
+        ),
+        ShiftConfig(
+            "Tarde", "14:00", "22:20", 60,
+            min_staff=2,
+            desired_staff=3,
+            min_staff_by_weekday={"dom": 0},
+        ),
+    ]
+    team = [
+        EmployeeConfig("M1", "Ana", "F", "Manhã"),
+        EmployeeConfig("M2", "Bruno", "M", "Manhã"),
+        EmployeeConfig("M3", "Carla", "F", "Manhã"),
+        EmployeeConfig("T1", "Diego", "M", "Tarde"),
+        EmployeeConfig("T2", "Elisa", "F", "Tarde"),
+        EmployeeConfig("T3", "Fabio", "M", "Tarde"),
+    ]
+    # 5 semanas completas (segunda 2027-01-04 a domingo 2027-02-07)
+    res = generate_schedule(team, shifts, date(2027, 1, 4), num_days=35)
+    aud = audit_schedule_consistency(res, shifts, team)
+
+    assert aud["consistency"]["error_count"] == 0
+    assert not any(i["code"] == "MIN_STAFF" for i in aud["consistency"]["issues"])
+    assert aud["coverage_summary"]["below_min_periods"] == 0
+    assert aud["coverage_summary"]["closed_days"] == 0
+    assert aud["coverage_summary"]["inactive_periods"] == 10  # 5 domingos * 2 turnos
+
+    sundays = [d for d in aud["days"] if date.fromisoformat(d["date"]).weekday() == 6]
+    assert len(sundays) == 5
+    for d in sundays:
+        assert d["is_closed"] is False
+        assert d["shift_counts"] == {"Manhã": 0, "Tarde": 0}
+        assert all(v == "FOLGA" for v in d["assignments"].values())
+        for s_name in ("Manhã", "Tarde"):
+            cov = d["shift_coverage"][s_name]
+            assert cov == {"min": 0, "desired": 0, "allocated": 0, "status": "inactive"}
+        # Turno inativo não gera falso alerta de almoço apertado
+        assert d.get("tight_lunch_shifts", []) == []
+
+    # Semântica 5x2: loja fechada todo domingo entra como 1 dos 2 DSRs — todo colaborador
+    # continua trabalhando EXATAMENTE 5 dias por semana (nunca reduzido para 4 dias).
+    weeks: dict[tuple[int, int], list[dict]] = {}
+    for d in aud["days"]:
+        iso = date.fromisoformat(d["date"]).isocalendar()
+        weeks.setdefault((iso[0], iso[1]), []).append(d)
+    assert len(weeks) == 5
+    for wk_days in weeks.values():
+        assert len(wk_days) == 7
+        for emp in team:
+            worked = sum(1 for d in wk_days if d["assignments"][emp.id] in ("Manhã", "Tarde"))
+            assert worked == 5, f"{emp.id} trabalhou {worked} dias (esperado 5)"
+
+    # Hash jurídico v1 preservado byte-a-byte para escala 5x2
+    from solver import detect_schedule_hash_schema, verify_schedule_legal_hash
+
+    assert detect_schedule_hash_schema(aud) == "escala-legal-hash-v1"
+    h = compute_schedule_legal_hash(1, aud)
+    assert h == compute_schedule_legal_hash(1, aud, schema_version="v1")
+    assert verify_schedule_legal_hash(1, aud, h) is True
+
+
+def test_turno_comercial_seg_sex_com_zero_fim_de_semana_e_reforco_opcional():
+    shifts = [
+        ShiftConfig(
+            "Comercial", "08:00", "17:00", 60,
+            min_staff=2,
+            min_staff_by_weekday={"sab": 0, "dom": 0},
+        ),
+        ShiftConfig(
+            "Plantão", "07:00", "15:20", 60,
+            min_staff=1,
+            min_staff_by_weekday={"seg": 1, "ter": 1, "qua": 1, "qui": 1, "sex": 1, "sab": 1, "dom": 1},
+        ),
+        ShiftConfig(
+            "Pico FDS", "10:00", "18:00", 60,
+            min_staff=0,
+            min_staff_by_weekday={"sab": 1, "dom": 1},
+            desired_staff_by_weekday={"sex": 1},  # reforço opcional na sexta (min=0, desired=1)
+        ),
+    ]
+    team = [
+        EmployeeConfig("C1", "Alice", "F", "Comercial"),
+        EmployeeConfig("C2", "Beto", "M", "Comercial"),
+        EmployeeConfig("P1", "Caio", "M", None),
+        EmployeeConfig("P2", "Duda", "F", None),
+        EmployeeConfig("P3", "Enzo", "M", None),
+        EmployeeConfig("P4", "Flavia", "F", None),
+    ]
+    res = generate_schedule(team, shifts, date(2027, 1, 4), num_days=35)
+    aud = audit_schedule_consistency(res, shifts, team)
+
+    assert aud["consistency"]["error_count"] == 0
+    assert aud["coverage_summary"]["below_min_periods"] == 0
+
+    for d in aud["days"]:
+        wd = date.fromisoformat(d["date"]).weekday()
+        if wd in (5, 6):  # sáb/dom
+            assert d["shift_counts"]["Comercial"] == 0
+            assert d["shift_coverage"]["Comercial"]["status"] == "inactive"
+            assert d["assignments"]["C1"] == "FOLGA"
+            assert d["assignments"]["C2"] == "FOLGA"
+            assert d["shift_counts"]["Pico FDS"] >= 1
+        else:
+            assert d["shift_counts"]["Comercial"] >= 2
+            assert d["assignments"]["C1"] == "Comercial"
+            assert d["assignments"]["C2"] == "Comercial"
+            if wd in (0, 1, 2, 3):  # seg..qui inativo em Pico FDS
+                assert d["shift_counts"]["Pico FDS"] == 0
+                assert d["shift_coverage"]["Pico FDS"]["status"] == "inactive"
+            elif wd == 4:  # sexta opcional (min=0, desired=1)
+                assert d["shift_coverage"]["Pico FDS"]["min"] == 0
+                assert d["shift_coverage"]["Pico FDS"]["desired"] == 1
+                assert d["shift_coverage"]["Pico FDS"]["status"] != "below_min"
+
+
+def test_regressao_closed_dates_pontual_combinado_com_domingo_recorrente_zero():
+    from solver import CLOSED_DAY_LABEL
+
+    shifts = [
+        ShiftConfig("Manhã", "06:00", "14:20", 60, min_staff=2, min_staff_by_weekday={"dom": 0}),
+        ShiftConfig("Tarde", "14:00", "22:20", 60, min_staff=2, min_staff_by_weekday={"dom": 0}),
+    ]
+    team = [
+        EmployeeConfig("M1", "Ana", "F", "Manhã"),
+        EmployeeConfig("M2", "Bruno", "M", "Manhã"),
+        EmployeeConfig("M3", "Carla", "F", "Manhã"),
+        EmployeeConfig("T1", "Diego", "M", "Tarde"),
+        EmployeeConfig("T2", "Elisa", "F", "Tarde"),
+        EmployeeConfig("T3", "Fabio", "M", "Tarde"),
+    ]
+    # Fechamento pontual na sexta-feira 2027-01-15 (semana 2), além de fechado recorrente todo domingo
+    closed_fri = date(2027, 1, 15)
+    res = generate_schedule(
+        team,
+        shifts,
+        date(2027, 1, 4),
+        num_days=35,
+        holidays=[closed_fri],
+        holiday_names={closed_fri: "Feriado Municipal"},
+        closed_dates=[closed_fri],
+    )
+    aud = audit_schedule_consistency(res, shifts, team)
+    assert aud["consistency"]["error_count"] == 0
+    assert aud["coverage_summary"]["closed_days"] == 1
+    assert aud["coverage_summary"]["below_min_periods"] == 0
+
+    by_date = {d["date"]: d for d in aud["days"]}
+    d_closed = by_date["2027-01-15"]
+    assert d_closed["is_closed"] is True
+    assert d_closed["shift_counts"] == {"Manhã": 0, "Tarde": 0}
+    assert all(v == CLOSED_DAY_LABEL for v in d_closed["assignments"].values())
+    assert d_closed["shift_coverage"]["Manhã"]["status"] == "closed"
+
+    # Semana 1 (sem feriado fechado) mantém 5 dias trabalhados; semana 2 (com sexta fechada)
+    # permite 4 ou 5 dias sem inviabilidade; semanas 3 e 4 mantêm 5 dias trabalhados.
+    weeks: dict[tuple[int, int], list[dict]] = {}
+    for d in aud["days"]:
+        iso = date.fromisoformat(d["date"]).isocalendar()
+        weeks.setdefault((iso[0], iso[1]), []).append(d)
+    for (yr, wk), wk_days in sorted(weeks.items()):
+        has_closed = any(d["date"] == "2027-01-15" for d in wk_days)
+        for emp in team:
+            worked = sum(1 for d in wk_days if d["assignments"][emp.id] in ("Manhã", "Tarde"))
+            if has_closed:
+                assert 4 <= worked <= 5
+            else:
+                assert worked == 5
