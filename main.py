@@ -31,6 +31,7 @@ from database import (
     BETA_FEEDBACK_VALID_TRIGGERS,
     DB_INTEGRITY_ERRORS,
     DEFAULT_APP_SETTINGS,
+    STATION_VALID_UNIT_TYPES,
     SUPPORT_VALID_CATEGORIES,
     SUPPORT_VALID_PRIORITIES,
     SUPPORT_VALID_STATUSES,
@@ -94,6 +95,9 @@ from solver import (
     compute_schedule_legal_hash,
     compute_shift_metrics,
     generate_schedule,
+    is_role_eligible_for_tag,
+    normalize_allowed_roles,
+    normalize_role_label,
     normalize_weekday_staff_map,
     verify_schedule_legal_hash,
 )
@@ -1548,6 +1552,7 @@ def _parse_shift_row(row) -> dict:
     sd = dict(row)
     sd["regime"] = sd.get("regime") or "5x2"
     sd["intrajornada_mode"] = sd.get("intrajornada_mode") or "granted"
+    sd["role_tag"] = normalize_role_label(sd.get("role_tag") or "")
     raw_des = sd.get("desired_staff")
     sd["desired_staff"] = int(raw_des) if raw_des is not None else None
     raw_min_wd = sd.pop("min_staff_by_weekday_json", "{}") or "{}"
@@ -1563,6 +1568,52 @@ def _parse_shift_row(row) -> dict:
     return sd
 
 
+def _parse_employee_roles(raw_primary: Optional[str], raw_allowed_json: Optional[str]) -> tuple[str, list[str]]:
+    primary = normalize_role_label(raw_primary or "")
+    try:
+        parsed_allowed = json.loads(raw_allowed_json or "[]")
+        if not isinstance(parsed_allowed, list):
+            parsed_allowed = []
+    except Exception:
+        parsed_allowed = []
+    return primary, normalize_allowed_roles(parsed_allowed)
+
+
+def _validate_parent_station_id(
+    conn,
+    org_id: int,
+    parent_station_id: Optional[int],
+    station_id: Optional[int] = None,
+) -> Optional[int]:
+    if parent_station_id is None:
+        return None
+    pid = int(parent_station_id)
+    if station_id is not None and pid == int(station_id):
+        raise HTTPException(status_code=400, detail="Uma unidade não pode ser vinculada a si mesma.")
+    parent = conn.execute(
+        "SELECT id, organization_id, parent_station_id FROM stations WHERE id = ?",
+        (pid,),
+    ).fetchone()
+    if not parent or int(parent["organization_id"] or 0) != int(org_id):
+        raise HTTPException(status_code=400, detail="Unidade principal inválida ou pertencente a outra organização.")
+    # Impede ciclos na cadeia de parent_station_id
+    visited: set[int] = {int(station_id)} if station_id is not None else set()
+    cur_id: Optional[int] = pid
+    while cur_id is not None:
+        if cur_id in visited:
+            raise HTTPException(status_code=400, detail="Vínculo inválido: geraria referência circular entre unidades.")
+        visited.add(cur_id)
+        row = conn.execute(
+            "SELECT organization_id, parent_station_id FROM stations WHERE id = ?",
+            (cur_id,),
+        ).fetchone()
+        if not row or int(row["organization_id"] or 0) != int(org_id):
+            break
+        nxt = row["parent_station_id"]
+        cur_id = int(nxt) if nxt is not None else None
+    return pid
+
+
 def compute_carryover_for_station(station_id: int, target_start_date: date) -> dict:
     with get_conn() as conn:
         emps = conn.execute(
@@ -1570,7 +1621,7 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
             (station_id,),
         ).fetchall()
         cur_shifts_rows = conn.execute(
-            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode FROM shifts WHERE station_id = ?",
+            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode, role_tag FROM shifts WHERE station_id = ?",
             (station_id,),
         ).fetchall()
         scheds = conn.execute(
@@ -1627,6 +1678,7 @@ def compute_carryover_for_station(station_id: int, target_start_date: date) -> d
                 desired_staff_by_weekday=snap.get("desired_staff_by_weekday") or {},
                 regime=str(snap.get("regime") or "5x2"),
                 intrajornada_mode=str(snap.get("intrajornada_mode") or "granted"),
+                role_tag=str(snap.get("role_tag") or ""),
             )
             shift_defs[sc_obj.name] = sc_obj
         except Exception:
@@ -1771,6 +1823,8 @@ class AdminResetPasswordPayload(BaseModel):
 class StationPayload(BaseModel):
     name: str = Field(..., min_length=2)
     code: str = ""
+    unit_type: Optional[str] = Field(None, pattern="^(posto_pista|conveniencia|comercio)$")
+    parent_station_id: Optional[int] = Field(None, ge=1)
 
 
 class StationHolidaysPayload(BaseModel):
@@ -2005,9 +2059,11 @@ class ShiftPayload(BaseModel):
     desired_staff_by_weekday: dict[str, int] = Field(default_factory=dict)
     regime: str = Field("5x2", pattern="^(5x2|12x36)$")
     intrajornada_mode: str = Field("granted", pattern="^(granted|indemnified)$")
+    role_tag: str = Field("", max_length=60)
 
     @model_validator(mode="after")
     def _validate_staffing_bounds(self):
+        self.role_tag = normalize_role_label(self.role_tag)
         self.min_staff_by_weekday = normalize_weekday_staff_map(
             self.min_staff_by_weekday, f"mínimo por dia do turno '{self.name}'"
         )
@@ -2059,6 +2115,14 @@ class EmployeePayload(BaseModel):
     absences: list[AbsencePayload] = []
     registration_code: str = Field("", max_length=40)
     cpf: str = Field("", max_length=20)
+    primary_role: str = Field("", max_length=60)
+    allowed_roles: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _normalize_roles(self):
+        self.primary_role = normalize_role_label(self.primary_role)
+        self.allowed_roles = normalize_allowed_roles(self.allowed_roles)
+        return self
 
 
 class StationIntegrationsPayload(BaseModel):
@@ -3454,7 +3518,7 @@ def _row_get(row, key: str, default=None):
 def list_stations(user: dict = Depends(get_operational_user)):
     org_id = user["organization_id"]
     query = """
-        SELECT s.id, s.organization_id, s.name, s.code, s.created_at,
+        SELECT s.id, s.organization_id, s.name, s.code, s.unit_type, s.parent_station_id, s.created_at,
                s.billing_status,
                s.integration_auto_send,
                CASE WHEN s.integration_webhook_url != '' THEN 1 ELSE 0 END AS has_webhook,
@@ -3481,6 +3545,7 @@ def list_stations(user: dict = Depends(get_operational_user)):
     out = []
     for r in rows:
         item = dict(r)
+        item["unit_type"] = item.get("unit_type") or "posto_pista"
         item["billing_status"] = _resolve_station_effective_billing_status(item.get("billing_status"), org_row)
         out.append(item)
     return out
@@ -3490,7 +3555,7 @@ def _insert_station_shifts(conn, station_id: int, shifts: list[ShiftPayload]) ->
     if not shifts:
         return
     conn.executemany(
-        "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO shifts (station_id, name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode, role_tag) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 station_id,
@@ -3504,6 +3569,7 @@ def _insert_station_shifts(conn, station_id: int, shifts: list[ShiftPayload]) ->
                 json.dumps(s.desired_staff_by_weekday),
                 s.regime,
                 s.intrajornada_mode,
+                normalize_role_label(s.role_tag),
             )
             for s in shifts
         ],
@@ -3515,6 +3581,9 @@ def create_station(payload: StationCreatePayload, user: dict = Depends(require_a
     org_id = user["organization_id"]
     name_clean = payload.name.strip()
     code_clean = payload.code.strip()
+    unit_type = payload.unit_type or "posto_pista"
+    if unit_type not in STATION_VALID_UNIT_TYPES:
+        raise HTTPException(status_code=400, detail="Tipo de unidade inválido.")
     with get_conn() as conn:
         _assert_org_not_billing_expired(conn, user)
         if payload.shifts:
@@ -3537,6 +3606,7 @@ def create_station(payload: StationCreatePayload, user: dict = Depends(require_a
                     "Faça upgrade de plano ou solicite ampliação do limite."
                 ),
             )
+        parent_id = _validate_parent_station_id(conn, org_id, payload.parent_station_id, station_id=None)
         dup = conn.execute(
             "SELECT id FROM stations WHERE organization_id = ? AND LOWER(name) = ?",
             (org_id, name_clean.lower()),
@@ -3551,15 +3621,23 @@ def create_station(payload: StationCreatePayload, user: dict = Depends(require_a
         )
         try:
             cur = conn.execute(
-                "INSERT INTO stations (organization_id, name, code, holidays_json, default_start_date, default_num_days, billing_status, created_at) VALUES (?, ?, ?, '[]', '2026-12-21', 35, ?, ?)",
-                (org_id, name_clean, code_clean, initial_billing, datetime.now(timezone.utc).isoformat()),
+                "INSERT INTO stations (organization_id, name, code, unit_type, parent_station_id, holidays_json, default_start_date, default_num_days, billing_status, created_at) VALUES (?, ?, ?, ?, ?, '[]', '2026-12-21', 35, ?, ?)",
+                (org_id, name_clean, code_clean, unit_type, parent_id, initial_billing, datetime.now(timezone.utc).isoformat()),
             )
             st_id = cur.lastrowid
             if payload.shifts:
                 _insert_station_shifts(conn, st_id, payload.shifts)
         except DB_INTEGRITY_ERRORS:
             raise HTTPException(status_code=400, detail="Já existe um posto com esse nome.")
-    return {"id": st_id, "organization_id": org_id, "name": name_clean, "code": code_clean, "billing_status": initial_billing}
+    return {
+        "id": st_id,
+        "organization_id": org_id,
+        "name": name_clean,
+        "code": code_clean,
+        "unit_type": unit_type,
+        "parent_station_id": parent_id,
+        "billing_status": initial_billing,
+    }
 
 
 @app.put("/api/stations/{station_id}")
@@ -3569,6 +3647,23 @@ def update_station(station_id: int, payload: StationPayload, user: dict = Depend
     name_clean = payload.name.strip()
     code_clean = payload.code.strip()
     with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT unit_type, parent_station_id FROM stations WHERE id = ? AND organization_id = ?",
+            (station_id, org_id),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Posto não encontrado.")
+        new_unit_type = (
+            payload.unit_type
+            if ("unit_type" in payload.model_fields_set and payload.unit_type is not None)
+            else (existing["unit_type"] or "posto_pista")
+        )
+        if new_unit_type not in STATION_VALID_UNIT_TYPES:
+            raise HTTPException(status_code=400, detail="Tipo de unidade inválido.")
+        if "parent_station_id" in payload.model_fields_set:
+            new_parent_id = _validate_parent_station_id(conn, org_id, payload.parent_station_id, station_id=station_id)
+        else:
+            new_parent_id = existing["parent_station_id"]
         dup = conn.execute(
             "SELECT id FROM stations WHERE organization_id = ? AND LOWER(name) = ? AND id != ?",
             (org_id, name_clean.lower(), station_id),
@@ -3577,12 +3672,12 @@ def update_station(station_id: int, payload: StationPayload, user: dict = Depend
             raise HTTPException(status_code=400, detail="Já existe outro posto com esse nome.")
         try:
             conn.execute(
-                "UPDATE stations SET name = ?, code = ? WHERE id = ? AND organization_id = ?",
-                (name_clean, code_clean, station_id, org_id),
+                "UPDATE stations SET name = ?, code = ?, unit_type = ?, parent_station_id = ? WHERE id = ? AND organization_id = ?",
+                (name_clean, code_clean, new_unit_type, new_parent_id, station_id, org_id),
             )
         except DB_INTEGRITY_ERRORS:
             raise HTTPException(status_code=400, detail="Já existe outro posto com esse nome.")
-    return {"ok": True}
+    return {"ok": True, "unit_type": new_unit_type, "parent_station_id": new_parent_id}
 
 
 @app.delete("/api/stations/{station_id}")
@@ -3596,17 +3691,21 @@ def delete_station(station_id: int, user: dict = Depends(require_admin)):
         ).fetchone()["c"]
         if count <= 1:
             raise HTTPException(status_code=400, detail="Não é possível excluir o único posto cadastrado.")
+        conn.execute(
+            "UPDATE stations SET parent_station_id = NULL WHERE parent_station_id = ? AND organization_id = ?",
+            (station_id, org_id),
+        )
         conn.execute("DELETE FROM stations WHERE id = ? AND organization_id = ?", (station_id, org_id))
     return {"ok": True}
 
 
 def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig], list[EmployeeConfig]]:
     shift_rows = conn.execute(
-        "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
+        "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode, role_tag FROM shifts WHERE station_id = ? ORDER BY id",
         (station_id,),
     ).fetchall()
     emp_rows = conn.execute(
-        "SELECT ext_id AS id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
+        "SELECT ext_id AS id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf, primary_role, allowed_roles_json FROM employees WHERE station_id = ? ORDER BY id",
         (station_id,),
     ).fetchall()
 
@@ -3624,6 +3723,11 @@ def _load_station_domain_models(conn, station_id: int) -> tuple[list[ShiftConfig
         ed["registration_code"] = ed.get("registration_code") or ""
         ed["cpf"] = ed.get("cpf") or ""
         ed["work_regime"] = ed.get("work_regime") or "5x2"
+        primary_role, allowed_roles = _parse_employee_roles(
+            ed.pop("primary_role", ""), ed.pop("allowed_roles_json", "[]")
+        )
+        ed["primary_role"] = primary_role
+        ed["allowed_roles"] = allowed_roles
         try:
             domain_emps.append(EmployeeConfig(**ed))
         except Exception:
@@ -3638,7 +3742,7 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
         org_row = conn.execute("SELECT * FROM organizations WHERE id = ?", (user["organization_id"],)).fetchone()
         org_row = _sync_expired_complimentary_if_needed(conn, org_row)
         st_row = conn.execute(
-            "SELECT holidays_json, default_start_date, default_num_days, billing_status, integration_auto_send FROM stations WHERE id = ?",
+            "SELECT unit_type, parent_station_id, holidays_json, default_start_date, default_num_days, billing_status, integration_auto_send FROM stations WHERE id = ?",
             (station_id,),
         ).fetchone()
         if not st_row:
@@ -3646,11 +3750,11 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
         holidays = _normalize_holidays_from_db(st_row["holidays_json"])
 
         shifts = conn.execute(
-            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id",
+            "SELECT name, start_hhmm, end_hhmm, break_minutes, min_staff, desired_staff, min_staff_by_weekday_json, desired_staff_by_weekday_json, regime, intrajornada_mode, role_tag FROM shifts WHERE station_id = ? ORDER BY id",
             (station_id,),
         ).fetchall()
         emps = conn.execute(
-            "SELECT ext_id AS id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf FROM employees WHERE station_id = ? ORDER BY id",
+            "SELECT ext_id AS id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf, primary_role, allowed_roles_json FROM employees WHERE station_id = ? ORDER BY id",
             (station_id,),
         ).fetchall()
         history = conn.execute(
@@ -3696,9 +3800,16 @@ def get_station_config(station_id: int, user: dict = Depends(get_current_user)):
     for e in emps:
         ed = dict(e)
         ed["absences"] = json.loads(ed.pop("absences_json", "[]") or "[]")
+        primary_role, allowed_roles = _parse_employee_roles(
+            ed.pop("primary_role", ""), ed.pop("allowed_roles_json", "[]")
+        )
+        ed["primary_role"] = primary_role
+        ed["allowed_roles"] = allowed_roles
         employees_out.append(ed)
 
     return {
+        "unit_type": st_row["unit_type"] or "posto_pista",
+        "parent_station_id": st_row["parent_station_id"],
         "holidays": holidays,
         "default_start_date": st_row["default_start_date"],
         "default_num_days": st_row["default_num_days"],
@@ -3785,6 +3896,8 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
                 ]),
                 reg_code,
                 cpf_norm,
+                normalize_role_label(e.primary_role),
+                json.dumps(normalize_allowed_roles(e.allowed_roles), ensure_ascii=False),
             )
         )
     with get_conn() as conn:
@@ -3793,7 +3906,7 @@ def save_station_config(station_id: int, payload: StationConfigPayload, user: di
         _insert_station_shifts(conn, station_id, payload.shifts)
         if normalized_emps:
             conn.executemany(
-                "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO employees (station_id, ext_id, name, gender, fixed_shift, work_regime, prev_sundays_streak, prev_consecutive_days, prev_last_shift_end_offset_min, absences_json, registration_code, cpf, primary_role, allowed_roles_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 normalized_emps,
             )
     return {"ok": True}
@@ -4071,6 +4184,8 @@ def generate_for_station(station_id: int, req: GenerateRequest, user: dict = Dep
                 ],
                 registration_code=(e.registration_code or "").strip(),
                 cpf=_normalize_cpf(e.cpf),
+                primary_role=e.primary_role,
+                allowed_roles=list(e.allowed_roles),
             )
             for e in req.employees
         ]
@@ -4303,6 +4418,7 @@ def _build_export_json_payload(
                 "desired_staff_by_weekday": dict(s.desired_staff_by_weekday),
                 "regime": s.regime,
                 "intrajornada_mode": s.intrajornada_mode,
+                "role_tag": s.role_tag,
             }
             for s in domain_shifts
         ],
@@ -4983,12 +5099,13 @@ def get_current_crew(request: Request) -> dict:
                 detail="Acesso temporariamente suspenso para esta organização. Contate o gerente do posto.",
             )
         emp = conn.execute(
-            "SELECT ext_id, name, gender, fixed_shift, work_regime, cpf FROM employees WHERE station_id = ? AND ext_id = ?",
+            "SELECT ext_id, name, gender, fixed_shift, work_regime, cpf, primary_role, allowed_roles_json FROM employees WHERE station_id = ? AND ext_id = ?",
             (acc["station_id"], acc["employee_ext_id"]),
         ).fetchone()
         if not emp:
             raise HTTPException(status_code=401, detail="Cadastro não encontrado neste posto.")
         conn.execute("UPDATE crew_access SET last_seen_at = ? WHERE id = ?", (datetime.now(timezone.utc).isoformat(), acc["id"]))
+    primary_role, allowed_roles = _parse_employee_roles(emp["primary_role"], emp["allowed_roles_json"])
     return {
         "station_id": acc["station_id"],
         "employee_id": emp["ext_id"],
@@ -4996,6 +5113,8 @@ def get_current_crew(request: Request) -> dict:
         "fixed_shift": emp["fixed_shift"] or "",
         "work_regime": emp["work_regime"] or "5x2",
         "cpf": emp["cpf"] or "",
+        "primary_role": primary_role,
+        "allowed_roles": allowed_roles,
     }
 
 
@@ -5139,25 +5258,32 @@ def _crew_visible_schedules(conn, station_id: int, employee_id: str) -> list[dic
 @app.get("/api/crew/me")
 def crew_me(crew: dict = Depends(get_current_crew)):
     with get_conn() as conn:
-        st = conn.execute("SELECT id, name FROM stations WHERE id = ?", (crew["station_id"],)).fetchone()
+        st = conn.execute("SELECT id, name, unit_type FROM stations WHERE id = ?", (crew["station_id"],)).fetchone()
         schedules = _crew_visible_schedules(conn, crew["station_id"], crew["employee_id"])
         unread = conn.execute(
             "SELECT COUNT(*) AS c FROM crew_notifications WHERE station_id = ? AND employee_ext_id = ? AND acknowledged_at IS NULL",
             (crew["station_id"], crew["employee_id"]),
         ).fetchone()["c"]
         shifts = [
-            dict(s) for s in conn.execute(
-                "SELECT name, start_hhmm, end_hhmm, regime, intrajornada_mode FROM shifts WHERE station_id = ? ORDER BY id", (crew["station_id"],)
+            {**dict(s), "role_tag": normalize_role_label(s["role_tag"] or "")}
+            for s in conn.execute(
+                "SELECT name, start_hhmm, end_hhmm, regime, intrajornada_mode, role_tag FROM shifts WHERE station_id = ? ORDER BY id", (crew["station_id"],)
             ).fetchall()
         ]
     return {
-        "station": {"id": st["id"], "name": st["name"]} if st else {"id": crew["station_id"], "name": ""},
+        "station": (
+            {"id": st["id"], "name": st["name"], "unit_type": st["unit_type"] or "posto_pista"}
+            if st
+            else {"id": crew["station_id"], "name": "", "unit_type": "posto_pista"}
+        ),
         "employee": {
             "id": crew["employee_id"],
             "name": crew["name"],
             "fixed_shift": crew["fixed_shift"],
             "work_regime": crew.get("work_regime", "5x2"),
             "cpf_masked": _format_cpf_masked(crew["cpf"]),
+            "primary_role": crew.get("primary_role", ""),
+            "allowed_roles": list(crew.get("allowed_roles") or []),
         },
         "today": _today_local().isoformat(),
         "shifts": shifts,
@@ -5233,16 +5359,27 @@ def crew_create_request(payload: CrewRequestPayload, crew: dict = Depends(get_cu
     with get_conn() as conn:
         if payload.type == "troca_turno":
             shift_rows = conn.execute(
-                "SELECT name, regime FROM shifts WHERE station_id = ?", (crew["station_id"],)
+                "SELECT name, regime, role_tag FROM shifts WHERE station_id = ?", (crew["station_id"],)
             ).fetchall()
-            shift_regimes = {r["name"]: (r["regime"] or "5x2") for r in shift_rows}
-            if desired not in shift_regimes:
+            shift_meta = {
+                r["name"]: {"regime": (r["regime"] or "5x2"), "role_tag": normalize_role_label(r["role_tag"] or "")}
+                for r in shift_rows
+            }
+            if desired not in shift_meta:
                 raise HTTPException(status_code=400, detail="Escolha o turno desejado para a troca.")
             emp_regime = crew.get("work_regime", "5x2")
-            if shift_regimes[desired] != emp_regime:
+            if shift_meta[desired]["regime"] != emp_regime:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Troca não permitida entre regimes diferentes: seu contrato é {emp_regime} e o turno '{desired}' é {shift_regimes[desired]}.",
+                    detail=f"Troca não permitida entre regimes diferentes: seu contrato é {emp_regime} e o turno '{desired}' é {shift_meta[desired]['regime']}.",
+                )
+            req_role = shift_meta[desired]["role_tag"]
+            if req_role and not is_role_eligible_for_tag(
+                crew.get("primary_role", ""), crew.get("allowed_roles") or [], req_role
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Troca não permitida entre cargos incompatíveis: o turno '{desired}' exige o cargo '{req_role}'.",
                 )
         dup = conn.execute(
             "SELECT id FROM crew_requests WHERE station_id = ? AND employee_ext_id = ? AND type = ? AND start_date = ? AND end_date = ? AND status = 'pending'",

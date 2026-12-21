@@ -43,6 +43,148 @@ const WEEKDAY_SPECS = [
   { key: "dom", label: "Dom" },
 ];
 const expandedShiftCapacitySet = new Set();
+let rolesModeEnabled = false;
+
+const UNIT_TYPE_LABELS = {
+  posto_pista: "Posto / Pista",
+  conveniencia: "Loja de Conveniência",
+  comercio: "Comércio",
+};
+const DEFAULT_ROLE_SUGGESTIONS = ["Caixa", "Atendente", "Cozinha", "Reposição", "Frentista"];
+
+function normalizeRoleLabelClient(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 60)
+    .trim();
+}
+
+function normalizeRoleKeyClient(raw) {
+  return normalizeRoleLabelClient(raw).toLowerCase();
+}
+
+function normalizeAllowedRolesClient(raw) {
+  const arr = Array.isArray(raw) ? raw : String(raw || "").split(",");
+  const out = [];
+  const seen = new Set();
+  for (const item of arr) {
+    const lbl = normalizeRoleLabelClient(item);
+    if (!lbl) continue;
+    const key = lbl.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(lbl);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function isEmpEligibleForShiftClient(emp, shift) {
+  const req = normalizeRoleKeyClient(shift?.role_tag);
+  if (!req) return true;
+  const p = normalizeRoleKeyClient(emp?.primary_role);
+  if (p && p === req) return true;
+  const allowed = Array.isArray(emp?.allowed_roles) ? emp.allowed_roles : [];
+  return allowed.some((r) => normalizeRoleKeyClient(r) === req);
+}
+
+function stationHasConfiguredRoles() {
+  return (
+    (shifts || []).some((s) => normalizeRoleLabelClient(s?.role_tag) !== "") ||
+    (employees || []).some(
+      (e) =>
+        normalizeRoleLabelClient(e?.primary_role) !== "" ||
+        (Array.isArray(e?.allowed_roles) && e.allowed_roles.some((r) => normalizeRoleLabelClient(r) !== ""))
+    )
+  );
+}
+
+function isRolesUiActive() {
+  return rolesModeEnabled || stationHasConfiguredRoles();
+}
+
+function syncRoleSuggestionsDatalist() {
+  const dl = document.getElementById("roleSuggestionsList");
+  if (!dl) return;
+  const seen = new Set();
+  const list = [];
+  const push = (r) => {
+    const lbl = normalizeRoleLabelClient(r);
+    if (!lbl) return;
+    const k = lbl.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    list.push(lbl);
+  };
+  DEFAULT_ROLE_SUGGESTIONS.forEach(push);
+  (shifts || []).forEach((s) => push(s?.role_tag));
+  (employees || []).forEach((e) => {
+    push(e?.primary_role);
+    (e?.allowed_roles || []).forEach(push);
+  });
+  dl.innerHTML = list.map((lbl) => `<option value="${esc(lbl)}"></option>`).join("");
+}
+
+function syncRolesToggleUI() {
+  const active = isRolesUiActive();
+  const hasFilled = stationHasConfiguredRoles();
+  for (const id of ["wizRolesToggleBtn", "teamRolesToggleBtn"]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.textContent = active
+      ? hasFilled
+        ? "Cargos/funções ativos"
+        : "Ocultar campos de cargo/função"
+      : "Separar por cargo/função (opcional)";
+    btn.classList.toggle("text-teal-800", active);
+    btn.classList.toggle("text-slate-500", !active);
+  }
+  for (const id of ["wizRolesHint", "teamRolesHint"]) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("hidden", !active);
+  }
+  for (const id of ["wizRoleColHeader", "teamRoleColHeader"]) {
+    const th = document.getElementById(id);
+    if (th) th.classList.toggle("hidden", !active);
+  }
+}
+
+function toggleRolesMode() {
+  if (isRolesUiActive()) {
+    if (stationHasConfiguredRoles()) {
+      showToast("Há cargos preenchidos nos turnos ou na equipe. Limpe os campos de cargo para ocultar esta opção.", "info");
+      return;
+    }
+    rolesModeEnabled = false;
+  } else {
+    rolesModeEnabled = true;
+  }
+  renderShifts();
+  renderEmployees();
+}
+
+function updateShiftRoleTag(idx, rawValue) {
+  if (!shifts[idx]) return;
+  shifts[idx].role_tag = normalizeRoleLabelClient(rawValue);
+  markTeamDirty();
+  renderShifts();
+  renderEmployees();
+}
+
+function updateEmpPrimaryRole(idx, rawValue) {
+  if (!employees[idx]) return;
+  employees[idx].primary_role = normalizeRoleLabelClient(rawValue);
+  markTeamDirty();
+  renderEmployees();
+}
+
+function updateEmpAllowedRoles(idx, rawValue) {
+  if (!employees[idx]) return;
+  employees[idx].allowed_roles = normalizeAllowedRolesClient(rawValue);
+  markTeamDirty();
+  renderEmployees();
+}
 
 function _safeShiftStaff(raw, fallback = 1) {
   if (raw == null || raw === "") return fallback;
@@ -71,6 +213,7 @@ function normalizeShiftObj(s) {
         : {},
     regime: s.regime || "5x2",
     intrajornada_mode: s.intrajornada_mode || "granted",
+    role_tag: normalizeRoleLabelClient(s.role_tag || ""),
   };
 }
 
@@ -2279,7 +2422,12 @@ async function carregarPostos() {
   stations = await res.json();
   const sel = document.getElementById("stationSelect");
   const prev = sel.value;
-  sel.innerHTML = stations.map((s) => `<option value="${s.id}" class="text-slate-900">${esc(s.name)}</option>`).join("");
+  sel.innerHTML = stations
+    .map((s) => {
+      const prefix = s.parent_station_id ? "↳ " : "";
+      return `<option value="${s.id}" class="text-slate-900">${prefix}${esc(s.name)}</option>`;
+    })
+    .join("");
   if (prev && stations.some((s) => String(s.id) === prev)) sel.value = prev;
   if (stations.length) {
     currentStationId = +sel.value;
@@ -2294,6 +2442,7 @@ async function trocarPosto() {
   carryoverAutoAdjusted = false;
   showCarryoverEditorInStep2 = false;
   externalHistoryByEmp = {};
+  rolesModeEnabled = false;
   manualEditMode = false;
   manualDraftDays = null;
   manualPreviewResult = null;
@@ -2325,6 +2474,8 @@ async function trocarPosto() {
     work_regime: e.work_regime || "5x2",
     prev_last_shift_end_offset_min: e.prev_last_shift_end_offset_min ?? null,
     absences: e.absences || [],
+    primary_role: normalizeRoleLabelClient(e.primary_role || ""),
+    allowed_roles: normalizeAllowedRolesClient(e.allowed_roles || []),
   }));
   stationHistory = data.history || [];
   latestScheduleRoster = data.latest_schedule_roster || null;
@@ -2852,13 +3003,25 @@ function computeTeamCapacityAnalysis(shiftList = shifts) {
     const maxMinStaff = Math.max(...wdMins);
     const sundayMinStaff = wdMins[6];
     const maxPairMin12 = Math.max(...wdMins.map((v, i) => v + wdMins[(i + 1) % 7]));
-    const fixedEmps = employees.filter((e) => e.fixed_shift === s.name && (e.work_regime || "5x2") === regime);
+    const fixedEmps = employees.filter(
+      (e) =>
+        e.fixed_shift === s.name &&
+        (e.work_regime || "5x2") === regime &&
+        isEmpEligibleForShiftClient(e, s)
+    );
+    const eligibleVarCount = employees.filter(
+      (e) =>
+        !e.fixed_shift &&
+        (e.work_regime || "5x2") === regime &&
+        isEmpEligibleForShiftClient(e, s)
+    ).length;
     const fixedCount = fixedEmps.length;
     const fixedWomen = fixedEmps.filter((e) => e.gender === "F").length;
     const recommendedForShift = regime === "12x36" ? maxPairMin12 : Math.ceil(weeklyMinDemand / 5);
     return {
       name: s.name,
       regime,
+      roleTag: normalizeRoleLabelClient(s.role_tag || ""),
       intrajornadaMode: s.intrajornada_mode || "granted",
       minStaff,
       minMinStaff,
@@ -2867,6 +3030,7 @@ function computeTeamCapacityAnalysis(shiftList = shifts) {
       weeklyMinDemand,
       weeklyDesiredExtra,
       fixedCount,
+      eligibleVarCount,
       fixedWomen,
       recommendedForShift,
       isHighMinStaff: maxMinStaff > 6,
@@ -2903,18 +3067,26 @@ function computeTeamCapacityAnalysis(shiftList = shifts) {
   const shortfall12 = Math.max(0, rec12Total - emps12.length);
   const shortfallTotal = shortfall5 + shortfall12;
   const highMinStaffShifts = shiftStats.filter((s) => s.isHighMinStaff);
-  const activeMaxShiftsPerDay = WEEKDAY_SPECS.reduce(
-    (mx, w) =>
-      Math.max(
-        mx,
-        (shiftList || []).filter(
-          (s) => getShiftMinForWeekday(s, w.key) > 0 || getShiftDesiredForWeekday(s, w.key) > 0
-        ).length
-      ),
-    0
-  );
+  const roleGroupKeys = new Set();
+  for (const s of shiftList || []) {
+    roleGroupKeys.add(normalizeRoleKeyClient(s?.role_tag) || "__default__");
+  }
+  const roleGroupCount = Math.max(1, roleGroupKeys.size);
+  const activeMaxShiftsPerRolePerDay = WEEKDAY_SPECS.reduce((mx, w) => {
+    const perRole = new Map();
+    for (const s of shiftList || []) {
+      if (getShiftMinForWeekday(s, w.key) > 0 || getShiftDesiredForWeekday(s, w.key) > 0) {
+        const rk = normalizeRoleKeyClient(s?.role_tag) || "__default__";
+        perRole.set(rk, (perRole.get(rk) || 0) + 1);
+      }
+    }
+    const dayMax = perRole.size ? Math.max(...perRole.values()) : 0;
+    return Math.max(mx, dayMax);
+  }, 0);
   const isHighDemandAnomaly =
-    highMinStaffShifts.length > 0 || totalDailyStaff > 12 || activeMaxShiftsPerDay > 4;
+    highMinStaffShifts.length > 0 ||
+    totalDailyStaff > 12 * roleGroupCount ||
+    activeMaxShiftsPerRolePerDay > 4;
 
   return {
     shiftStats,
@@ -3018,6 +3190,8 @@ function validateTeamSetup(checkRules = false) {
           const sh = shiftMap.get(emp.fixed_shift);
           if (sh && (sh.regime || "5x2") !== empReg) {
             errors.push(`Frentista "${emp.name}" (${empReg}) não pode ter turno fixo "${emp.fixed_shift}" (${sh.regime || "5x2"}). Ajuste o regime ou o turno.`);
+          } else if (sh && sh.role_tag && !isEmpEligibleForShiftClient(emp, sh)) {
+            errors.push(`"${emp.name}" não possui o cargo "${sh.role_tag}" exigido pelo turno fixo "${emp.fixed_shift}".`);
           }
         }
       }
@@ -3038,7 +3212,7 @@ function validateTeamSetup(checkRules = false) {
     }
 
     for (const st of cap.shiftStats) {
-      const poolVar = st.regime === "12x36" ? cap.var12 : cap.var5;
+      const poolVar = st.roleTag ? st.eligibleVarCount : st.regime === "12x36" ? cap.var12 : cap.var5;
       const availableForShift = st.fixedCount + poolVar;
       if (st.regime === "12x36") {
         if (availableForShift < st.recommendedForShift) {
@@ -4744,23 +4918,26 @@ function getActiveDisplayResult() {
   return manualEditMode && manualPreviewResult ? manualPreviewResult : lastResult;
 }
 
-function getShiftOptionsForManualEdit(data, empRegime = null) {
+function getShiftOptionsForManualEdit(data, empRegime = null, empObj = null) {
   const names = [];
-  const snapRegime = new Map();
+  const snapMeta = new Map();
   for (const s of data?.shifts_snapshot || []) {
-    if (s.name) snapRegime.set(s.name, s.regime || "5x2");
+    if (s.name) snapMeta.set(s.name, { regime: s.regime || "5x2", role_tag: s.role_tag || "" });
   }
   for (const s of shifts) {
-    if (s.name) snapRegime.set(s.name, s.regime || "5x2");
+    if (s.name) snapMeta.set(s.name, { regime: s.regime || "5x2", role_tag: s.role_tag || "" });
   }
   for (const s of shifts) {
     if (!s.name || names.includes(s.name)) continue;
     if (empRegime && (s.regime || "5x2") !== empRegime) continue;
+    if (empObj && s.role_tag && !isEmpEligibleForShiftClient(empObj, s)) continue;
     names.push(s.name);
   }
   for (const k of Object.keys(data?.days?.[0]?.shift_counts || {})) {
     if (!k || names.includes(k)) continue;
-    if (empRegime && (snapRegime.get(k) || "5x2") !== empRegime) continue;
+    const meta = snapMeta.get(k) || { regime: "5x2", role_tag: "" };
+    if (empRegime && meta.regime !== empRegime) continue;
+    if (empObj && meta.role_tag && !isEmpEligibleForShiftClient(empObj, meta)) continue;
     names.push(k);
   }
   return [...names, "FOLGA", "FÉRIAS", "ATESTADO", "FOLGA SOLIC."];
@@ -5015,7 +5192,8 @@ function openCellEditPopover(ev, dayIdx, empId) {
       : day.assignments[empId] || "FOLGA";
   const shiftCols = Object.keys(data.days[0]?.shift_counts || {});
   const empRegime = emp.work_regime || "5x2";
-  const allOptions = getShiftOptionsForManualEdit(data, empRegime);
+  const empDetail = employees.find((e) => e.id === empId) || emp;
+  const allOptions = getShiftOptionsForManualEdit(data, empRegime, empDetail);
   const options = allOptions.includes(currentVal) ? allOptions : [currentVal, ...allOptions];
 
   const pop = document.getElementById("cellEditPopover");
@@ -6541,6 +6719,19 @@ function buildShiftCardsHtml() {
 
           ${weekdayPanelHtml}
 
+          ${
+            isRolesUiActive()
+              ? `<div class="pt-1.5 border-t border-slate-200/70 flex flex-wrap items-center gap-2">
+                  <label class="text-[10px] font-semibold text-slate-600 uppercase shrink-0">Cargo/função (opc.)</label>
+                  <input type="text" list="roleSuggestionsList" maxlength="60"
+                    placeholder="Qualquer (ex.: Caixa, Cozinha)"
+                    value="${esc(s.role_tag || "")}"
+                    data-change-action="shift-role-tag" data-shift-idx="${idx}"
+                    class="flex-1 min-w-[140px] border border-slate-300 rounded-lg px-2 py-1 bg-white text-xs text-slate-800 outline-none focus:border-teal-600" />
+                </div>`
+              : ""
+          }
+
           <div class="flex flex-wrap items-center justify-between gap-1 text-[11px]">
             <span class="${!prev.valid ? "text-red-600 font-semibold" : prev.warnBreak ? "text-amber-700 font-medium" : "text-slate-600"}">
               ${esc(prev.label)}${prev.warnBreak ? " (int. < 60m requer CCT)" : ""}${hasCustomCap && !isCapOpen ? ` • <strong class="text-emerald-800">${esc(capSummary)}</strong>` : ""}
@@ -6557,6 +6748,8 @@ function buildShiftCardsHtml() {
 
 function renderShifts() {
   updateTeamDirtyUI();
+  syncRolesToggleUI();
+  syncRoleSuggestionsDatalist();
   const html = buildShiftCardsHtml();
   const teamEl = document.getElementById("shiftsContainer");
   if (teamEl) teamEl.innerHTML = html;
@@ -6603,15 +6796,36 @@ function updateEmpCpf(idx, inputEl) {
 }
 
 function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
+  const showRoles = isRolesUiActive();
+  const emptyColspan = (includeAbsencesCol ? 8 : 5) + (showRoles ? 1 : 0);
   if (!rows.length) {
-    return `<tr><td colspan="${includeAbsencesCol ? 8 : 5}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
+    return `<tr><td colspan="${emptyColspan}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
   }
   return rows
     .map(({ e, idx }) => {
       const reg = e.work_regime || "5x2";
       const is12 = reg === "12x36";
-      const compatShifts = shifts.filter((s) => (s.regime || "5x2") === reg);
+      const compatShifts = shifts.filter(
+        (s) => (s.regime || "5x2") === reg && (!showRoles || isEmpEligibleForShiftClient(e, s) || e.fixed_shift === s.name)
+      );
       const absCount = (e.absences || []).length;
+      const roleCell = showRoles
+        ? `<td class="py-1.5 pr-2">
+            <div class="flex flex-col gap-1 min-w-[108px]">
+              <input type="text" list="roleSuggestionsList" maxlength="60"
+                placeholder="Cargo principal"
+                value="${esc(e.primary_role || "")}"
+                data-change-action="emp-primary-role" data-emp-idx="${idx}"
+                class="w-full border border-slate-300 rounded-lg px-2 py-1 bg-white text-[11px] font-medium outline-none focus:border-teal-600" />
+              <input type="text" maxlength="200"
+                placeholder="Outros cargos (vírgula)"
+                title="Cargos adicionais autorizados para folguista polivalente (separe por vírgula)"
+                value="${esc((e.allowed_roles || []).join(", "))}"
+                data-change-action="emp-allowed-roles" data-emp-idx="${idx}"
+                class="w-full border border-slate-200 rounded-lg px-2 py-0.5 bg-slate-50 text-[10px] text-slate-700 outline-none focus:border-teal-600 focus:bg-white" />
+            </div>
+          </td>`
+        : "";
       const absCell = includeAbsencesCol
         ? `<td class="py-1.5 pr-2">
             <button type="button" data-click-action="employee-absences" data-emp-id="${esc(e.id)}" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
@@ -6664,6 +6878,7 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
             }
           </div>
         </td>
+        ${roleCell}
         ${absCell}
         <td class="py-1.5 text-right"><button type="button" onclick="confirmarRemoverFrentista(${idx})" title="Remover frentista" class="text-red-500 hover:text-red-700 font-bold text-base leading-none cursor-pointer">&times;</button></td>
       </tr>`;
@@ -6674,6 +6889,8 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
 function renderEmployees() {
   document.getElementById("empCount").textContent = employees.length;
   updateTeamDirtyUI();
+  syncRolesToggleUI();
+  syncRoleSuggestionsDatalist();
   const term = (document.getElementById("empSearch")?.value || "").trim().toLowerCase();
   const termDigits = term.replace(/\D+/g, "");
   const allRows = employees.map((e, idx) => ({ e, idx }));
@@ -6804,6 +7021,8 @@ function addEmployee(preferredShift = undefined) {
     absences: [],
     registration_code: "",
     cpf: "",
+    primary_role: normalizeRoleLabelClient(chosenObj?.role_tag || ""),
+    allowed_roles: [],
   });
   markTeamDirty();
   syncWizard12x36Section();
@@ -6842,6 +7061,8 @@ function criarEquipeInicialRecomendada(confirmed = false) {
       prev_consecutive_days: 0,
       prev_last_shift_end_offset_min: null,
       absences: [],
+      primary_role: normalizeRoleLabelClient(picked?.role_tag || ""),
+      allowed_roles: [],
     });
   }
   markTeamDirty();
@@ -6877,6 +7098,8 @@ function completarEquipeRecomendada(confirmed = false) {
       prev_consecutive_days: 0,
       prev_last_shift_end_offset_min: null,
       absences: [],
+      primary_role: normalizeRoleLabelClient(picked?.role_tag || ""),
+      allowed_roles: [],
     });
   }
   markTeamDirty();
@@ -7050,6 +7273,8 @@ async function refreshStationConfigKeepView() {
     work_regime: e.work_regime || "5x2",
     prev_last_shift_end_offset_min: e.prev_last_shift_end_offset_min ?? null,
     absences: e.absences || [],
+    primary_role: normalizeRoleLabelClient(e.primary_role || ""),
+    allowed_roles: normalizeAllowedRolesClient(e.allowed_roles || []),
   }));
   stationHistory = data.history || [];
   latestScheduleRoster = data.latest_schedule_roster || null;
@@ -7967,17 +8192,39 @@ async function carregarAdminDados(options = {}) {
     return `<span class="inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold ${m.cls}">${m.label}</span>`;
   };
 
+  const stationById = new Map(stations.map((s) => [s.id, s]));
+  const parentSelect = document.getElementById("newStationParentId");
+  if (parentSelect) {
+    const prevParent = parentSelect.value;
+    parentSelect.innerHTML =
+      `<option value="">Sem vínculo (unidade independente)</option>` +
+      stations.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
+    if (prevParent && stations.some((s) => String(s.id) === prevParent)) {
+      parentSelect.value = prevParent;
+    }
+  }
+
   document.getElementById("adminStationsList").innerHTML = stations
-    .map(
-      (s) => `
+    .map((s) => {
+      const unitType = s.unit_type || "posto_pista";
+      const parentSt = s.parent_station_id ? stationById.get(s.parent_station_id) : null;
+      const unitBadgeHtml =
+        unitType !== "posto_pista"
+          ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold bg-indigo-50 text-indigo-900 border-indigo-200">${esc(UNIT_TYPE_LABELS[unitType] || unitType)}</span>`
+          : "";
+      const linkedLineHtml = parentSt
+        ? ` • Vinculada a ${esc(parentSt.name)}`
+        : "";
+      return `
       <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-3 rounded-xl border border-slate-200">
         <div>
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="text-sm font-bold text-slate-900">${esc(s.name)} ${s.code ? `<span class="text-xs font-medium text-slate-500">(${esc(s.code)})</span>` : ""}</span>
+            ${unitBadgeHtml}
             ${billingBadge(s.billing_status)}
             ${s.billing_status === "active" && s.integration_auto_send ? `<span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-bold">Auto-Envio ON</span>` : ""}
           </div>
-          <div class="text-[11px] text-slate-500 mt-0.5">${s.emp_count ?? 0} frentista(s) • ${s.schedule_count ?? 0} escala(s) salva(s)</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">${s.emp_count ?? 0} frentista(s) • ${s.schedule_count ?? 0} escala(s) salva(s)${linkedLineHtml}</div>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0 text-xs">
           <button onclick="selecionarPostoEInicio(${s.id})" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer">Abrir</button>
@@ -7986,8 +8233,8 @@ async function carregarAdminDados(options = {}) {
           <button onclick="confirmarExcluirPosto(${s.id})" class="text-red-600 hover:underline font-semibold cursor-pointer">Excluir</button>
         </div>
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 
   const stBox = document.getElementById("newUserStationsBox");
@@ -8045,17 +8292,39 @@ async function carregarAdminDados(options = {}) {
     .join("");
 }
 
+function prefillLinkedConveniencia() {
+  const details = document.getElementById("newStationAdvancedDetails");
+  if (details) details.open = true;
+  const curSt = stations.find((s) => s.id === currentStationId) || stations.find((s) => (s.unit_type || "posto_pista") === "posto_pista") || stations[0];
+  const typeEl = document.getElementById("newStationUnitType");
+  if (typeEl) typeEl.value = "conveniencia";
+  const parentEl = document.getElementById("newStationParentId");
+  if (parentEl && curSt) parentEl.value = String(curSt.id);
+  const nameEl = document.getElementById("newStationName");
+  if (nameEl) {
+    if (!nameEl.value.trim() && curSt) {
+      nameEl.value = `${curSt.name} — Conveniência`;
+    }
+    nameEl.focus();
+  }
+}
+
 async function criarPosto() {
   const name = document.getElementById("newStationName").value.trim();
   const code = document.getElementById("newStationCode").value.trim();
+  const unit_type = document.getElementById("newStationUnitType")?.value || "posto_pista";
+  const rawParent = document.getElementById("newStationParentId")?.value || "";
+  const parent_station_id = rawParent ? Number(rawParent) : null;
   if (name.length < 2) {
     showToast("Informe um nome de posto com pelo menos 2 caracteres.", "warning");
     return;
   }
+  const payload = { name, code, unit_type };
+  if (parent_station_id) payload.parent_station_id = parent_station_id;
   const res = await fetch("/api/stations", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, code }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const b = await res.json().catch(() => ({}));
@@ -8064,6 +8333,10 @@ async function criarPosto() {
   }
   document.getElementById("newStationName").value = "";
   document.getElementById("newStationCode").value = "";
+  if (document.getElementById("newStationUnitType")) document.getElementById("newStationUnitType").value = "posto_pista";
+  if (document.getElementById("newStationParentId")) document.getElementById("newStationParentId").value = "";
+  const details = document.getElementById("newStationAdvancedDetails");
+  if (details) details.open = false;
   await carregarPostos();
   await carregarAdminDados();
   showToast(`Posto "${name}" criado! Clique em "Abrir" para configurar turnos e equipe.`, "success");
@@ -8072,6 +8345,21 @@ async function criarPosto() {
 function abrirModalEditarPosto(id) {
   const st = stations.find((s) => s.id === id);
   if (!st) return;
+  const curUnitType = st.unit_type || "posto_pista";
+  const curParentId = st.parent_station_id || null;
+  const hasCustomUnit = curUnitType !== "posto_pista" || curParentId !== null;
+  const descendantIds = new Set([id]);
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const s of stations) {
+      if (s.parent_station_id && descendantIds.has(s.parent_station_id) && !descendantIds.has(s.id)) {
+        descendantIds.add(s.id);
+        expanded = true;
+      }
+    }
+  }
+  const eligibleParents = stations.filter((s) => !descendantIds.has(s.id));
   openGenericModal({
     title: "Editar Posto",
     bodyHtml: `
@@ -8084,6 +8372,30 @@ function abrirModalEditarPosto(id) {
           <label class="block text-xs font-semibold text-slate-700 mb-1">Sigla (opcional)</label>
           <input id="modStCode" value="${esc(st.code || "")}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
         </div>
+        <details ${hasCustomUnit ? "open" : ""} class="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+          <summary class="cursor-pointer select-none font-semibold text-slate-600 hover:text-slate-900">
+            Tipo de unidade e vínculo (opcional)
+          </summary>
+          <div class="mt-2.5 space-y-2.5 pt-2 border-t border-slate-200/70">
+            <div>
+              <label for="modStUnitType" class="block text-[11px] font-semibold text-slate-700 mb-1">Tipo de unidade</label>
+              <select id="modStUnitType" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
+                <option value="posto_pista" ${curUnitType === "posto_pista" ? "selected" : ""}>Posto / Pista (padrão)</option>
+                <option value="conveniencia" ${curUnitType === "conveniencia" ? "selected" : ""}>Loja de Conveniência</option>
+                <option value="comercio" ${curUnitType === "comercio" ? "selected" : ""}>Comércio</option>
+              </select>
+            </div>
+            <div>
+              <label for="modStParentId" class="block text-[11px] font-semibold text-slate-700 mb-1">Unidade principal vinculada (opcional)</label>
+              <select id="modStParentId" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
+                <option value="">Sem vínculo (unidade independente)</option>
+                ${eligibleParents
+                  .map((p) => `<option value="${p.id}" ${curParentId === p.id ? "selected" : ""}>${esc(p.name)}</option>`)
+                  .join("")}
+              </select>
+            </div>
+          </div>
+        </details>
       </div>
     `,
     footerHtml: `
@@ -8094,6 +8406,9 @@ function abrirModalEditarPosto(id) {
   document.getElementById("btnSaveSt").onclick = async () => {
     const newName = document.getElementById("modStName").value.trim();
     const newCode = document.getElementById("modStCode").value.trim();
+    const newUnitType = document.getElementById("modStUnitType")?.value || "posto_pista";
+    const rawParent = document.getElementById("modStParentId")?.value || "";
+    const newParentId = rawParent ? Number(rawParent) : null;
     if (newName.length < 2) {
       showToast("Informe um nome válido.", "warning");
       return;
@@ -8101,7 +8416,7 @@ function abrirModalEditarPosto(id) {
     const res = await fetch(`/api/stations/${id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: newName, code: newCode }),
+      body: JSON.stringify({ name: newName, code: newCode, unit_type: newUnitType, parent_station_id: newParentId }),
     });
     if (!res.ok) {
       const b = await res.json().catch(() => ({}));
@@ -12362,6 +12677,8 @@ const DELEGATED_CLICK_ACTIONS = {
   "copy-text": (el) => _copyTextWithToast(el.dataset.copyText, el.dataset.copyLabel || "Copiado!"),
   "copy-pix": (el) => copiarCodigoPix(el, el.dataset.fieldId),
   "checkout-plan": (el) => abrirCheckoutAsaas(el.dataset.planId, el.dataset.cycle),
+  "toggle-roles-mode": () => toggleRolesMode(),
+  "prefill-linked-conveniencia": () => prefillLinkedConveniencia(),
   "shift-reinf-preset": (el) => applyShiftReinforcementPreset(Number(el.dataset.shiftIdx), el.dataset.preset),
   "shift-capacity-toggle": (el) => toggleShiftCapacityPanel(Number(el.dataset.shiftIdx)),
 };
@@ -12371,6 +12688,9 @@ const DELEGATED_CHANGE_ACTIONS = {
   "external-last12-shift": (el) => setExternalLast12x36(el.dataset.empId, null, el.value),
   "external-last12-day": (el) => setExternalLast12x36(el.dataset.empId, el.value, null),
   "external-last-shift": (el) => setExternalLastShift5x2(el.dataset.empId, el.value),
+  "shift-role-tag": (el) => updateShiftRoleTag(Number(el.dataset.shiftIdx), el.value),
+  "emp-primary-role": (el) => updateEmpPrimaryRole(Number(el.dataset.empIdx), el.value),
+  "emp-allowed-roles": (el) => updateEmpAllowedRoles(Number(el.dataset.empIdx), el.value),
   "shift-weekday-min": (el) => updateShiftWeekdayMin(Number(el.dataset.shiftIdx), el.dataset.weekday, el.value),
   "shift-weekday-desired": (el) => updateShiftWeekdayDesired(Number(el.dataset.shiftIdx), el.dataset.weekday, el.value),
 };
