@@ -338,3 +338,79 @@ def test_reparo_com_desejado_por_dia_e_modo_misto_5x2_12x36():
     plan_gap = plan_schedule_repair(res["days"], shifts, team_extreme, cutoff=date(2026, 11, 16), mode="coverage_gap")
     assert plan_gap["feasible"] is True
     assert len(plan_gap["coverage_shortfall"]) >= 1
+
+
+def test_repair_respeita_min_zero_e_desired_zero_sem_alocar_dia_inativo():
+    import pytest
+    from repair import coverage_candidates, plan_schedule_repair
+    from solver import EmployeeConfig, ShiftConfig, audit_schedule_consistency, generate_schedule
+
+    shifts = [
+        ShiftConfig(
+            "Manhã", "06:00", "14:20", 60,
+            min_staff=2,
+            desired_staff=3,
+            min_staff_by_weekday={"dom": 0},
+        ),
+        ShiftConfig(
+            "Comercial", "08:00", "17:00", 60,
+            min_staff=1,
+            min_staff_by_weekday={"sab": 0, "dom": 0},
+        ),
+    ]
+    team = [
+        EmployeeConfig("M1", "Ana", "F", "Manhã"),
+        EmployeeConfig("M2", "Bruno", "M", "Manhã"),
+        EmployeeConfig("M3", "Carla", "F", "Manhã"),
+        EmployeeConfig("C1", "Diego", "M", "Comercial"),
+        EmployeeConfig("C2", "Elisa", "F", "Comercial"),
+    ]
+    res = generate_schedule(team, shifts, date(2027, 1, 4), num_days=35)
+
+    # Atestado mid-month de 2 dias em M1 na semana 2 (M1 faz 3d + M2 5d + M3 5d = 13 >= 12 -> minimal viável)
+    team_sick = [
+        EmployeeConfig(
+            e.id, e.name, e.gender, e.fixed_shift,
+            absences=[{"start": "2027-01-12", "end": "2027-01-13", "type": "atestado"}] if e.id == "M1" else [],
+        )
+        for e in team
+    ]
+    for mode in ("minimal", "flex_fixed", "regenerate"):
+        plan = plan_schedule_repair(res["days"], shifts, team_sick, cutoff=date(2027, 1, 11), mode=mode)
+        assert plan["feasible"] is True, f"mode={mode} inviável"
+        aud = audit_schedule_consistency(res, shifts, team_sick, override_days=plan["days"])
+        assert aud["consistency"]["error_count"] == 0, f"mode={mode} erros={aud['consistency']['issues']}"
+        for d in aud["days"]:
+            wd = date.fromisoformat(d["date"]).weekday()
+            if wd == 6:  # domingo inativo em ambos os turnos
+                assert d["shift_counts"]["Manhã"] == 0
+                assert d["shift_counts"]["Comercial"] == 0
+                assert d["shift_coverage"]["Manhã"]["status"] == "inactive"
+                assert d["shift_coverage"]["Comercial"]["status"] == "inactive"
+            if wd == 5:  # sábado inativo em Comercial
+                assert d["shift_counts"]["Comercial"] == 0
+                assert d["shift_coverage"]["Comercial"]["status"] == "inactive"
+
+    # coverage_gap sob falta extrema (M1 e M2 de atestado) ainda mantém domingo com 0 alocações e sem déficit no domingo
+    team_extreme = [
+        EmployeeConfig(
+            e.id, e.name, e.gender, e.fixed_shift,
+            absences=[{"start": "2027-01-12", "end": "2027-01-16", "type": "atestado"}] if e.id in ("M1", "M2") else [],
+        )
+        for e in team
+    ]
+    plan_gap = plan_schedule_repair(res["days"], shifts, team_extreme, cutoff=date(2027, 1, 11), mode="coverage_gap")
+    assert plan_gap["feasible"] is True
+    for d in plan_gap["days"]:
+        wd = date.fromisoformat(d["date"]).weekday()
+        if wd == 6:
+            assert all(v not in ("Manhã", "Comercial") for v in d["assignments"].values())
+        if wd == 5:
+            assert all(v != "Comercial" for v in d["assignments"].values())
+    assert not any(date.fromisoformat(sf["date"]).weekday() == 6 for sf in plan_gap["coverage_shortfall"])
+
+    # coverage_candidates rejeita turno inativo naquele dia da semana
+    with pytest.raises(ValueError, match="não opera neste dia da semana"):
+        coverage_candidates(res, res["days"], shifts, team_sick, "2027-01-17", "Manhã")
+    with pytest.raises(ValueError, match="não opera neste dia da semana"):
+        coverage_candidates(res, res["days"], shifts, team_sick, "2027-01-16", "Comercial")

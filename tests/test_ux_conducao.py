@@ -624,3 +624,85 @@ def test_continuidade_legenda_mostra_so_regimes_presentes():
     )
     assert out["only5"] == [False, True, True]
     assert out["mixed"] == [False, False, False]
+
+
+def test_ui_min_staff_zero_preserva_tela_padrao_e_exibe_indicacao_sutil_apenas_com_zero():
+    out = _run(
+        BASE_STATION
+        + r"""
+        return run(`(() => {
+        // 1) Normalização preserva 0 sem coerção || 1
+        const sStd = normalizeShiftObj({ name: "Manhã", start_hhmm: "06:00", end_hhmm: "14:20", break_minutes: 60, min_staff: 2, regime: "5x2" });
+        const sZero = normalizeShiftObj({ name: "Comercial", start_hhmm: "08:00", end_hhmm: "17:00", break_minutes: 60, min_staff: 2, desired_staff: 3, min_staff_by_weekday: { dom: 0 }, regime: "5x2" });
+        const sAllZero = normalizeShiftObj({ name: "Zerado", start_hhmm: "08:00", end_hhmm: "17:00", break_minutes: 60, min_staff: 0, regime: "5x2" });
+
+        const domMin = getShiftMinForWeekday(sZero, "dom");
+        const domDes = getShiftDesiredForWeekday(sZero, "dom");
+        const segDes = getShiftDesiredForWeekday(sZero, "seg");
+
+        // 2) Validação aceita dom=0 e rejeita turno zerado nos 7 dias
+        shifts = [sZero];
+        employees = [{ id: "E1", name: "Ana", gender: "F", work_regime: "5x2", fixed_shift: "Comercial", absences: [] }];
+        const errValid = validateTeamSetup().errors;
+        shifts = [sAllZero];
+        const errAllZero = validateTeamSetup().errors;
+
+        // 3) Capacidade: turnos separados (seg-sex vs sáb-dom) não disparam falso alerta de >4 turnos simultâneos
+        shifts = [
+          normalizeShiftObj({ name: "S1", start_hhmm: "06:00", end_hhmm: "14:00", break_minutes: 60, min_staff: 1, min_staff_by_weekday: { sab: 0, dom: 0 } }),
+          normalizeShiftObj({ name: "S2", start_hhmm: "14:00", end_hhmm: "22:00", break_minutes: 60, min_staff: 1, min_staff_by_weekday: { sab: 0, dom: 0 } }),
+          normalizeShiftObj({ name: "S3", start_hhmm: "22:00", end_hhmm: "06:00", break_minutes: 60, min_staff: 1, min_staff_by_weekday: { sab: 0, dom: 0 } }),
+          normalizeShiftObj({ name: "FDS1", start_hhmm: "08:00", end_hhmm: "16:00", break_minutes: 60, min_staff: 0, min_staff_by_weekday: { sab: 1, dom: 1 } }),
+          normalizeShiftObj({ name: "FDS2", start_hhmm: "16:00", end_hhmm: "00:00", break_minutes: 60, min_staff: 0, min_staff_by_weekday: { sab: 1, dom: 1 } }),
+        ];
+        const capSplit = computeTeamCapacityAnalysis();
+
+        // 4) Interface padrão (min >= 1) permanece visualmente idêntica (sem textos/banners extras de 0)
+        expandedShiftCapacitySet.clear();
+        shifts = [sStd];
+        const htmlStdCollapsed = buildShiftCardsHtml();
+        expandedShiftCapacitySet.add(0);
+        const htmlStdExpanded = buildShiftCardsHtml();
+
+        // 5) Quando algum dia está em 0, aparece apenas indicação visual sutil
+        shifts = [sZero];
+        const htmlZeroExpanded = buildShiftCardsHtml();
+        const summaryStd = formatShiftCapacitySummary(sStd);
+        const summaryZero = formatShiftCapacitySummary(sZero);
+
+        return {
+          domMin, domDes, segDes,
+          errValid, errAllZero,
+          capSplitDaily: capSplit.totalDailyStaff,
+          capSplitAnomaly: capSplit.isHighDemandAnomaly,
+          htmlStdCollapsed, htmlStdExpanded, htmlZeroExpanded,
+          summaryStd, summaryZero,
+        };
+        })()`);
+        """
+    )
+    assert out["domMin"] == 0
+    assert out["domDes"] == 0
+    assert out["segDes"] == 3
+    assert out["errValid"] == []
+    assert any("mínimo 1" in e for e in out["errAllZero"])
+    assert out["capSplitDaily"] == 3
+    assert out["capSplitAnomaly"] is False
+
+    # Posto padrão: nenhuma menção a "Sem op" nem classe tracejada de dia 0
+    assert "Sem op" not in out["htmlStdCollapsed"]
+    assert "Sem op" not in out["htmlStdExpanded"]
+    assert "border-dashed" not in out["htmlStdExpanded"]
+    assert 'min="0"' in out["htmlStdExpanded"]
+    assert "Sem op" not in out["summaryStd"]
+
+    # Turno com dom=0: indicação visual sutil apenas quando efetivamente zerado
+    assert "Sem operação neste turno: <strong>Dom</strong>" in out["htmlZeroExpanded"]
+    assert "border-dashed" in out["htmlZeroExpanded"]
+    assert "Sem op.: Dom" in out["summaryZero"]
+    # Ações da grade semanal usam delegação data-* (sem handlers inline novos)
+    assert 'data-change-action="shift-weekday-min"' in out["htmlZeroExpanded"]
+    assert 'data-change-action="shift-weekday-desired"' in out["htmlZeroExpanded"]
+    assert 'data-click-action="shift-reinf-preset"' in out["htmlZeroExpanded"]
+    assert "onchange=\"updateShiftWeekday" not in out["htmlZeroExpanded"]
+    assert "onclick=\"applyShiftReinforcementPreset" not in out["htmlZeroExpanded"]

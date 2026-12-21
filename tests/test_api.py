@@ -1531,3 +1531,105 @@ def test_novo_posto_signup_e_criacao_manual_iniciam_zerados_e_suportam_shifts_ex
     assert len(cfg_explicit["shifts"]) == 1
     assert cfg_explicit["shifts"][0]["name"] == "Comercial"
     assert cfg_explicit["employees"] == []
+
+
+def test_api_min_staff_zero_validacao_persistencia_geracao_e_exportacoes(tmp_path):
+    _, _, client = _load_app_with_tmp_db(tmp_path)
+    assert client.post("/api/login", json={"username": "admin", "password": "SenhaForte123"}).status_code == 200
+    st_id = client.get("/api/stations").json()[0]["id"]
+
+    # 1) Validações HTTP 422: negativo, > 50, desired < min, turno zerado nos 7 dias
+    invalid_payloads = [
+        [{"name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:00", "break_minutes": 60, "min_staff": -1}],
+        [{"name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:00", "break_minutes": 60, "min_staff": 51}],
+        [{"name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:00", "break_minutes": 60, "min_staff": 0}],
+        [{
+            "name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:00", "break_minutes": 60,
+            "min_staff": 2,
+            "min_staff_by_weekday": {"seg": 0, "ter": 0, "qua": 0, "qui": 0, "sex": 0, "sab": 0, "dom": 0},
+        }],
+        [{
+            "name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:00", "break_minutes": 60,
+            "min_staff": 2, "desired_staff": 1,
+        }],
+    ]
+    for bad_shifts in invalid_payloads:
+        r_bad = client.put(f"/api/stations/{st_id}/config", json={"shifts": bad_shifts, "employees": []})
+        assert r_bad.status_code == 422, f"Esperado 422 para {bad_shifts}, veio {r_bad.status_code}: {r_bad.text}"
+
+    # 2) Persistência com dom: 0 (loja fechada aos domingos) + turno comercial seg–sex
+    shifts_payload = [
+        {
+            "name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:20", "break_minutes": 60,
+            "min_staff": 2, "desired_staff": 3,
+            "min_staff_by_weekday": {"dom": 0},
+        },
+        {
+            "name": "Comercial", "start_hhmm": "08:00", "end_hhmm": "17:00", "break_minutes": 60,
+            "min_staff": 1,
+            "min_staff_by_weekday": {"sab": 0, "dom": 0},
+        },
+    ]
+    employees_payload = [
+        {"id": "M1", "name": "Ana", "gender": "F", "fixed_shift": "Manhã"},
+        {"id": "M2", "name": "Bruno", "gender": "M", "fixed_shift": "Manhã"},
+        {"id": "M3", "name": "Carla", "gender": "F", "fixed_shift": "Manhã"},
+        {"id": "C1", "name": "Diego", "gender": "M", "fixed_shift": "Comercial"},
+    ]
+    r_put = client.put(
+        f"/api/stations/{st_id}/config",
+        json={"shifts": shifts_payload, "employees": employees_payload},
+    )
+    assert r_put.status_code == 200, r_put.text
+
+    cfg = client.get(f"/api/stations/{st_id}/config").json()
+    by_name = {s["name"]: s for s in cfg["shifts"]}
+    assert by_name["Manhã"]["min_staff_by_weekday"] == {"dom": 0}
+    assert by_name["Comercial"]["min_staff_by_weekday"] == {"sab": 0, "dom": 0}
+
+    # 3) Geração com domingo recorrente fechado + 1 data pontual fechada (sexta 2027-01-15)
+    r_gen = client.post(
+        f"/api/stations/{st_id}/generate",
+        json={
+            "start_date": "2027-01-04",
+            "num_days": 35,
+            "holidays": ["2027-01-15"],
+            "closed_dates": ["2027-01-15"],
+            "shifts": shifts_payload,
+            "employees": employees_payload,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200, r_gen.text
+    gen = r_gen.json()
+    sched_id = gen["schedule_id"]
+    assert gen["consistency"]["error_count"] == 0
+    assert gen["coverage_summary"]["below_min_periods"] == 0
+    assert gen["coverage_summary"]["closed_days"] == 1
+    assert gen["coverage_summary"]["inactive_periods"] >= 12  # 4 dom * 2 + 4 sab * 1
+
+    # Domingo tem 0 alocações e status "inactive"; sexta pontual fechada tem is_closed=True
+    by_date = {d["date"]: d for d in gen["days"]}
+    assert by_date["2027-01-10"]["is_closed"] is False
+    assert by_date["2027-01-10"]["shift_counts"] == {"Manhã": 0, "Comercial": 0}
+    assert by_date["2027-01-10"]["shift_coverage"]["Manhã"]["status"] == "inactive"
+    assert by_date["2027-01-15"]["is_closed"] is True
+    assert by_date["2027-01-15"]["shift_coverage"]["Manhã"]["status"] == "closed"
+
+    # 4) Publicação + exportações JSON, folha CSV e REP-P CSV funcionam sem erro e distinguem DSR_FOLGA vs POSTO_FECHADO
+    r_pub = client.post(f"/api/schedules/{sched_id}/publish")
+    assert r_pub.status_code == 200, r_pub.text
+
+    r_json = client.get(f"/api/schedules/{sched_id}/export.json")
+    assert r_json.status_code == 200
+    assert r_json.json()["schedule"]["integrity_valid"] is True
+
+    r_pay = client.get(f"/api/schedules/{sched_id}/export-payroll.csv")
+    assert r_pay.status_code == 200
+    assert "Ana" in r_pay.text
+
+    r_rep = client.get(f"/api/schedules/{sched_id}/export-rep.csv")
+    assert r_rep.status_code == 200
+    rep_lines = r_rep.text.splitlines()
+    assert any("2027-01-10" in ln and "DSR_FOLGA" in ln for ln in rep_lines)
+    assert any("2027-01-15" in ln and "POSTO_FECHADO" in ln for ln in rep_lines)
