@@ -554,3 +554,26 @@ html.compact-ui .rule-card {
   background-color: #059669 !important;
   color: #FFFFFF !important;
 }
+
+/* Equipe & Turnos com coluna Cargo ativa: evita corte horizontal em 1440px preservando o modo Posto padrão */
+@media (min-width: 1280px) {
+  #teamMainGrid.roles-active {
+    grid-template-columns: minmax(370px, 4.2fr) minmax(0, 7.8fr);
+    gap: 1rem;
+  }
+
+  #teamMainGrid.roles-active > div {
+    grid-column: auto / auto;
+    padding: 1rem;
+  }
+}
+
+#teamEmployeesTable.roles-active th,
+#teamEmployeesTable.roles-active td {
+  padding-right: 0.35rem;
+}
+
+#teamEmployeesTable.roles-active th:last-child,
+#teamEmployeesTable.roles-active td:last-child {
+  padding-right: 0;
+}

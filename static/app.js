@@ -44,13 +44,101 @@ const WEEKDAY_SPECS = [
 ];
 const expandedShiftCapacitySet = new Set();
 let rolesModeEnabled = false;
+let unitTypeSaving = false;
 
 const UNIT_TYPE_LABELS = {
-  posto_pista: "Posto / Pista",
+  posto_pista: "Posto de Combustível (Pista)",
   conveniencia: "Loja de Conveniência",
+  comercio: "Comércio em geral",
+};
+const UNIT_TYPE_SHORT_LABELS = {
+  posto_pista: "Posto",
+  conveniencia: "Conveniência",
   comercio: "Comércio",
 };
 const DEFAULT_ROLE_SUGGESTIONS = ["Caixa", "Atendente", "Cozinha", "Reposição", "Frentista"];
+
+function getCurrentStationUnitType() {
+  const st = (stations || []).find((s) => s.id === currentStationId);
+  return st?.unit_type || "posto_pista";
+}
+
+function isNonPostoUnitType(unitType = getCurrentStationUnitType()) {
+  return unitType === "conveniencia" || unitType === "comercio";
+}
+
+function getUnitCopy(unitType = getCurrentStationUnitType()) {
+  if (unitType === "conveniencia") {
+    return {
+      unitType: "conveniencia",
+      shiftsCardTitle: "Turnos da Loja",
+      teamCardTitle: "Colaboradores",
+      addMemberLabel: "+ Colaborador",
+      memberSingular: "colaborador",
+      memberCapitalSingular: "Colaborador",
+      memberPlural: "colaboradores",
+      memberCapitalPlural: "Colaboradores",
+      memberCountUnit: "colaborador(es)",
+      unitSingular: "loja",
+      unitArticleSingular: "da loja",
+      unitThis: "desta loja",
+      teamSubtitle: "Cadastro estrutural de turnos e colaboradores",
+      wizStep2Title: "2. Configure os turnos e a equipe de colaboradores",
+      wizStep2Desc: "Em lojas novas, cadastre seus turnos e colaboradores aqui antes de avançar. Em escalas seguintes, apenas confirme se houve alterações.",
+      emptyMembersText: 'Nenhum colaborador cadastrado. Clique em "+ Colaborador".',
+      removeMemberTitle: "Remover colaborador",
+      shiftRolePlaceholder: "Qualquer (ex.: Caixa, Atendente, Cozinha)",
+      primaryRolePlaceholder: "Cargo (ex.: Caixa)",
+      allowedRolesPlaceholder: "Outros cargos (vírgula)",
+    };
+  }
+  if (unitType === "comercio") {
+    return {
+      unitType: "comercio",
+      shiftsCardTitle: "Turnos da Unidade",
+      teamCardTitle: "Colaboradores",
+      addMemberLabel: "+ Colaborador",
+      memberSingular: "colaborador",
+      memberCapitalSingular: "Colaborador",
+      memberPlural: "colaboradores",
+      memberCapitalPlural: "Colaboradores",
+      memberCountUnit: "colaborador(es)",
+      unitSingular: "unidade",
+      unitArticleSingular: "da unidade",
+      unitThis: "desta unidade",
+      teamSubtitle: "Cadastro estrutural de turnos e colaboradores",
+      wizStep2Title: "2. Configure os turnos e a equipe de colaboradores",
+      wizStep2Desc: "Em unidades novas, cadastre seus turnos e colaboradores aqui antes de avançar. Em escalas seguintes, apenas confirme se houve alterações.",
+      emptyMembersText: 'Nenhum colaborador cadastrado. Clique em "+ Colaborador".',
+      removeMemberTitle: "Remover colaborador",
+      shiftRolePlaceholder: "Qualquer (ex.: Caixa, Vendas, Estoque)",
+      primaryRolePlaceholder: "Cargo (ex.: Vendas)",
+      allowedRolesPlaceholder: "Outros cargos (vírgula)",
+    };
+  }
+  return {
+    unitType: "posto_pista",
+    shiftsCardTitle: "Turnos do Posto",
+    teamCardTitle: "Frentistas",
+    addMemberLabel: "+ Frentista",
+    memberSingular: "frentista",
+    memberCapitalSingular: "Frentista",
+    memberPlural: "frentistas",
+    memberCapitalPlural: "Frentistas",
+    memberCountUnit: "frentista(s)",
+    unitSingular: "posto",
+    unitArticleSingular: "do posto",
+    unitThis: "deste posto",
+    teamSubtitle: "Cadastro estrutural de turnos e frentistas",
+    wizStep2Title: "2. Configure os turnos e a equipe de frentistas",
+    wizStep2Desc: "Em postos novos, cadastre seus turnos e frentistas aqui antes de avançar. Em escalas seguintes, apenas confirme se houve alterações.",
+    emptyMembersText: 'Nenhum frentista cadastrado. Clique em "+ Frentista".',
+    removeMemberTitle: "Remover frentista",
+    shiftRolePlaceholder: "Qualquer (ex.: Caixa, Cozinha)",
+    primaryRolePlaceholder: "Cargo principal",
+    allowedRolesPlaceholder: "Outros cargos (vírgula)",
+  };
+}
 
 function normalizeRoleLabelClient(raw) {
   return String(raw || "")
@@ -101,7 +189,7 @@ function stationHasConfiguredRoles() {
 }
 
 function isRolesUiActive() {
-  return rolesModeEnabled || stationHasConfiguredRoles();
+  return rolesModeEnabled || isNonPostoUnitType() || stationHasConfiguredRoles();
 }
 
 function syncRoleSuggestionsDatalist() {
@@ -126,19 +214,134 @@ function syncRoleSuggestionsDatalist() {
   dl.innerHTML = list.map((lbl) => `<option value="${esc(lbl)}"></option>`).join("");
 }
 
+function syncUnitTypeUI() {
+  const unitType = getCurrentStationUnitType();
+  const uc = getUnitCopy(unitType);
+  const stObj = (stations || []).find((s) => s.id === currentStationId);
+  const stName = stObj ? stObj.name : "Posto";
+
+  if (currentView === "team") {
+    const subEl = document.getElementById("pageSubtitle");
+    if (subEl) subEl.textContent = `${uc.teamSubtitle} • ${stName}`;
+  }
+
+  const canChange = Boolean(isAdminUser()) && !unitTypeSaving;
+  for (const typeKey of ["posto_pista", "conveniencia", "comercio"]) {
+    const btn = document.getElementById(`teamUnitTypeBtn-${typeKey}`);
+    if (!btn) continue;
+    const isSelected = unitType === typeKey;
+    btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+    btn.disabled = !canChange;
+    if (isSelected) {
+      btn.classList.add("bg-white", "text-teal-900", "shadow-xs", "font-semibold");
+      btn.classList.remove("text-slate-600", "hover:text-slate-900", "font-medium");
+    } else {
+      btn.classList.remove("bg-white", "text-teal-900", "shadow-xs", "font-semibold");
+      btn.classList.add("text-slate-600", "font-medium");
+      btn.classList.toggle("hover:text-slate-900", canChange);
+    }
+    btn.classList.toggle("cursor-pointer", canChange);
+    btn.classList.toggle("cursor-not-allowed", !isAdminUser());
+    btn.classList.toggle("opacity-75", !isAdminUser() && !isSelected);
+    btn.title = !isAdminUser()
+      ? "Apenas administradores podem alterar o tipo da unidade"
+      : `Definir unidade como ${UNIT_TYPE_LABELS[typeKey]}`;
+  }
+
+  const teamShiftsTitle = document.getElementById("teamShiftsCardTitle");
+  if (teamShiftsTitle) teamShiftsTitle.textContent = uc.shiftsCardTitle;
+  const teamMembersTitle = document.getElementById("teamMembersCardTitleText");
+  if (teamMembersTitle) teamMembersTitle.textContent = uc.teamCardTitle;
+  const teamAddBtn = document.getElementById("teamAddEmployeeBtn");
+  if (teamAddBtn) teamAddBtn.textContent = uc.addMemberLabel;
+  const teamAppBtn = document.getElementById("teamAppCrewBtn");
+  if (teamAppBtn) {
+    teamAppBtn.title = `Links pessoais para cada ${uc.memberSingular} ver a escala, receber avisos e fazer solicitações`;
+  }
+
+  const wizTitle = document.getElementById("wizStep2Title");
+  if (wizTitle) wizTitle.textContent = uc.wizStep2Title;
+  const wizDesc = document.getElementById("wizStep2Desc");
+  if (wizDesc) wizDesc.textContent = uc.wizStep2Desc;
+  const wizShiftsTitle = document.getElementById("wizShiftsCardTitleText");
+  if (wizShiftsTitle) wizShiftsTitle.textContent = uc.shiftsCardTitle;
+  const wizMembersTitle = document.getElementById("wizMembersCardTitleText");
+  if (wizMembersTitle) wizMembersTitle.textContent = uc.teamCardTitle;
+  const wizAddBtn = document.getElementById("wizAddEmployeeBtn");
+  if (wizAddBtn) wizAddBtn.textContent = uc.addMemberLabel;
+
+  const rolesActive = isRolesUiActive();
+  const teamMainGrid = document.getElementById("teamMainGrid");
+  if (teamMainGrid) teamMainGrid.classList.toggle("roles-active", rolesActive);
+  const teamTable = document.getElementById("teamEmployeesTable");
+  if (teamTable) teamTable.classList.toggle("roles-active", rolesActive);
+}
+
+async function setCurrentStationUnitType(nextUnitType) {
+  if (!isAdminUser()) return;
+  if (!["posto_pista", "conveniencia", "comercio"].includes(nextUnitType)) return;
+  const st = (stations || []).find((s) => s.id === currentStationId);
+  if (!st || unitTypeSaving) return;
+  if ((st.unit_type || "posto_pista") === nextUnitType) return;
+
+  unitTypeSaving = true;
+  syncUnitTypeUI();
+  try {
+    const res = await fetch(`/api/stations/${st.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: st.name,
+        code: st.code || "",
+        unit_type: nextUnitType,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(extractApiError(body, "Não foi possível alterar o tipo da unidade."), "error");
+      return;
+    }
+    st.unit_type = body.unit_type || nextUnitType;
+    if (st.unit_type === "posto_pista" && !stationHasConfiguredRoles()) {
+      rolesModeEnabled = false;
+    }
+    syncUnitTypeUI();
+    renderShifts();
+    renderEmployees();
+    renderNextActionBar(currentView);
+    showToast(`Tipo da unidade alterado para ${UNIT_TYPE_LABELS[st.unit_type] || st.unit_type}.`, "success");
+  } catch (_) {
+    showToast("Erro de conexão ao alterar o tipo da unidade.", "error");
+  } finally {
+    unitTypeSaving = false;
+    syncUnitTypeUI();
+  }
+}
+
 function syncRolesToggleUI() {
   const active = isRolesUiActive();
+  const nonPosto = isNonPostoUnitType();
   const hasFilled = stationHasConfiguredRoles();
   for (const id of ["wizRolesToggleBtn", "teamRolesToggleBtn"]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
-    btn.textContent = active
-      ? hasFilled
-        ? "Cargos/funções ativos"
-        : "Ocultar campos de cargo/função"
-      : "Separar por cargo/função (opcional)";
-    btn.classList.toggle("text-teal-800", active);
-    btn.classList.toggle("text-slate-500", !active);
+    if (nonPosto) {
+      btn.textContent = "Cargos/funções ativos nesta unidade";
+      btn.disabled = true;
+      btn.classList.add("text-teal-800", "cursor-default");
+      btn.classList.remove("text-slate-500", "cursor-pointer", "hover:underline");
+    } else {
+      btn.disabled = false;
+      btn.textContent = active
+        ? hasFilled
+          ? "Cargos/funções ativos"
+          : "Ocultar campos de cargo/função"
+        : "Separar por cargos/funções (opcional)";
+      btn.classList.toggle("text-teal-800", active);
+      btn.classList.toggle("text-slate-500", !active);
+      btn.classList.add("cursor-pointer", "hover:underline");
+      btn.classList.remove("cursor-default");
+    }
   }
   for (const id of ["wizRolesHint", "teamRolesHint"]) {
     const el = document.getElementById(id);
@@ -148,9 +351,17 @@ function syncRolesToggleUI() {
     const th = document.getElementById(id);
     if (th) th.classList.toggle("hidden", !active);
   }
+  const teamMainGrid = document.getElementById("teamMainGrid");
+  if (teamMainGrid) teamMainGrid.classList.toggle("roles-active", active);
+  const teamTable = document.getElementById("teamEmployeesTable");
+  if (teamTable) teamTable.classList.toggle("roles-active", active);
 }
 
 function toggleRolesMode() {
+  if (isNonPostoUnitType()) {
+    showToast("Em lojas de conveniência e comércio, os campos de cargo ficam ativos automaticamente.", "info");
+    return;
+  }
   if (isRolesUiActive()) {
     if (stationHasConfiguredRoles()) {
       showToast("Há cargos preenchidos nos turnos ou na equipe. Limpe os campos de cargo para ocultar esta opção.", "info");
@@ -771,12 +982,13 @@ function computeNextAction() {
       tone: "primary",
     };
   }
+  const uc = getUnitCopy();
   if (employees.length < Math.max(2, savedCap.totalDailyStaff)) {
     return {
       key: "team",
       step: 2,
-      title: "Cadastre os frentistas",
-      desc: `Hoje há ${employees.length} frentista(s). Cadastre a equipe para o sistema montar as folgas.`,
+      title: `Cadastre os ${uc.memberPlural}`,
+      desc: `Hoje há ${employees.length} ${uc.memberCountUnit}. Cadastre a equipe para o sistema montar as folgas.`,
       label: "Cadastrar equipe",
       action: "abrirAssistenteNaEtapa(2)",
       tone: "primary",
@@ -798,7 +1010,7 @@ function computeNextAction() {
       key: "publish",
       step: 4,
       title: "Publique a escala para a equipe ver",
-      desc: `A escala de ${formatBR(latest.start_date)} a ${formatBR(latest.end_date)} ainda é rascunho: os frentistas não a enxergam.`,
+      desc: `A escala de ${formatBR(latest.start_date)} a ${formatBR(latest.end_date)} ainda é rascunho: os ${uc.memberPlural} não a enxergam.`,
       label: "Publicar escala",
       action: `irParaPublicarEscala(${latest.id})`,
       tone: "urgent",
@@ -812,7 +1024,7 @@ function computeNextAction() {
         key: "links",
         step: 5,
         title: "Envie a escala para o celular da equipe",
-        desc: `${noLink} de ${crew.length} frentista(s) ainda não receberam o link pessoal (pode mandar pelo WhatsApp).`,
+        desc: `${noLink} de ${crew.length} ${uc.memberCountUnit} ainda não receberam o link pessoal (pode mandar pelo WhatsApp).`,
         label: "Enviar links",
         action: "abrirModalAppEquipe()",
         tone: "urgent",
@@ -824,7 +1036,7 @@ function computeNextAction() {
         key: "requests",
         step: 6,
         title: `Responda ${pendingRequests} pedido(s) da equipe`,
-        desc: "Frentistas pediram folga, troca ou férias pelo celular.",
+        desc: `${uc.memberCapitalPlural} pediram folga, troca ou férias pelo celular.`,
         label: "Ver pedidos",
         action: "abrirSolicitacoesEquipe()",
         tone: "urgent",
@@ -836,7 +1048,7 @@ function computeNextAction() {
         key: "acks",
         step: 6,
         title: "Acompanhe quem já viu a escala",
-        desc: `${pendingAcks} frentista(s) ainda não confirmaram que viram a escala publicada.`,
+        desc: `${pendingAcks} ${uc.memberCountUnit} ainda não confirmaram que viram a escala publicada.`,
         label: "Ver confirmações",
         action: "abrirModalAppEquipe()",
         tone: "calm",
@@ -946,12 +1158,13 @@ function navigateTo(view) {
 
   const stObj = stations.find((s) => s.id === currentStationId);
   const stName = stObj ? stObj.name : "Posto";
+  const uc = getUnitCopy();
   const titles = {
     overview: ["Início & Fluxo", `Resumo operacional e próximos passos • ${stName}`],
     wizard: ["Nova Escala", `Assistente passo a passo CLT 5x2 • ${stName}`],
     schedule: ["Escala & Mural", `Visualização, auditoria legal, impressão e CSV • ${stName}`],
     absences: ["Férias & Atestados", `Férias parceláveis futuras e atestados na escala vigente • ${stName}`],
-    team: ["Equipe & Turnos", `Cadastro estrutural de turnos e frentistas • ${stName}`],
+    team: ["Equipe & Turnos", `${uc.teamSubtitle} • ${stName}`],
     history: ["Histórico de Escalas", `Escalas salvas e viradas consecutivas • ${stName}`],
     admin: ["Postos & Usuários", "Administração dos postos e perfis de acesso da organização"],
     superadmin: ["Painel Superadmin", "Controle global de contas, campanhas promocionais, parâmetros e termos legais"],
@@ -961,6 +1174,7 @@ function navigateTo(view) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSubtitle").textContent = sub;
 
+  syncUnitTypeUI();
   renderNextActionBar(view);
 
   if (view === "overview") renderOverview();
@@ -2465,6 +2679,11 @@ async function trocarPosto() {
     return;
   }
   const data = await res.json();
+  const stInList = stations.find((s) => s.id === currentStationId);
+  if (stInList && data.unit_type) {
+    stInList.unit_type = data.unit_type;
+    if ("parent_station_id" in data) stInList.parent_station_id = data.parent_station_id;
+  }
 
   shifts = (data.shifts || []).map(normalizeShiftObj);
   persistedShifts = shifts.map((s) => ({ ...s }));
@@ -2494,6 +2713,7 @@ async function trocarPosto() {
   }
 
   await onPeriodChange(false);
+  syncUnitTypeUI();
   renderShifts();
   renderEmployees();
   renderSchedulePicker();
@@ -2766,14 +2986,14 @@ function renderOverview() {
         ? `${savedShifts.length} turno(s) ativo(s): ${savedShifts.map((s) => `${s.name} (${s.start_hhmm}-${s.end_hhmm})`).join(", ")}.`
         : hasUnsavedDraftShifts
           ? "Turnos em rascunho aguardando salvamento. Salve em Equipe & Turnos ou pelo assistente para concluir esta etapa."
-          : "Cadastre ao menos 1 turno com horários e mínimo de frentistas (manualmente ou pelo assistente).",
+          : `Cadastre ao menos 1 turno com horários e mínimo de ${getUnitCopy().memberPlural} (manualmente ou pelo assistente).`,
       actionLabel: canEditCurrent() ? (savedShifts.length ? "Ajustar turnos" : "Cadastrar turnos") : null,
       action: () => navigateTo("team"),
     },
     {
       done: employees.length >= Math.max(2, savedCap.totalDailyStaff),
-      title: "3. Equipe de frentistas pronta",
-      desc: `${employees.length} frentista(s) cadastrado(s) (${menCount}H / ${womenCount}M).`,
+      title: `3. Equipe de ${getUnitCopy().memberPlural} pronta`,
+      desc: `${employees.length} ${getUnitCopy().memberCountUnit} cadastrado(s) (${menCount}H / ${womenCount}M).`,
       actionLabel: canEditCurrent() ? "Gerenciar equipe" : null,
       action: () => navigateTo("team"),
     },
@@ -3170,12 +3390,13 @@ function validateTeamSetup(checkRules = false) {
     }
   }
 
+  const uc = getUnitCopy();
   if (!employees.length) {
-    errors.push("Cadastre ao menos 1 frentista na equipe antes de gerar a escala.");
+    errors.push(`Cadastre ao menos 1 ${uc.memberSingular} na equipe antes de gerar a escala.`);
   }
   for (const emp of employees) {
     if (!String(emp.name || "").trim()) {
-      errors.push("Todos os frentistas precisam ter o nome preenchido.");
+      errors.push(`Todos os ${uc.memberPlural} precisam ter o nome preenchido.`);
       break;
     }
   }
@@ -3185,11 +3406,11 @@ function validateTeamSetup(checkRules = false) {
       const empReg = emp.work_regime || "5x2";
       if (emp.fixed_shift) {
         if (!seenShiftNames.has(emp.fixed_shift)) {
-          errors.push(`Frentista "${emp.name}" está em turno fixo inexistente ("${emp.fixed_shift}").`);
+          errors.push(`${uc.memberCapitalSingular} "${emp.name}" está em turno fixo inexistente ("${emp.fixed_shift}").`);
         } else {
           const sh = shiftMap.get(emp.fixed_shift);
           if (sh && (sh.regime || "5x2") !== empReg) {
-            errors.push(`Frentista "${emp.name}" (${empReg}) não pode ter turno fixo "${emp.fixed_shift}" (${sh.regime || "5x2"}). Ajuste o regime ou o turno.`);
+            errors.push(`${uc.memberCapitalSingular} "${emp.name}" (${empReg}) não pode ter turno fixo "${emp.fixed_shift}" (${sh.regime || "5x2"}). Ajuste o regime ou o turno.`);
           } else if (sh && sh.role_tag && !isEmpEligibleForShiftClient(emp, sh)) {
             errors.push(`"${emp.name}" não possui o cargo "${sh.role_tag}" exigido pelo turno fixo "${emp.fixed_shift}".`);
           }
@@ -3202,12 +3423,12 @@ function validateTeamSetup(checkRules = false) {
   if (shifts.length && employees.length) {
     if (cap.shortfall5 > 0) {
       warnings.push(
-        `Faltam ${cap.shortfall5} frentista(s) para cobrir as folgas da escala 5x2: hoje há ${cap.emps5Count}, e são necessários pelo menos ${cap.rec5Total}.`
+        `Faltam ${cap.shortfall5} ${uc.memberCountUnit} para cobrir as folgas da escala 5x2: hoje há ${cap.emps5Count}, e são necessários pelo menos ${cap.rec5Total}.`
       );
     }
     if (cap.shortfall12 > 0) {
       warnings.push(
-        `Faltam ${cap.shortfall12} frentista(s) na escala 12x36: hoje há ${cap.emps12Count}, e são necessários pelo menos ${cap.rec12Total} (na 12x36 cada plantão precisa de 2 pessoas revezando).`
+        `Faltam ${cap.shortfall12} ${uc.memberCountUnit} na escala 12x36: hoje há ${cap.emps12Count}, e são necessários pelo menos ${cap.rec12Total} (na 12x36 cada plantão precisa de 2 pessoas revezando).`
       );
     }
 
@@ -3217,7 +3438,7 @@ function validateTeamSetup(checkRules = false) {
       if (st.regime === "12x36") {
         if (availableForShift < st.recommendedForShift) {
           warnings.push(
-            `Turno 12x36 "${st.name}": exige ${st.minStaff} frentista(s)/dia (mínimo absoluto: ${st.recommendedForShift} frentistas em 12x36 para alternar 12h/36h), mas dispõe de ${availableForShift}.`
+            `Turno 12x36 "${st.name}": exige ${st.minStaff} ${uc.memberCountUnit}/dia (mínimo absoluto: ${st.recommendedForShift} ${uc.memberPlural} em 12x36 para alternar 12h/36h), mas dispõe de ${availableForShift}.`
           );
         } else if (st.recommendedForShift > 0 && availableForShift === st.recommendedForShift) {
           warnings.push(
@@ -3226,23 +3447,23 @@ function validateTeamSetup(checkRules = false) {
         }
         if (st.intrajornadaMode === "granted" && (+(shiftMap.get(st.name)?.break_minutes) || 0) > 0 && st.minStaff === 1) {
           warnings.push(
-            `Turno 12x36 "${st.name}" tem 1 frentista/dia com intervalo concedido — garanta rendição externa ou altere o intervalo para "Indenizado (+50%)".`
+            `Turno 12x36 "${st.name}" tem 1 ${uc.memberSingular}/dia com intervalo concedido — garanta rendição externa ou altere o intervalo para "Indenizado (+50%)".`
           );
         }
       } else {
         if (availableForShift < st.maxMinStaff) {
           warnings.push(
-            `Turno "${st.name}": exige até ${st.maxMinStaff} frentista(s) no dia de maior mínimo, mas só dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} em turno variável 5x2).`
+            `Turno "${st.name}": exige até ${st.maxMinStaff} ${uc.memberCountUnit} no dia de maior mínimo, mas só dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} em turno variável 5x2).`
           );
         } else if (availableForShift < st.recommendedForShift) {
           warnings.push(
-            `Turno "${st.name}": precisa de ${st.minMinStaff !== st.maxMinStaff ? `${st.minMinStaff}–${st.maxMinStaff}` : st.minStaff} frentista(s)/dia (mínimo recomendado: ${st.recommendedForShift} cadastrados para cobrir folgas 5x2), mas hoje dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} variável(is)).`
+            `Turno "${st.name}": precisa de ${st.minMinStaff !== st.maxMinStaff ? `${st.minMinStaff}–${st.maxMinStaff}` : st.minStaff} ${uc.memberCountUnit}/dia (mínimo recomendado: ${st.recommendedForShift} cadastrados para cobrir folgas 5x2), mas hoje dispõe de ${availableForShift} (${st.fixedCount} fixo(s) + ${poolVar} variável(is)).`
           );
         } else if (st.sundayMinStaff >= 2 && poolVar === 0 && st.fixedCount === st.recommendedForShift && st.fixedWomen > 0) {
           const sunCapacity = (st.fixedCount - st.fixedWomen) * (2 / 3) + st.fixedWomen * 0.5;
           if (sunCapacity < st.sundayMinStaff - 0.01) {
             warnings.push(
-              `Turno "${st.name}" (rodízio de domingos): com ${st.fixedCount} fixos incluindo ${st.fixedWomen} mulher(es) (regra 1x1 nos domingos), pode faltar cobertura em algum domingo. Considere +1 frentista ou colocar alguém em turno variável.`
+              `Turno "${st.name}" (rodízio de domingos): com ${st.fixedCount} fixos incluindo ${st.fixedWomen} mulher(es) (regra 1x1 nos domingos), pode faltar cobertura em algum domingo. Considere +1 ${uc.memberSingular} ou colocar alguém em turno variável.`
             );
           }
         }
@@ -3253,7 +3474,7 @@ function validateTeamSetup(checkRules = false) {
     const allow8hRev = checkRules ? document.getElementById("allow8hRevezamento")?.checked : false;
     if (cap.var5 > 0 && cap.stats5.length >= 2 && hasNightLongShift5 && !allow8hRev) {
       warnings.push(
-        `Há turno que passa das 22h com mais de 6h: os ${cap.var5} frentista(s) em rodízio não poderão ser colocados nele. Dê turno fixo a alguns, ou ligue "Rodízio com turno da noite de até 8 horas" na Etapa 4 se a convenção do sindicato permitir.`
+        `Há turno que passa das 22h com mais de 6h: os ${cap.var5} ${uc.memberCountUnit} em rodízio não poderão ser colocados nele. Dê turno fixo a alguns, ou ligue "Rodízio com turno da noite de até 8 horas" na Etapa 4 se a convenção do sindicato permitir.`
       );
     }
 
@@ -3276,6 +3497,7 @@ function validateTeamSetup(checkRules = false) {
 }
 
 function buildTeamStatusBannerHtml() {
+  const uc = getUnitCopy();
   const { errors, warnings, capacity: cap } = validateTeamSetup(false);
   const shiftSummaryParts = cap.shiftStats.map(
     (s) => `${esc(s.name)} (<strong>${s.minMinStaff !== s.maxMinStaff ? `${s.minMinStaff}–${s.maxMinStaff}` : s.minStaff}/dia</strong>)`
@@ -3286,28 +3508,29 @@ function buildTeamStatusBannerHtml() {
   const desiredNote = cap.totalWeeklyDesiredExtra > 0
     ? ` <span class="text-teal-800">(+${cap.totalWeeklyDesiredExtra} vaga(s) de reforço desejado/sem conforme disponibilidade)</span>`
     : "";
+  const peakMemberLabel = cap.totalDailyStaff === 1 ? uc.memberSingular : uc.memberPlural;
   const demandLine = cap.shiftStats.length
-    ? `Mínimo obrigatório configurado nos turnos: ${shiftSummaryParts.join(" + ")} = <strong>${cap.totalDailyStaff} frentista${cap.totalDailyStaff === 1 ? "" : "s"} no dia de pico</strong>.${desiredNote}`
+    ? `Mínimo obrigatório configurado nos turnos: ${shiftSummaryParts.join(" + ")} = <strong>${cap.totalDailyStaff} ${peakMemberLabel} no dia de pico</strong>.${desiredNote}`
     : "Nenhum turno cadastrado.";
   const regimeSummaryLabel =
     cap.stats12.length && cap.stats5.length
       ? "Nos regimes configurados (5x2 + 12x36)"
       : cap.stats12.length
-        ? "Na escala 12x36 (2× frentistas/dia por plantão)"
+        ? `Na escala 12x36 (2× ${uc.memberPlural}/dia por plantão)`
         : "Na escala 5x2 (2 folgas/semana por pessoa)";
   const targetLine = cap.recommendedTotal
-    ? `${regimeSummaryLabel}, o mínimo para cobrir estes turnos${cap.variableCount === 0 ? " fixos" : ""} é <strong>${cap.recommendedTotal} frentistas cadastrados</strong>${cap.variableCount === 0 && cap.shiftStats.length > 1 ? ` (${perShiftFixedParts.join(" + ")})` : ""}.`
+    ? `${regimeSummaryLabel}, o mínimo para cobrir estes turnos${cap.variableCount === 0 ? " fixos" : ""} é <strong>${cap.recommendedTotal} ${uc.memberPlural} cadastrados</strong>${cap.variableCount === 0 && cap.shiftStats.length > 1 ? ` (${perShiftFixedParts.join(" + ")})` : ""}.`
     : "";
 
   if (cap.isHighDemandAnomaly) {
     const highNames = cap.highMinStaffShifts.map((s) => `"${esc(s.name)}" (${s.minStaff}/dia)`).join(", ");
     const causeHint = highNames
-      ? `O campo <strong>Frentistas/dia</strong> está muito alto em ${highNames}.`
+      ? `O campo <strong>${uc.memberCapitalPlural}/dia</strong> está muito alto em ${highNames}.`
       : shifts.length > 4
-        ? `Este posto está com <strong>${shifts.length} turnos</strong> cadastrados simultaneamente.`
-        : `A soma dos turnos exige <strong>${cap.totalDailyStaff} frentistas simultâneos por dia</strong>.`;
+        ? `Esta unidade está com <strong>${shifts.length} turnos</strong> cadastrados simultaneamente.`
+        : `A soma dos turnos exige <strong>${cap.totalDailyStaff} ${uc.memberPlural} simultâneos por dia</strong>.`;
     const displayErrors = !employees.length
-      ? errors.filter((e) => !e.includes("Cadastre ao menos 1 frentista"))
+      ? errors.filter((e) => !e.includes(`Cadastre ao menos 1 ${uc.memberSingular}`))
       : errors;
     const extraList = displayErrors.length
       ? `<div class="pt-2 border-t border-red-200 space-y-1 text-red-900">${displayErrors.map((e) => `<div>• ${esc(e)}</div>`).join("")}</div>`
@@ -3328,14 +3551,14 @@ function buildTeamStatusBannerHtml() {
       <div class="rounded-xl border border-red-300 bg-red-50 p-3.5 sm:p-4 space-y-2.5 text-xs text-red-950">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div class="space-y-1">
-            <div class="font-bold uppercase tracking-wider text-red-800">Atenção: configuração incomum nos turnos deste posto</div>
+            <div class="font-bold uppercase tracking-wider text-red-800">Atenção: configuração incomum nos turnos ${uc.unitThis}</div>
             <div>${demandLine}</div>
-            <div>${causeHint} Por isso o cálculo 5x2 resulta em <strong>${cap.recommendedTotal} frentistas</strong>.</div>
-            <div class="text-red-800">Para um posto padrão (Manhã 2/dia + Tarde 2/dia = 4/dia), o mínimo é <strong>6 frentistas</strong>. Se esse valor alto foi salvo por engano, ajuste "Frentistas/dia" nos turnos abaixo ou restaure o padrão.</div>
+            <div>${causeHint} Por isso o cálculo 5x2 resulta em <strong>${cap.recommendedTotal} ${uc.memberPlural}</strong>.</div>
+            <div class="text-red-800">Para um padrão (Manhã 2/dia + Tarde 2/dia = 4/dia), o mínimo é <strong>6 ${uc.memberPlural}</strong>. Se esse valor alto foi salvo por engano, ajuste "${uc.memberCapitalPlural}/dia" nos turnos abaixo ou restaure o padrão.</div>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <button type="button" onclick="restaurarTurnosPadrao(true)" class="bg-red-700 hover:bg-red-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition cursor-pointer">
-              Restaurar Padrão (2 turnos • 2/dia → 6 frentistas)
+              Restaurar Padrão (2 turnos • 2/dia → 6 ${uc.memberPlural})
             </button>
             ${secondaryCreateBtn}
           </div>
@@ -3349,7 +3572,7 @@ function buildTeamStatusBannerHtml() {
     return `
       <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div class="space-y-1 text-xs text-amber-950">
-          <div class="font-bold uppercase tracking-wider text-amber-900">Primeiro passo: defina os turnos do posto</div>
+          <div class="font-bold uppercase tracking-wider text-amber-900">Primeiro passo: defina os turnos ${uc.unitArticleSingular}</div>
           <div>Nenhum turno cadastrado ainda. Carregue o modelo sugerido (<strong>Manhã 05:00–13:00</strong> e <strong>Tarde 13:00–22:00</strong>, editável antes de salvar) ou adicione turnos manualmente.</div>
           <div class="text-amber-800">Nada é gravado no banco antes de você clicar em <strong>Salvar Turnos e Equipe</strong> ou avançar no assistente.</div>
         </div>
@@ -3373,14 +3596,14 @@ function buildTeamStatusBannerHtml() {
     return `
       <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div class="space-y-1 text-xs text-amber-950">
-          <div class="font-bold uppercase tracking-wider text-amber-900">Primeiro acesso deste posto</div>
+          <div class="font-bold uppercase tracking-wider text-amber-900">Primeiro acesso ${uc.unitThis}</div>
           <div>${demandLine}</div>
           ${targetLine ? `<div>${targetLine}</div>` : ""}
           <div class="text-amber-800">Crie a equipe inicial em 1 clique e depois edite os nomes, gêneros e turnos como preferir.</div>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
           <button type="button" onclick="criarEquipeInicialRecomendada()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer">
-            + Criar Equipe Inicial (${createCount} frentistas)
+            + Criar Equipe Inicial (${createCount} ${uc.memberPlural})
           </button>
           <button type="button" onclick="addEmployee()" class="bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg transition cursor-pointer">
             + Apenas 1
@@ -3402,13 +3625,13 @@ function buildTeamStatusBannerHtml() {
   if (warnings.length) {
     const completeBtn =
       cap.shortfallTotal > 0
-        ? `<button type="button" onclick="completarEquipeRecomendada()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition cursor-pointer shrink-0">+ Completar até ${cap.recommendedTotal} frentistas</button>`
+        ? `<button type="button" onclick="completarEquipeRecomendada()" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition cursor-pointer shrink-0">+ Completar até ${cap.recommendedTotal} ${uc.memberPlural}</button>`
         : "";
     return `
       <div class="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2">
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div class="space-y-0.5">
-            <div class="font-bold text-amber-900">Resumo de capacidade (${shifts.length} turno(s) • ${employees.length} frentista(s): ${cap.fixedTotalCount} fixo(s), ${cap.variableCount} variável(is))</div>
+            <div class="font-bold text-amber-900">Resumo de capacidade (${shifts.length} turno(s) • ${employees.length} ${uc.memberCountUnit}: ${cap.fixedTotalCount} fixo(s), ${cap.variableCount} variável(is))</div>
             <div>${demandLine}</div>
             ${targetLine ? `<div>${targetLine}</div>` : ""}
           </div>
@@ -3423,7 +3646,7 @@ function buildTeamStatusBannerHtml() {
 
   return `
     <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs text-emerald-950 space-y-0.5">
-      <div class="font-bold text-emerald-900">Turnos e equipe prontos (${shifts.length} turno(s) • ${employees.length} frentista(s): ${cap.fixedTotalCount} fixo(s), ${cap.variableCount} variável(is))</div>
+      <div class="font-bold text-emerald-900">Turnos e equipe prontos (${shifts.length} turno(s) • ${employees.length} ${uc.memberCountUnit}: ${cap.fixedTotalCount} fixo(s), ${cap.variableCount} variável(is))</div>
       <div>${demandLine} Equipe suficiente para fechar a escala 5x2.${teamDirty ? " Há alterações pendentes (serão salvas ao avançar)." : ""}</div>
     </div>
   `;
@@ -6239,6 +6462,7 @@ function markTeamDirty() {
 }
 
 function updateTeamDirtyUI() {
+  const uc = getUnitCopy();
   const badge = document.getElementById("teamDirtyBadge");
   if (badge) badge.classList.toggle("hidden", !teamDirty);
   const men = employees.filter((e) => e.gender === "M").length;
@@ -6246,7 +6470,7 @@ function updateTeamDirtyUI() {
   const fixedCnt = employees.filter((e) => !!e.fixed_shift).length;
   const varCnt = employees.length - fixedCnt;
   const stats = document.getElementById("teamStatsLine");
-  if (stats) stats.textContent = `${shifts.length} turno(s) • ${employees.length} frentista(s) (${men}H / ${women}M • ${fixedCnt} fixo, ${varCnt} variável)`;
+  if (stats) stats.textContent = `${shifts.length} turno(s) • ${employees.length} ${uc.memberCountUnit} (${men}H / ${women}M • ${fixedCnt} fixo, ${varCnt} variável)`;
   const wizShiftCnt = document.getElementById("wizShiftCount");
   if (wizShiftCnt) wizShiftCnt.textContent = shifts.length;
   const wizEmpCnt = document.getElementById("wizEmpCount");
@@ -6524,6 +6748,7 @@ function setEmployeeShiftMode(idx, mode) {
 }
 
 function buildShiftCardsHtml() {
+  const uc = getUnitCopy();
   if (!shifts.length) {
     return `
       <div class="p-4 rounded-xl border border-dashed border-slate-300 bg-white text-center space-y-2.5">
@@ -6687,14 +6912,14 @@ function buildShiftCardsHtml() {
               }
               <div>
                 <label class="block text-[10px] font-semibold ${isHigh ? "text-red-700" : "text-slate-600"} uppercase mb-0.5"
-                  title="Quantidade mínima obrigatória de frentistas trabalhando ao mesmo tempo neste turno por dia">
+                  title="Quantidade mínima obrigatória de ${uc.memberPlural} trabalhando ao mesmo tempo neste turno por dia">
                   Mínimo/dia${isHigh ? " (Alto!)" : ""}
                 </label>
                 <div class="inline-flex items-center rounded-lg border ${isHigh ? "border-red-400 bg-white" : "border-slate-300 bg-white"} overflow-hidden">
                   <button type="button" onclick="stepShiftMinStaff(${idx}, -1)" title="Diminuir"
                     class="px-2 py-1 text-slate-700 hover:bg-slate-100 font-bold cursor-pointer select-none">&minus;</button>
                   <input type="number" min="${minStaff === 0 ? 0 : 1}" max="50" onwheel="this.blur()" onfocus="this.select()"
-                    title="Frentistas trabalhando neste turno por dia (mínimo obrigatório)"
+                    title="${uc.memberCapitalPlural} trabalhando neste turno por dia (mínimo obrigatório)"
                     class="w-11 border-x border-slate-200 py-1 text-center font-bold ${isHigh ? "text-red-700" : "text-slate-900"} outline-none"
                     value="${minStaff}" onchange="updateShiftNumber(${idx}, 'min_staff', this.value, ${minStaff === 0 ? 0 : 1}, 50)" />
                   <button type="button" onclick="stepShiftMinStaff(${idx}, 1)" title="Aumentar"
@@ -6724,7 +6949,7 @@ function buildShiftCardsHtml() {
               ? `<div class="pt-1.5 border-t border-slate-200/70 flex flex-wrap items-center gap-2">
                   <label class="text-[10px] font-semibold text-slate-600 uppercase shrink-0">Cargo/função (opc.)</label>
                   <input type="text" list="roleSuggestionsList" maxlength="60"
-                    placeholder="Qualquer (ex.: Caixa, Cozinha)"
+                    placeholder="${esc(uc.shiftRolePlaceholder)}"
                     value="${esc(s.role_tag || "")}"
                     data-change-action="shift-role-tag" data-shift-idx="${idx}"
                     class="flex-1 min-w-[140px] border border-slate-300 rounded-lg px-2 py-1 bg-white text-xs text-slate-800 outline-none focus:border-teal-600" />
@@ -6747,6 +6972,7 @@ function buildShiftCardsHtml() {
 }
 
 function renderShifts() {
+  syncUnitTypeUI();
   updateTeamDirtyUI();
   syncRolesToggleUI();
   syncRoleSuggestionsDatalist();
@@ -6796,10 +7022,12 @@ function updateEmpCpf(idx, inputEl) {
 }
 
 function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
+  const uc = getUnitCopy();
   const showRoles = isRolesUiActive();
+  const compactRoles = showRoles && includeAbsencesCol;
   const emptyColspan = (includeAbsencesCol ? 8 : 5) + (showRoles ? 1 : 0);
   if (!rows.length) {
-    return `<tr><td colspan="${emptyColspan}" class="py-6 text-center text-slate-400">Nenhum frentista cadastrado. Clique em "+ Frentista".</td></tr>`;
+    return `<tr><td colspan="${emptyColspan}" class="py-6 text-center text-slate-400">${esc(uc.emptyMembersText)}</td></tr>`;
   }
   return rows
     .map(({ e, idx }) => {
@@ -6811,59 +7039,57 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
       const absCount = (e.absences || []).length;
       const roleCell = showRoles
         ? `<td class="py-1.5 pr-2">
-            <div class="flex flex-col gap-1 min-w-[108px]">
+            <div class="flex flex-col gap-1 ${compactRoles ? "w-[112px]" : "min-w-[108px]"}">
               <input type="text" list="roleSuggestionsList" maxlength="60"
-                placeholder="Cargo principal"
+                placeholder="${esc(uc.primaryRolePlaceholder)}"
                 value="${esc(e.primary_role || "")}"
                 data-change-action="emp-primary-role" data-emp-idx="${idx}"
-                class="w-full border border-slate-300 rounded-lg px-2 py-1 bg-white text-[11px] font-medium outline-none focus:border-teal-600" />
+                class="w-full border border-slate-300 rounded-lg ${compactRoles ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-[11px]"} bg-white font-medium outline-none focus:border-teal-600" />
               <input type="text" maxlength="200"
-                placeholder="Outros cargos (vírgula)"
+                placeholder="${esc(compactRoles ? "Outros (vírgula)" : uc.allowedRolesPlaceholder)}"
                 title="Cargos adicionais autorizados para folguista polivalente (separe por vírgula)"
                 value="${esc((e.allowed_roles || []).join(", "))}"
                 data-change-action="emp-allowed-roles" data-emp-idx="${idx}"
-                class="w-full border border-slate-200 rounded-lg px-2 py-0.5 bg-slate-50 text-[10px] text-slate-700 outline-none focus:border-teal-600 focus:bg-white" />
+                class="w-full border border-slate-200 rounded-lg ${compactRoles ? "px-1.5 py-0.5" : "px-2 py-0.5"} bg-slate-50 text-[10px] text-slate-700 outline-none focus:border-teal-600 focus:bg-white" />
             </div>
           </td>`
         : "";
       const absCell = includeAbsencesCol
         ? `<td class="py-1.5 pr-2">
-            <button type="button" data-click-action="employee-absences" data-emp-id="${esc(e.id)}" class="px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
-              Férias / Atest. (${absCount})
+            <button type="button" data-click-action="employee-absences" data-emp-id="${esc(e.id)}" title="Férias, folgas solicitadas e atestados" class="${compactRoles ? "px-1.5 py-1 text-[10px] whitespace-nowrap" : "px-2.5 py-1 text-[11px]"} rounded-lg border cursor-pointer ${absCount > 0 ? "bg-amber-100 border-amber-300 text-amber-900 font-semibold" : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"}">
+              ${compactRoles ? `Férias/At. (${absCount})` : `Férias / Atest. (${absCount})`}
             </button>
           </td>`
         : "";
       const cpfOk = isValidCpfClient(e.cpf || "");
       const idCols = includeAbsencesCol
         ? `<td class="py-1.5 pr-2">
-            <input class="w-28 border ${cpfOk ? "border-slate-300 bg-white" : "border-red-400 bg-red-50"} rounded-lg px-2 py-1 font-mono text-[11px]"
+            <input class="${compactRoles ? "w-[96px] px-1 py-1 text-[10px]" : "w-28 px-2 py-1 text-[11px]"} border ${cpfOk ? "border-slate-300 bg-white" : "border-red-400 bg-red-50"} rounded-lg font-mono"
               placeholder="000.000.000-00" maxlength="14" value="${esc(formatCpfDisplay(e.cpf || ""))}"
               oninput="updateEmpCpf(${idx}, this)" title="${cpfOk ? "CPF opcional para integração eSocial/Folha/REP-P" : "CPF inválido"}" />
           </td>
           <td class="py-1.5 pr-2">
-            <input class="w-20 border border-slate-300 rounded-lg px-2 py-1 bg-white font-mono text-[11px]"
-              placeholder="Opcional" maxlength="40" value="${esc(e.registration_code || "")}"
+            <input class="${compactRoles ? "w-[52px] px-1 py-1 text-[10px]" : "w-20 px-2 py-1 text-[11px]"} border border-slate-300 rounded-lg bg-white font-mono"
+              placeholder="Opc." maxlength="40" value="${esc(e.registration_code || "")}"
               onchange="employees[${idx}].registration_code=this.value.trim(); markTeamDirty();" />
           </td>`
         : "";
-      return `<tr class="border-b border-slate-100 hover:bg-slate-50/70">
-        <td class="py-1.5 pr-2"><input class="w-full min-w-[110px] border border-slate-300 rounded-lg px-2 py-1 bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value.trim(); markTeamDirty(); renderExternalContinuityPanel();" /></td>
-        ${idCols}
-        <td class="py-1.5 pr-2">
-          <select class="border border-slate-300 rounded-lg px-1.5 py-1 bg-white" onchange="employees[${idx}].gender=this.value; markTeamDirty(); renderExternalContinuityPanel();">
-            <option value="M" ${e.gender === "M" ? "selected" : ""}>M</option>
-            <option value="F" ${e.gender === "F" ? "selected" : ""}>F</option>
-          </select>
-        </td>
-        <td class="py-1.5 pr-2">
-          <select class="border rounded-lg px-1.5 py-1 text-[11px] font-bold ${is12 ? "border-indigo-300 bg-indigo-100 text-indigo-900" : "border-slate-300 bg-white text-slate-700"}"
-            onchange="setEmployeeRegime(${idx}, this.value)" title="Art. 59-A CLT: mantenha acordo individual escrito ou CCT arquivado no RH para frentistas 12x36.">
-            <option value="5x2" ${!is12 ? "selected" : ""}>5x2</option>
-            <option value="12x36" ${is12 ? "selected" : ""}>12x36</option>
-          </select>
-        </td>
-        <td class="py-1.5 pr-2">
-          <div class="flex items-center gap-1">
+      const shiftModeCell = compactRoles
+        ? `<div class="flex flex-col gap-1 w-[102px]">
+            <select class="w-full border border-slate-300 rounded-lg px-1 py-0.5 text-[10px] font-semibold ${e.fixed_shift ? "bg-teal-50 text-teal-900 border-teal-300" : "bg-amber-50 text-amber-900 border-amber-300"}"
+              onchange="setEmployeeShiftMode(${idx}, this.value)" title="Fixo: trabalha sempre no turno escolhido. Variável: pode alternar turnos do mesmo regime respeitando CLT.">
+              <option value="fixed" ${e.fixed_shift ? "selected" : ""}>Fixo</option>
+              <option value="variable" ${!e.fixed_shift ? "selected" : ""}>Variável</option>
+            </select>
+            ${
+              e.fixed_shift
+                ? `<select class="w-full border border-slate-300 rounded-lg px-1 py-0.5 bg-white text-[10px]" onchange="employees[${idx}].fixed_shift = this.value; markTeamDirty(); renderExternalContinuityPanel();">
+                    ${compatShifts.map((s) => `<option value="${esc(s.name)}" ${e.fixed_shift === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
+                  </select>`
+                : `<span class="text-[10px] text-slate-500 italic px-1 truncate">Qualquer ${esc(reg)}</span>`
+            }
+          </div>`
+        : `<div class="flex items-center gap-1">
             <select class="border border-slate-300 rounded-lg px-1.5 py-1 text-[11px] font-semibold ${e.fixed_shift ? "bg-teal-50 text-teal-900 border-teal-300" : "bg-amber-50 text-amber-900 border-amber-300"}"
               onchange="setEmployeeShiftMode(${idx}, this.value)" title="Fixo: trabalha sempre no turno escolhido. Variável: pode alternar turnos do mesmo regime respeitando CLT.">
               <option value="fixed" ${e.fixed_shift ? "selected" : ""}>Fixo</option>
@@ -6876,11 +7102,29 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
                   </select>`
                 : `<span class="text-[11px] text-slate-500 italic px-1">Qualquer ${esc(reg)}</span>`
             }
-          </div>
+          </div>`;
+      return `<tr class="border-b border-slate-100 hover:bg-slate-50/70">
+        <td class="py-1.5 pr-2"><input class="w-full ${compactRoles ? "min-w-[82px] px-1.5 py-1 text-[11px]" : "min-w-[110px] px-2 py-1"} border border-slate-300 rounded-lg bg-white font-medium" value="${esc(e.name)}" onchange="employees[${idx}].name=this.value.trim(); markTeamDirty(); renderExternalContinuityPanel();" /></td>
+        ${idCols}
+        <td class="py-1.5 pr-2">
+          <select class="border border-slate-300 rounded-lg ${compactRoles ? "px-1 py-1 text-[11px]" : "px-1.5 py-1"} bg-white" onchange="employees[${idx}].gender=this.value; markTeamDirty(); renderExternalContinuityPanel();">
+            <option value="M" ${e.gender === "M" ? "selected" : ""}>M</option>
+            <option value="F" ${e.gender === "F" ? "selected" : ""}>F</option>
+          </select>
+        </td>
+        <td class="py-1.5 pr-2">
+          <select class="border rounded-lg ${compactRoles ? "px-1 py-1 text-[10px]" : "px-1.5 py-1 text-[11px]"} font-bold ${is12 ? "border-indigo-300 bg-indigo-100 text-indigo-900" : "border-slate-300 bg-white text-slate-700"}"
+            onchange="setEmployeeRegime(${idx}, this.value)" title="Art. 59-A CLT: mantenha acordo individual escrito ou CCT arquivado no RH para ${uc.memberPlural} 12x36.">
+            <option value="5x2" ${!is12 ? "selected" : ""}>5x2</option>
+            <option value="12x36" ${is12 ? "selected" : ""}>12x36</option>
+          </select>
+        </td>
+        <td class="py-1.5 pr-2">
+          ${shiftModeCell}
         </td>
         ${roleCell}
         ${absCell}
-        <td class="py-1.5 text-right"><button type="button" onclick="confirmarRemoverFrentista(${idx})" title="Remover frentista" class="text-red-500 hover:text-red-700 font-bold text-base leading-none cursor-pointer">&times;</button></td>
+        <td class="py-1.5 text-right"><button type="button" onclick="confirmarRemoverFrentista(${idx})" title="${esc(uc.removeMemberTitle)}" class="text-red-500 hover:text-red-700 font-bold text-base leading-none cursor-pointer">&times;</button></td>
       </tr>`;
     })
     .join("");
@@ -6888,6 +7132,7 @@ function buildEmployeeRowsHtml(rows, includeAbsencesCol = true) {
 
 function renderEmployees() {
   document.getElementById("empCount").textContent = employees.length;
+  syncUnitTypeUI();
   updateTeamDirtyUI();
   syncRolesToggleUI();
   syncRoleSuggestionsDatalist();
@@ -6914,12 +7159,13 @@ function renderEmployees() {
 function confirmarRemoverFrentista(idx) {
   const emp = employees[idx];
   if (!emp) return;
+  const uc = getUnitCopy();
 
   const rosterEntry = latestScheduleRoster?.employees?.find((r) => r.id === emp.id && r.days_worked > 0);
   if (rosterEntry) {
     openConfirmModal({
-      title: `Excluir frentista "${emp.name}"?`,
-      message: `Atenção: "${emp.name}" está alocado(a) na escala em curso (${formatBR(latestScheduleRoster.start_date)} a ${formatBR(latestScheduleRoster.end_date)}) com ${rosterEntry.days_worked} dia(s) de trabalho. Excluir este frentista vai gerar inconsistências de cobertura nessa escala. Após salvar a equipe, abra "Escala & Mural" para ajustar manualmente os turnos afetados ou gerar uma nova escala.`,
+      title: `Excluir ${uc.memberSingular} "${emp.name}"?`,
+      message: `Atenção: "${emp.name}" está alocado(a) na escala em curso (${formatBR(latestScheduleRoster.start_date)} a ${formatBR(latestScheduleRoster.end_date)}) com ${rosterEntry.days_worked} dia(s) de trabalho. Excluir este ${uc.memberSingular} vai gerar inconsistências de cobertura nessa escala. Após salvar a equipe, abra "Escala & Mural" para ajustar manualmente os turnos afetados ou gerar uma nova escala.`,
       confirmLabel: "Excluir mesmo assim",
       danger: true,
       onConfirm: () => {
@@ -7002,6 +7248,7 @@ function pickLeastCoveredShiftName() {
 }
 
 function addEmployee(preferredShift = undefined) {
+  const uc = getUnitCopy();
   const n = employees.length + 1;
   const chosenObj =
     preferredShift !== undefined
@@ -7011,7 +7258,7 @@ function addEmployee(preferredShift = undefined) {
   const regChoice = chosenObj?.regime || "5x2";
   employees.push({
     id: `E${Date.now()}_${n}_${Math.floor(Math.random() * 1000)}`,
-    name: `Frentista ${n}`,
+    name: `${uc.memberCapitalSingular} ${n}`,
     gender: "M",
     fixed_shift: shiftChoice,
     work_regime: regChoice,
@@ -7030,6 +7277,7 @@ function addEmployee(preferredShift = undefined) {
 }
 
 function criarEquipeInicialRecomendada(confirmed = false) {
+  const uc = getUnitCopy();
   if (!shifts.length) {
     shifts.push(
       normalizeShiftObj({ name: "Manhã", start_hhmm: "05:00", end_hhmm: "13:00", break_minutes: 60, min_staff: 2, regime: "5x2", intrajornada_mode: "granted" }),
@@ -7041,9 +7289,9 @@ function criarEquipeInicialRecomendada(confirmed = false) {
   const toAdd = Math.max(0, target - employees.length);
   if (toAdd > 12 && !confirmed) {
     openConfirmModal({
-      title: `Confirmar criação de ${toAdd} frentistas?`,
-      message: `Os turnos atuais exigem ${cap.totalDailyStaff} frentistas trabalhando por dia (mínimo de ${target} cadastrados). Se esse valor for alto por engano, cancele e ajuste o campo "Frentistas/dia" em cada turno ou clique em "Padrão". Deseja realmente criar ${toAdd} frentistas?`,
-      confirmLabel: `Sim, criar ${toAdd} frentistas`,
+      title: `Confirmar criação de ${toAdd} ${uc.memberPlural}?`,
+      message: `Os turnos atuais exigem ${cap.totalDailyStaff} ${uc.memberPlural} trabalhando por dia (mínimo de ${target} cadastrados). Se esse valor for alto por engano, cancele e ajuste o campo "${uc.memberCapitalPlural}/dia" em cada turno ou clique em "Padrão". Deseja realmente criar ${toAdd} ${uc.memberPlural}?`,
+      confirmLabel: `Sim, criar ${toAdd} ${uc.memberPlural}`,
       onConfirm: () => criarEquipeInicialRecomendada(true),
     });
     return;
@@ -7053,7 +7301,7 @@ function criarEquipeInicialRecomendada(confirmed = false) {
     const picked = pickLeastCoveredShift();
     employees.push({
       id: `E${Date.now()}_${n}_${i}`,
-      name: `Frentista ${n}`,
+      name: `${uc.memberCapitalSingular} ${n}`,
       gender: "M",
       fixed_shift: picked?.name || null,
       work_regime: picked?.regime || "5x2",
@@ -7069,18 +7317,19 @@ function criarEquipeInicialRecomendada(confirmed = false) {
   syncWizard12x36Section();
   renderShifts();
   renderEmployees();
-  showToast(`Equipe inicial criada com ${employees.length} frentistas distribuídos nos ${shifts.length} turno(s).`, "success");
+  showToast(`Equipe inicial criada com ${employees.length} ${uc.memberPlural} distribuídos nos ${shifts.length} turno(s).`, "success");
 }
 
 function completarEquipeRecomendada(confirmed = false) {
+  const uc = getUnitCopy();
   const cap = computeTeamCapacityAnalysis();
   const toAdd = cap.shortfallTotal;
   if (toAdd <= 0) return;
   if (toAdd > 12 && !confirmed) {
     openConfirmModal({
-      title: `Confirmar adição de ${toAdd} frentistas?`,
-      message: `Os turnos atuais exigem ${cap.totalDailyStaff} frentistas/dia (total recomendado: ${cap.recommendedTotal}). Deseja adicionar ${toAdd} frentistas agora?`,
-      confirmLabel: `Adicionar ${toAdd} frentistas`,
+      title: `Confirmar adição de ${toAdd} ${uc.memberPlural}?`,
+      message: `Os turnos atuais exigem ${cap.totalDailyStaff} ${uc.memberPlural}/dia (total recomendado: ${cap.recommendedTotal}). Deseja adicionar ${toAdd} ${uc.memberPlural} agora?`,
+      confirmLabel: `Adicionar ${toAdd} ${uc.memberPlural}`,
       onConfirm: () => completarEquipeRecomendada(true),
     });
     return;
@@ -7090,7 +7339,7 @@ function completarEquipeRecomendada(confirmed = false) {
     const picked = pickLeastCoveredShift();
     employees.push({
       id: `E${Date.now()}_${n}_${i}`,
-      name: `Frentista ${n}`,
+      name: `${uc.memberCapitalSingular} ${n}`,
       gender: "M",
       fixed_shift: picked?.name || null,
       work_regime: picked?.regime || "5x2",
@@ -7105,7 +7354,7 @@ function completarEquipeRecomendada(confirmed = false) {
   markTeamDirty();
   syncWizard12x36Section();
   renderEmployees();
-  showToast(`${toAdd} frentista(s) adicionado(s) para atingir o mínimo recomendado da escala.`, "success");
+  showToast(`${toAdd} ${uc.memberCountUnit} adicionado(s) para atingir o mínimo recomendado da escala.`, "success");
 }
 
 async function salvarCadastroPosto(silentSuccessToast = false) {
@@ -7266,6 +7515,11 @@ async function refreshStationConfigKeepView() {
   const res = await fetch(`/api/stations/${currentStationId}/config`, noCache);
   if (!res.ok) return;
   const data = await res.json();
+  const stInList = stations.find((s) => s.id === currentStationId);
+  if (stInList && data.unit_type) {
+    stInList.unit_type = data.unit_type;
+    if ("parent_station_id" in data) stInList.parent_station_id = data.parent_station_id;
+  }
   shifts = (data.shifts || []).map(normalizeShiftObj);
   persistedShifts = shifts.map((s) => ({ ...s }));
   employees = (data.employees || []).map((e) => ({
@@ -8203,10 +8457,12 @@ async function carregarAdminDados(options = {}) {
       parentSelect.value = prevParent;
     }
   }
+  syncNewStationUnitTypeUI();
 
   document.getElementById("adminStationsList").innerHTML = stations
     .map((s) => {
       const unitType = s.unit_type || "posto_pista";
+      const memberUnit = unitType === "posto_pista" ? "frentista(s)" : "colaborador(es)";
       const parentSt = s.parent_station_id ? stationById.get(s.parent_station_id) : null;
       const unitBadgeHtml =
         unitType !== "posto_pista"
@@ -8224,7 +8480,7 @@ async function carregarAdminDados(options = {}) {
             ${billingBadge(s.billing_status)}
             ${s.billing_status === "active" && s.integration_auto_send ? `<span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-bold">Auto-Envio ON</span>` : ""}
           </div>
-          <div class="text-[11px] text-slate-500 mt-0.5">${s.emp_count ?? 0} frentista(s) • ${s.schedule_count ?? 0} escala(s) salva(s)${linkedLineHtml}</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">${s.emp_count ?? 0} ${memberUnit} • ${s.schedule_count ?? 0} escala(s) salva(s)${linkedLineHtml}</div>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0 text-xs">
           <button onclick="selecionarPostoEInicio(${s.id})" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer">Abrir</button>
@@ -8292,12 +8548,39 @@ async function carregarAdminDados(options = {}) {
     .join("");
 }
 
+function syncNewStationUnitTypeUI() {
+  const typeEl = document.getElementById("newStationUnitType");
+  const parentWrap = document.getElementById("newStationParentWrap");
+  const parentEl = document.getElementById("newStationParentId");
+  const nameEl = document.getElementById("newStationName");
+  const val = typeEl?.value || "posto_pista";
+  const showParent = val === "conveniencia" || val === "comercio";
+  if (parentWrap) parentWrap.classList.toggle("hidden", !showParent);
+  if (!showParent && parentEl) parentEl.value = "";
+  if (nameEl) {
+    nameEl.placeholder =
+      val === "conveniencia"
+        ? "Nome da Loja (ex: Conveniência Matriz)"
+        : val === "comercio"
+          ? "Nome da Unidade (ex: Loja Centro)"
+          : "Nome do Posto (ex: Posto Rodovia)";
+  }
+}
+
+function syncModalStationUnitTypeUI() {
+  const typeEl = document.getElementById("modStUnitType");
+  const parentWrap = document.getElementById("modStParentWrap");
+  const parentEl = document.getElementById("modStParentId");
+  const val = typeEl?.value || "posto_pista";
+  const showParent = val === "conveniencia" || val === "comercio" || Boolean(parentEl?.value);
+  if (parentWrap) parentWrap.classList.toggle("hidden", !showParent);
+}
+
 function prefillLinkedConveniencia() {
-  const details = document.getElementById("newStationAdvancedDetails");
-  if (details) details.open = true;
   const curSt = stations.find((s) => s.id === currentStationId) || stations.find((s) => (s.unit_type || "posto_pista") === "posto_pista") || stations[0];
   const typeEl = document.getElementById("newStationUnitType");
   if (typeEl) typeEl.value = "conveniencia";
+  syncNewStationUnitTypeUI();
   const parentEl = document.getElementById("newStationParentId");
   if (parentEl && curSt) parentEl.value = String(curSt.id);
   const nameEl = document.getElementById("newStationName");
@@ -8313,10 +8596,10 @@ async function criarPosto() {
   const name = document.getElementById("newStationName").value.trim();
   const code = document.getElementById("newStationCode").value.trim();
   const unit_type = document.getElementById("newStationUnitType")?.value || "posto_pista";
-  const rawParent = document.getElementById("newStationParentId")?.value || "";
+  const rawParent = unit_type === "posto_pista" ? "" : document.getElementById("newStationParentId")?.value || "";
   const parent_station_id = rawParent ? Number(rawParent) : null;
   if (name.length < 2) {
-    showToast("Informe um nome de posto com pelo menos 2 caracteres.", "warning");
+    showToast("Informe um nome de unidade com pelo menos 2 caracteres.", "warning");
     return;
   }
   const payload = { name, code, unit_type };
@@ -8328,18 +8611,17 @@ async function criarPosto() {
   });
   if (!res.ok) {
     const b = await res.json().catch(() => ({}));
-    showToast(extractApiError(b, "Erro ao criar posto."), "error");
+    showToast(extractApiError(b, "Erro ao criar unidade."), "error");
     return;
   }
   document.getElementById("newStationName").value = "";
   document.getElementById("newStationCode").value = "";
   if (document.getElementById("newStationUnitType")) document.getElementById("newStationUnitType").value = "posto_pista";
   if (document.getElementById("newStationParentId")) document.getElementById("newStationParentId").value = "";
-  const details = document.getElementById("newStationAdvancedDetails");
-  if (details) details.open = false;
+  syncNewStationUnitTypeUI();
   await carregarPostos();
   await carregarAdminDados();
-  showToast(`Posto "${name}" criado! Clique em "Abrir" para configurar turnos e equipe.`, "success");
+  showToast(`Unidade "${name}" criada! Clique em "Abrir" para configurar turnos e equipe.`, "success");
 }
 
 function abrirModalEditarPosto(id) {
@@ -8347,7 +8629,7 @@ function abrirModalEditarPosto(id) {
   if (!st) return;
   const curUnitType = st.unit_type || "posto_pista";
   const curParentId = st.parent_station_id || null;
-  const hasCustomUnit = curUnitType !== "posto_pista" || curParentId !== null;
+  const showParentInitially = curUnitType !== "posto_pista" || curParentId !== null;
   const descendantIds = new Set([id]);
   let expanded = true;
   while (expanded) {
@@ -8361,41 +8643,34 @@ function abrirModalEditarPosto(id) {
   }
   const eligibleParents = stations.filter((s) => !descendantIds.has(s.id));
   openGenericModal({
-    title: "Editar Posto",
+    title: "Editar Unidade",
     bodyHtml: `
       <div class="space-y-3">
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">Nome do Posto</label>
+          <label for="modStName" class="block text-xs font-semibold text-slate-700 mb-1">Nome da Unidade</label>
           <input id="modStName" value="${esc(st.name)}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">Sigla (opcional)</label>
+          <label for="modStCode" class="block text-xs font-semibold text-slate-700 mb-1">Sigla (opcional)</label>
           <input id="modStCode" value="${esc(st.code || "")}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600" />
         </div>
-        <details ${hasCustomUnit ? "open" : ""} class="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
-          <summary class="cursor-pointer select-none font-semibold text-slate-600 hover:text-slate-900">
-            Tipo de unidade e vínculo (opcional)
-          </summary>
-          <div class="mt-2.5 space-y-2.5 pt-2 border-t border-slate-200/70">
-            <div>
-              <label for="modStUnitType" class="block text-[11px] font-semibold text-slate-700 mb-1">Tipo de unidade</label>
-              <select id="modStUnitType" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
-                <option value="posto_pista" ${curUnitType === "posto_pista" ? "selected" : ""}>Posto / Pista (padrão)</option>
-                <option value="conveniencia" ${curUnitType === "conveniencia" ? "selected" : ""}>Loja de Conveniência</option>
-                <option value="comercio" ${curUnitType === "comercio" ? "selected" : ""}>Comércio</option>
-              </select>
-            </div>
-            <div>
-              <label for="modStParentId" class="block text-[11px] font-semibold text-slate-700 mb-1">Unidade principal vinculada (opcional)</label>
-              <select id="modStParentId" class="w-full border border-slate-300 bg-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-600">
-                <option value="">Sem vínculo (unidade independente)</option>
-                ${eligibleParents
-                  .map((p) => `<option value="${p.id}" ${curParentId === p.id ? "selected" : ""}>${esc(p.name)}</option>`)
-                  .join("")}
-              </select>
-            </div>
-          </div>
-        </details>
+        <div>
+          <label for="modStUnitType" class="block text-xs font-semibold text-slate-700 mb-1">Tipo de unidade</label>
+          <select id="modStUnitType" data-change-action="modal-station-unit-type" class="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600">
+            <option value="posto_pista" ${curUnitType === "posto_pista" ? "selected" : ""}>Posto de Combustível (Pista)</option>
+            <option value="conveniencia" ${curUnitType === "conveniencia" ? "selected" : ""}>Loja de Conveniência</option>
+            <option value="comercio" ${curUnitType === "comercio" ? "selected" : ""}>Comércio em geral</option>
+          </select>
+        </div>
+        <div id="modStParentWrap" class="${showParentInitially ? "" : "hidden"}">
+          <label for="modStParentId" class="block text-xs font-semibold text-slate-700 mb-1">Vinculada ao posto (opcional)</label>
+          <select id="modStParentId" class="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 text-sm outline-none focus:border-teal-600">
+            <option value="">Sem vínculo (unidade independente)</option>
+            ${eligibleParents
+              .map((p) => `<option value="${p.id}" ${curParentId === p.id ? "selected" : ""}>${esc(p.name)}</option>`)
+              .join("")}
+          </select>
+        </div>
       </div>
     `,
     footerHtml: `
@@ -8420,13 +8695,19 @@ function abrirModalEditarPosto(id) {
     });
     if (!res.ok) {
       const b = await res.json().catch(() => ({}));
-      showToast(extractApiError(b, "Erro ao editar posto."), "error");
+      showToast(extractApiError(b, "Erro ao editar unidade."), "error");
       return;
     }
     closeGenericModal();
     await carregarPostos();
     await carregarAdminDados();
-    showToast("Posto atualizado!", "success");
+    if (id === currentStationId) {
+      if (newUnitType === "posto_pista" && !stationHasConfiguredRoles()) rolesModeEnabled = false;
+      syncUnitTypeUI();
+      renderShifts();
+      renderEmployees();
+    }
+    showToast("Unidade atualizada!", "success");
   };
 }
 
@@ -12678,6 +12959,7 @@ const DELEGATED_CLICK_ACTIONS = {
   "copy-pix": (el) => copiarCodigoPix(el, el.dataset.fieldId),
   "checkout-plan": (el) => abrirCheckoutAsaas(el.dataset.planId, el.dataset.cycle),
   "toggle-roles-mode": () => toggleRolesMode(),
+  "set-station-unit-type": (el) => setCurrentStationUnitType(el.dataset.unitType),
   "prefill-linked-conveniencia": () => prefillLinkedConveniencia(),
   "shift-reinf-preset": (el) => applyShiftReinforcementPreset(Number(el.dataset.shiftIdx), el.dataset.preset),
   "shift-capacity-toggle": (el) => toggleShiftCapacityPanel(Number(el.dataset.shiftIdx)),
@@ -12693,6 +12975,8 @@ const DELEGATED_CHANGE_ACTIONS = {
   "emp-allowed-roles": (el) => updateEmpAllowedRoles(Number(el.dataset.empIdx), el.value),
   "shift-weekday-min": (el) => updateShiftWeekdayMin(Number(el.dataset.shiftIdx), el.dataset.weekday, el.value),
   "shift-weekday-desired": (el) => updateShiftWeekdayDesired(Number(el.dataset.shiftIdx), el.dataset.weekday, el.value),
+  "new-station-unit-type": () => syncNewStationUnitTypeUI(),
+  "modal-station-unit-type": () => syncModalStationUnitTypeUI(),
 };
 
 function _dispatchDelegatedAction(ev, attr, registry) {
