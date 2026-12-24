@@ -1073,7 +1073,7 @@ function computeNextAction() {
 function renderNextActionBar(view = currentView) {
   const bar = document.getElementById("nextActionBar");
   if (!bar) return;
-  const na = view === "wizard" || view === "superadmin" ? null : computeNextAction();
+  const na = isSuperadminUser() || view === "wizard" || view === "superadmin" ? null : computeNextAction();
   if (!na) {
     bar.classList.add("hidden");
     bar.classList.remove("flex");
@@ -1139,9 +1139,13 @@ async function carregarResumoAcessosEquipe() {
 }
 
 function navigateTo(view) {
-  if ((view === "wizard" || view === "team" || view === "absences") && !canEditCurrent()) view = "schedule";
-  if (view === "admin" && !isAdminUser()) view = "overview";
-  if (view === "superadmin" && !isSuperadminUser()) view = "overview";
+  if (isSuperadminUser()) {
+    view = "superadmin";
+  } else {
+    if ((view === "wizard" || view === "team" || view === "absences") && !canEditCurrent()) view = "schedule";
+    if (view === "admin" && !isAdminUser()) view = "overview";
+    if (view === "superadmin") view = "overview";
+  }
   closeCellEditPopover();
   currentView = view;
   toggleMobileSidebar(false);
@@ -1174,7 +1178,7 @@ function navigateTo(view) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSubtitle").textContent = sub;
 
-  syncUnitTypeUI();
+  if (view !== "superadmin") syncUnitTypeUI();
   renderNextActionBar(view);
 
   if (view === "overview") renderOverview();
@@ -2044,7 +2048,7 @@ function renderSidebarOrgCard() {
       btnBill.textContent = "Plano & Assinatura";
     }
   }
-  card.classList.remove("hidden");
+  card.classList.toggle("hidden", isSuperadminUser());
   renderBillingTrialBanners();
 }
 
@@ -2497,18 +2501,38 @@ async function init() {
     return;
   }
 
-  const canEdit = canEditCurrent();
-  const isAdmin = isAdminUser();
   const isSuper = isSuperadminUser();
-  document.getElementById("nav-wizard").classList.toggle("hidden", !canEdit);
+  const canEdit = !isSuper && canEditCurrent();
+  const isAdmin = !isSuper && isAdminUser();
+  document.getElementById("sidebarStationSelector")?.classList.toggle("hidden", isSuper);
+  document.getElementById("navOperationalSection")?.classList.toggle("hidden", isSuper);
+  document.getElementById("nav-wizard")?.classList.toggle("hidden", !canEdit);
   document.getElementById("nav-absences")?.classList.toggle("hidden", !canEdit);
-  document.getElementById("nav-team").classList.toggle("hidden", !canEdit);
-  document.getElementById("navAdminSection").classList.toggle("hidden", !isAdmin);
-  document.getElementById("navSuperadminSection")?.classList.toggle("hidden", !isSuper);
+  document.getElementById("nav-team")?.classList.toggle("hidden", !canEdit);
+  document.getElementById("navAdminSection")?.classList.toggle("hidden", !isAdmin);
+  const navSuperSec = document.getElementById("navSuperadminSection");
+  if (navSuperSec) {
+    navSuperSec.classList.toggle("hidden", !isSuper);
+    navSuperSec.classList.toggle("pt-4", !isSuper);
+    navSuperSec.classList.toggle("pt-1", isSuper);
+  }
+  document.getElementById("btnSidebarSupport")?.classList.toggle("hidden", isSuper);
   document.getElementById("btnQuickMedicalLeave")?.classList.toggle("hidden", !canEdit);
-  document.getElementById("btnToggleManualEdit").classList.toggle("hidden", !canEdit);
+  document.getElementById("btnToggleManualEdit")?.classList.toggle("hidden", !canEdit);
   const ovManageBtn = document.getElementById("ovManageTeamBtn");
   if (ovManageBtn) ovManageBtn.classList.toggle("hidden", !canEdit);
+
+  if (isSuper) {
+    stopBillingStatusPolling();
+    stations = [];
+    currentStationId = null;
+    if (wantsFeedbackDeepLink) {
+      pendingPostLoginFeedbackDeepLink = false;
+      _writeSessionFlag("beta_feedback_deeplink", false);
+    }
+    navigateTo("superadmin");
+    return;
+  }
 
   await carregarPostos();
   if (isAdmin) {
@@ -3138,6 +3162,10 @@ function renderOverview() {
 /* ===================== WIZARD NOVA ESCALA (5 ETAPAS) ===================== */
 
 async function abrirWizardNovaEscala(mode = "auto", customStartISO = null) {
+  if (isSuperadminUser()) {
+    navigateTo("superadmin");
+    return;
+  }
   if (!canEditCurrent()) return;
   clearWizardError();
   navigateTo("wizard");
@@ -8415,6 +8443,10 @@ function getSelectedNewUserStationIds() {
 }
 
 async function selecionarPostoEInicio(stationId) {
+  if (isSuperadminUser()) {
+    navigateTo("superadmin");
+    return;
+  }
   const sel = document.getElementById("stationSelect");
   sel.value = String(stationId);
   currentView = "overview";

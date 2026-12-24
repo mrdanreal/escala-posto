@@ -11,6 +11,12 @@ Categorias: **Adicionado**, **Alterado**, **Corrigido**, **Removido**, **Seguran
 
 ## [Não lançado]
 
+### Alterado
+- **Interface dedicada para `superadmin` (separação de governança SaaS vs operação de posto)** (`static/index.html`, `static/app.js`, `tests/test_security_hardening.py`):
+  - O login como `superadmin` agora abre diretamente em **Painel Superadmin** (`navigateTo("superadmin")`) e redireciona qualquer tentativa de navegação para visões operacionais de posto (`overview`, `schedule`, `team`, `absences`, `history`, `wizard`, `admin`) de volta para `"superadmin"`, sem disparar chamadas de carregamento de posto/escala no `init()`.
+  - Na sidebar e no cabeçalho superior, ficam ocultos para `superadmin` o seletor de postos (`#sidebarStationSelector`), o botão `+ Nova Escala`, as seções `Operação do Posto` e `Gestão da Organização`, o card de plano/assinatura da organização técnica, os botões de suporte/feedback de cliente e a barra de próximo passo operacional (`#nextActionBar`), mantendo a interface de `admin`, `gerente` e `usuario` 100% inalterada e sem adicionar handlers inline (CSP preservada).
+  - Adicionados testes automatizados reforçando o bloqueio `HTTP 403` cross-tenant do `superadmin` em rotas operacionais (`/api/stations/{id}/config`, `/generate`, `/crew`, `/absences` e exportações `/api/schedules/{id}/export*`) de outras organizações e validando a separação da UI entre `superadmin`, `admin` e `gerente`.
+
 ### Segurança
 - **Integração completa do widget Cloudflare Turnstile no frontend (`/app`) e ajuste fino de CSP** (`main.py`, `static/index.html`, `static/app.js`, `tests/test_turnstile_frontend.py`, `tests/test_security_hardening.py`):
   - **Carregamento condicional e renderização explícita:** `static/app.js` carrega `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit` sob demanda somente quando `GET /api/public/signup-config` retorna `turnstile_enabled === true` e `turnstile_site_key` preenchida (mantendo zero requisições externas e comportamento intacto quando desabilitado), renderizando widgets explícitos (`window.turnstile.render`) tanto no formulário de cadastro público (`POST /api/signup`) quanto na fila de espera (`POST /api/public/waitlist`).

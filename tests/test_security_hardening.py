@@ -390,3 +390,312 @@ def test_rate_limit_do_solver_por_org_ip_e_concorrencia(tmp_path, monkeypatch):
     main._solver_in_flight.clear()
     assert _empty_generate(client).status_code == 400
     assert main._solver_in_flight == {}
+
+
+# ---------------------------------------------------------------- Isolamento Superadmin (cross-tenant + UI)
+
+
+def test_superadmin_bloqueado_403_em_rotas_operacionais_de_outra_organizacao(tmp_path, monkeypatch):
+    """Garante que o superadmin não acessa nem edita postos, frentistas, geração ou exportação de outra org."""
+    _, main = _reload_modules(tmp_path, monkeypatch)
+
+    # 1) Cliente se cadastra em organização própria, configura turnos/frentistas e gera escala
+    cli = TestClient(main.app)
+    r_signup = cli.post(
+        "/api/signup",
+        json={
+            "organization_name": "Rede Cliente Isolada",
+            "station_name": "Posto Cliente 1",
+            "username": "admin_isolado",
+            "email": "admin@clienteisolado.com.br",
+            "password": "SenhaCliente2026!",
+            "accepted_terms": True,
+        },
+    )
+    assert r_signup.status_code == 200, r_signup.text
+    client_station_id = r_signup.json()["station"]["id"]
+
+    shifts = [
+        {"name": "Manhã", "start_hhmm": "06:00", "end_hhmm": "14:00", "break_minutes": 60, "min_staff": 1},
+    ]
+    employees = [
+        {"id": "E1", "name": "João Cliente", "gender": "M", "fixed_shift": "Manhã", "absences": []},
+        {"id": "E2", "name": "Carlos Cliente", "gender": "M", "fixed_shift": "Manhã", "absences": []},
+        {"id": "E3", "name": "Maria Cliente", "gender": "F", "fixed_shift": "Manhã", "absences": []},
+    ]
+    r_cfg = cli.put(
+        f"/api/stations/{client_station_id}/config",
+        json={"shifts": shifts, "employees": employees},
+    )
+    assert r_cfg.status_code == 200, r_cfg.text
+
+    r_gen = cli.post(
+        f"/api/stations/{client_station_id}/generate",
+        json={
+            "start_date": "2027-01-04",
+            "num_days": 30,
+            "shifts": shifts,
+            "employees": employees,
+            "save_to_history": True,
+        },
+    )
+    assert r_gen.status_code == 200, r_gen.text
+    client_schedule_id = r_gen.json()["schedule_id"]
+
+    # 2) Superadmin loga na plataforma e tenta acessar/operar o posto e a escala da outra organização
+    sa = TestClient(main.app)
+    assert _login(sa).status_code == 200
+
+    sa_stations = sa.get("/api/stations").json()
+    assert all(s["id"] != client_station_id for s in sa_stations)
+
+    assert sa.get(f"/api/stations/{client_station_id}/config").status_code == 403
+    assert sa.put(
+        f"/api/stations/{client_station_id}/config",
+        json={"shifts": shifts, "employees": employees},
+    ).status_code == 403
+    assert sa.post(
+        f"/api/stations/{client_station_id}/generate",
+        json={"start_date": "2027-01-04", "num_days": 30, "shifts": shifts, "employees": employees},
+    ).status_code == 403
+    assert sa.get(f"/api/stations/{client_station_id}/crew").status_code == 403
+    assert sa.post(
+        f"/api/stations/{client_station_id}/absences",
+        json={"employee_id": "E1", "start": "2027-01-10", "end": "2027-01-12", "type": "atestado"},
+    ).status_code == 403
+    assert sa.get(f"/api/schedules/{client_schedule_id}").status_code == 403
+    assert sa.get(f"/api/schedules/{client_schedule_id}/export.json").status_code == 403
+    assert sa.get(f"/api/schedules/{client_schedule_id}/export-payroll.csv").status_code == 403
+    assert sa.get(f"/api/schedules/{client_schedule_id}/export-rep.csv").status_code == 403
+
+
+def test_frontend_superadmin_interface_separada_vs_admin_e_gerente():
+    """Superadmin abre direto em 'superadmin' sem seletor/menus operacionais; admin e gerente preservam o fluxo."""
+    import json
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node não disponível no ambiente")
+
+    app_js = STATIC / "app.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    _set: set,
+    add(...c) { c.forEach((x) => set.add(x)); },
+    remove(...c) { c.forEach((x) => set.delete(x)); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+
+function runScenario(userPayload) {
+  const elements = {};
+  function makeEl(id) {
+    const initialHidden = [
+      "nav-wizard", "nav-team", "nav-absences", "navAdminSection", "navSuperadminSection",
+      "sidebarOrgCard", "btnSidebarBetaFeedback", "nextActionBar", "view-overview", "view-superadmin",
+    ].includes(id) ? ["hidden"] : [];
+    const cls = makeClassList(initialHidden);
+    let _innerHTML = "";
+    const el = {
+      id,
+      get innerHTML() { return _innerHTML; },
+      set innerHTML(v) {
+        _innerHTML = String(v || "");
+        if (id === "stationSelect") {
+          const m = _innerHTML.match(/value="(\d+)"/);
+          if (m) el.value = m[1];
+        }
+      },
+      textContent: "", value: "", checked: false, disabled: false,
+      get className() { return Array.from(cls._set).join(" "); },
+      set className(v) { cls._set.clear(); String(v || "").split(/\s+/).filter(Boolean).forEach((c) => cls._set.add(c)); },
+      classList: cls, dataset: {},
+      style: {},
+      setAttribute() {}, getAttribute() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+    };
+    return el;
+  }
+  const doc = {
+    documentElement: { classList: makeClassList() },
+    body: { classList: makeClassList() },
+    getElementById(id) { if (!elements[id]) elements[id] = makeEl(id); return elements[id]; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+
+  const fetched = [];
+  const fakeFetch = async (url) => {
+    fetched.push(url);
+    if (url === "/api/me") return { ok: true, status: 200, json: async () => userPayload };
+    if (url === "/api/stations") {
+      return { ok: true, status: 200, json: async () => [{ id: 10, name: "Posto Matriz", code: "PM", unit_type: "posto_pista" }] };
+    }
+    if (url === "/api/stations/10/config") {
+      return { ok: true, status: 200, json: async () => ({ shifts: [], employees: [], history: [], holidays: [] }) };
+    }
+    if (url === "/api/stations/10/crew") return { ok: true, status: 200, json: async () => ({ employees: [] }) };
+    if (url === "/api/stations/10/crew-requests") return { ok: true, status: 200, json: async () => [] };
+    if (url === "/api/users") return { ok: true, status: 200, json: async () => [] };
+    if (url === "/api/billing/status") return { ok: false, status: 404, json: async () => ({}) };
+    if (url === "/api/superadmin/launch-overview") return { ok: true, status: 200, json: async () => ({ summary: {}, setup_funnel: {}, clients: [] }) };
+    if (url === "/api/superadmin/support-requests") return { ok: true, status: 200, json: async () => ({ requests: [], counts: {} }) };
+    if (url === "/api/superadmin/beta-feedback") return { ok: true, status: 200, json: async () => ({ feedbacks: [], counts: {} }) };
+    if (url === "/api/superadmin/organizations") return { ok: true, status: 200, json: async () => [] };
+    if (url === "/api/superadmin/waitlist") return { ok: true, status: 200, json: async () => ({ leads: [], pending_count: 0, total_count: 0, counts_by_status: {} }) };
+    if (url === "/api/superadmin/beta-coupons") return { ok: true, status: 200, json: async () => [] };
+    if (url === "/api/superadmin/campaigns") return { ok: true, status: 200, json: async () => [] };
+    if (url === "/api/superadmin/settings") return { ok: true, status: 200, json: async () => ({ public_signup_enabled: true, signup_org_limit: 50 }) };
+    if (url === "/api/superadmin/legal-acceptances") return { ok: true, status: 200, json: async () => [] };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const sandbox = {
+    console, document: doc,
+    window: { innerWidth: 1440, innerHeight: 900, location: { origin: "https://escalaposto.com.br" }, addEventListener() {} },
+    location: { hash: "", search: "", pathname: "/app", reload() {} },
+    history: { replaceState() {} },
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    URLSearchParams,
+    fetch: fakeFetch,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+    Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Promise,
+    encodeURIComponent, decodeURIComponent,
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(process.env.APP_JS_PATH, "utf8"), ctx, { filename: "static/app.js" });
+
+  return vm.runInContext(`
+    (async () => {
+      await init();
+      const afterInitView = currentView;
+      const redirected = {};
+      for (const v of ["overview", "schedule", "team", "absences", "history", "wizard", "admin"]) {
+        navigateTo(v);
+        redirected[v] = currentView;
+      }
+      navigateTo(afterInitView);
+      const isHidden = (id) => document.getElementById(id).classList.contains("hidden");
+      return {
+        afterInitView,
+        redirected,
+        hidden: {
+          sidebarStationSelector: isHidden("sidebarStationSelector"),
+          navOperationalSection: isHidden("navOperationalSection"),
+          navWizard: isHidden("nav-wizard"),
+          navAdminSection: isHidden("navAdminSection"),
+          navSuperadminSection: isHidden("navSuperadminSection"),
+          sidebarOrgCard: isHidden("sidebarOrgCard"),
+          btnSidebarSupport: isHidden("btnSidebarSupport"),
+          btnSidebarBetaFeedback: isHidden("btnSidebarBetaFeedback"),
+          nextActionBar: isHidden("nextActionBar"),
+          viewSuperadmin: isHidden("view-superadmin"),
+          viewOverview: isHidden("view-overview"),
+        },
+        nextActionHtml: document.getElementById("nextActionBar").innerHTML,
+      };
+    })()
+  `, ctx).then((out) => ({ ...out, fetched }));
+}
+
+(async () => {
+  const sa = await runScenario({
+    id: 1, username: "admin", role: "superadmin", is_superadmin: true,
+    organization_id: 1,
+    organization: { id: 1, name: "Organização Principal", plan: "corporativo", status: "active", max_stations: 999, billing_mode: "active" },
+  });
+  const adm = await runScenario({
+    id: 2, username: "dono", role: "admin", is_superadmin: false,
+    organization_id: 2,
+    organization: { id: 2, name: "Posto Cliente", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial" },
+  });
+  const ger = await runScenario({
+    id: 3, username: "gerente1", role: "gerente", is_superadmin: false,
+    organization_id: 2,
+    organization: { id: 2, name: "Posto Cliente", plan: "trial", status: "trial", max_stations: 1, billing_mode: "trial" },
+  });
+  process.stdout.write(JSON.stringify({ sa, adm, ger }));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={"APP_JS_PATH": str(app_js)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    data = json.loads(proc.stdout)
+
+    # 1) Superadmin: abre em 'superadmin', redireciona visões operacionais, sem chamadas nem menus de posto
+    sa = data["sa"]
+    assert sa["afterInitView"] == "superadmin"
+    assert all(v == "superadmin" for v in sa["redirected"].values())
+    assert sa["hidden"]["sidebarStationSelector"] is True
+    assert sa["hidden"]["navOperationalSection"] is True
+    assert sa["hidden"]["navWizard"] is True
+    assert sa["hidden"]["navAdminSection"] is True
+    assert sa["hidden"]["navSuperadminSection"] is False
+    assert sa["hidden"]["sidebarOrgCard"] is True
+    assert sa["hidden"]["btnSidebarSupport"] is True
+    assert sa["hidden"]["btnSidebarBetaFeedback"] is True
+    assert sa["hidden"]["nextActionBar"] is True
+    assert sa["nextActionHtml"] == ""
+    assert sa["hidden"]["viewSuperadmin"] is False
+    assert sa["hidden"]["viewOverview"] is True
+    assert "/api/stations" not in sa["fetched"]
+    assert "/api/users" not in sa["fetched"]
+    assert "/api/billing/status" not in sa["fetched"]
+    assert "/api/superadmin/launch-overview" in sa["fetched"]
+
+    # 2) Admin cliente: fluxo operacional + gestão preservados
+    adm = data["adm"]
+    assert adm["afterInitView"] == "overview"
+    assert adm["redirected"]["overview"] == "overview"
+    assert adm["redirected"]["admin"] == "admin"
+    assert adm["hidden"]["sidebarStationSelector"] is False
+    assert adm["hidden"]["navOperationalSection"] is False
+    assert adm["hidden"]["navWizard"] is False
+    assert adm["hidden"]["navAdminSection"] is False
+    assert adm["hidden"]["navSuperadminSection"] is True
+    assert adm["hidden"]["sidebarOrgCard"] is False
+    assert adm["hidden"]["btnSidebarSupport"] is False
+    assert adm["hidden"]["viewOverview"] is False
+    assert adm["hidden"]["nextActionBar"] is False
+    assert "/api/stations" in adm["fetched"]
+
+    # 3) Gerente: fluxo operacional preservado, sem gestão de org nem superadmin
+    ger = data["ger"]
+    assert ger["afterInitView"] == "overview"
+    assert ger["redirected"]["team"] == "team"
+    assert ger["redirected"]["admin"] == "overview"
+    assert ger["hidden"]["sidebarStationSelector"] is False
+    assert ger["hidden"]["navOperationalSection"] is False
+    assert ger["hidden"]["navWizard"] is False
+    assert ger["hidden"]["navAdminSection"] is True
+    assert ger["hidden"]["navSuperadminSection"] is True
+    assert ger["hidden"]["sidebarOrgCard"] is False
+    assert ger["hidden"]["btnSidebarSupport"] is False
+    assert ger["hidden"]["viewOverview"] is False
+    assert "/api/stations" in ger["fetched"]
+
