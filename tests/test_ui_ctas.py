@@ -169,7 +169,7 @@ def test_html_e_js_sem_ctas_redundantes_nas_telas(tmp_path, monkeypatch):
     assert "imprimirLaudoLegal()" in js
 
 
-@pytest.mark.parametrize("role", ["admin", "gerente", "superadmin"])
+@pytest.mark.parametrize("role", ["admin", "gerente"])
 def test_next_action_bar_um_unico_cta_por_tela_e_oculto_no_assistente(role):
     res = _run_app_harness(f"""
   vm.runInContext(`
@@ -230,6 +230,34 @@ def test_next_action_bar_um_unico_cta_por_tela_e_oculto_no_assistente(role):
         assert "+ Nova Escala" not in html_without
 
     assert "+ Criar Primeira Escala" in res["emptyScheduleCta"]
+
+
+def test_next_action_bar_oculto_para_superadmin_em_todas_as_telas():
+    res = _run_app_harness("""
+  vm.runInContext(`
+    currentUser = { username: "admin", role: "superadmin" };
+    stations = [{ id: 1, name: "Posto Central", code: "PC" }];
+    currentStationId = 1;
+    shifts = [{ name: "Manhã", start_hhmm: "06:00", end_hhmm: "14:20", break_minutes: 60, min_staff: 1, regime: "5x2" }];
+    persistedShifts = shifts;
+    employees = [
+      { id: "E1", name: "Ana", gender: "F", fixed_shift: "Manhã", work_regime: "5x2", absences: [] },
+      { id: "E2", name: "Caio", gender: "M", fixed_shift: "Manhã", work_regime: "5x2", absences: [] },
+    ];
+    stationHistory = [{ id: 10, start_date: "2026-12-01", num_days: 31, created_by: "admin", status: "draft" }];
+  `, ctx);
+
+  const views = ["overview", "schedule", "team", "absences", "history", "wizard", "admin", "superadmin"];
+  const out = {};
+  for (const v of views) {
+    vm.runInContext(`renderNextActionBar("${v}")`, ctx);
+    out[v] = { html: elements.nextActionBar.innerHTML, hidden: elements.nextActionBar.classList.contains("hidden") };
+  }
+  return out;
+""")
+    for v, state in res.items():
+        assert state["html"] == "", v
+        assert state["hidden"] is True, v
 
 
 def test_next_action_bar_vazio_para_perfil_somente_leitura():
